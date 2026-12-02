@@ -2,12 +2,12 @@
 import 'dart:typed_data';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
 import 'package:image/image.dart' as img;
 import 'package:ferrous/core/models/annotation.dart';
 import 'package:ferrous/core/utils/dom_text_utils.dart';
+import 'package:ferrous/core/utils/reader_font_helper.dart';
 import 'package:ferrous/core/utils/reader_typography_metrics.dart';
 import 'package:ferrous/features/reader/annotation_highlight_helper.dart';
 import 'package:ferrous/features/reader/hyphenation_helper.dart';
@@ -67,6 +67,14 @@ class SafeScreenPaginator {
 
   static void invalidateBook(String bookId) {
     _cache.removeWhere((key, _) => key.startsWith('$bookId:'));
+  }
+
+  static void invalidateFont(String? fontFamily, int fontWeight) {
+    final familyToken =
+        (fontFamily == null || fontFamily.isEmpty) ? 'default' : fontFamily;
+    final weightVal = ReaderFontHelper.weightFromInt(fontWeight).value;
+    _cache.removeWhere((key, _) =>
+        key.contains(':$familyToken:') && key.contains(':$weightVal:'));
   }
 
   /// Fast binary header probe to extract image dimensions in <1 microsecond without decoding full bitmap.
@@ -241,24 +249,16 @@ class SafeScreenPaginator {
       required FontWeight fontWeight,
       required double wordSpacing,
     }) {
-      TextStyle base;
-      if (fontFamily == null || fontFamily.isEmpty || fontFamily == 'default') {
-        base = TextStyle(fontSize: fontSize, height: lineHeight, fontWeight: fontWeight);
-      } else {
-        try {
-          base = GoogleFonts.getFont(fontFamily, fontSize: fontSize, height: lineHeight, fontWeight: fontWeight);
-        } catch (_) {
-          base = TextStyle(fontFamily: fontFamily, fontSize: fontSize, height: lineHeight, fontWeight: fontWeight);
-        }
-      }
-      return base.copyWith(
-        fontFamilyFallback: [
-          if (base.fontFamilyFallback != null) ...base.fontFamilyFallback!,
-          if (fontFamily != null) fontFamily,
-          'Roboto',
-          'Noto Sans',
-          'sans-serif',
-        ],
+      final resolved = ReaderFontHelper.resolveFont(
+        fontFamily ?? '',
+        fontWeight.value,
+      );
+      return TextStyle(
+        fontSize: fontSize,
+        height: lineHeight,
+        fontFamily: resolved.fontFamily,
+        fontFamilyFallback: resolved.fontFamilyFallback,
+        fontWeight: resolved.fontWeight,
         letterSpacing: wordSpacing,
         wordSpacing: null,
         locale: Locale(primaryLang),
@@ -335,22 +335,31 @@ class SafeScreenPaginator {
         return (lines * fontSize * fontScale * lineHeight) + extraTopMargin + extraBottomMargin;
       }
 
+      final boldResolved = (isHeading || isBold)
+          ? ReaderFontHelper.resolveBoldFont(fontFamily ?? '', fontWeight.value)
+          : null;
       final effectiveStyle = isHeading
           ? baseStyle.copyWith(
               fontSize: fontSize * fontScale,
-              fontWeight: FontWeight.bold,
+              fontFamily: boldResolved!.fontFamily,
+              fontFamilyFallback: boldResolved.fontFamilyFallback,
+              fontWeight: boldResolved.fontWeight,
             )
           : isPre
               ? baseStyle.copyWith(
                   fontFamily: 'monospace',
                   fontFamilyFallback: const ['monospace'],
                   fontSize: fontScale == 1.0 ? fontSize : fontSize * fontScale,
-                  fontWeight: isBold ? FontWeight.bold : fontWeight,
+                  fontWeight: isBold ? boldResolved!.fontWeight : fontWeight,
                   fontStyle: isItalic ? FontStyle.italic : FontStyle.normal,
                 )
               : baseStyle.copyWith(
                   fontSize: fontScale == 1.0 ? fontSize : fontSize * fontScale,
-                  fontWeight: isBold ? FontWeight.bold : fontWeight,
+                  fontFamily: isBold ? boldResolved!.fontFamily : baseStyle.fontFamily,
+                  fontFamilyFallback: isBold
+                      ? boldResolved!.fontFamilyFallback
+                      : baseStyle.fontFamilyFallback,
+                  fontWeight: isBold ? boldResolved!.fontWeight : fontWeight,
                   fontStyle: isItalic ? FontStyle.italic : FontStyle.normal,
                 );
 
@@ -741,16 +750,23 @@ class SafeScreenPaginator {
             : textAlign;
 
         final bool hasIndent = !isAnonymous && paragraphIndent && targetElement.querySelector('p-indent') != null;
+        final blockBoldResolved = isBold
+            ? ReaderFontHelper.resolveBoldFont(fontFamily ?? '', fontWeight.value)
+            : null;
         final blockStyle = tag == 'pre'
             ? baseStyle.copyWith(
                 fontFamily: 'monospace',
                 fontSize: cssFontScale == 1.0 ? fontSize : fontSize * cssFontScale,
-                fontWeight: isBold ? FontWeight.bold : fontWeight,
+                fontWeight: isBold ? blockBoldResolved!.fontWeight : fontWeight,
                 fontStyle: isItalic ? FontStyle.italic : FontStyle.normal,
               )
             : baseStyle.copyWith(
                 fontSize: cssFontScale == 1.0 ? fontSize : fontSize * cssFontScale,
-                fontWeight: isBold ? FontWeight.bold : fontWeight,
+                fontFamily: isBold ? blockBoldResolved!.fontFamily : baseStyle.fontFamily,
+                fontFamilyFallback: isBold
+                    ? blockBoldResolved!.fontFamilyFallback
+                    : baseStyle.fontFamilyFallback,
+                fontWeight: isBold ? blockBoldResolved!.fontWeight : fontWeight,
                 fontStyle: isItalic ? FontStyle.italic : FontStyle.normal,
               );
         final brCount = targetElement.querySelectorAll('br').length;

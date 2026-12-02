@@ -5,6 +5,8 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:uuid/uuid.dart';
 import 'package:ferrous/core/models/annotation.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/utils/reader_font_helper.dart';
+import 'package:ferrous/core/utils/safe_screen_paginator.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
 import 'package:ferrous/data/services/tts_service.dart';
@@ -54,7 +56,7 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
   DateTime? _lastTapTime;
   Offset? _lastTapPosition;
   Timer? _chromeToggleTimer;
-  String _lastLoadedFontFamily = '';
+  String _lastLoadedFontKey = '';
   ReaderThemeRepository? _themeRepository;
   bool _hasRestoredPosition = false;
   bool _wasLoading = true;
@@ -104,10 +106,19 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
       _themeRepository?.addListener(_onThemeChanged);
       
       // Initial font preload
-      final initialFont = _themeRepository?.config.fontFamily ?? '';
-      if (initialFont.isNotEmpty) {
-        _lastLoadedFontFamily = initialFont;
-        _preloadFont(initialFont);
+      final initialConfig = _themeRepository?.config;
+      if (initialConfig != null && initialConfig.fontFamily.isNotEmpty) {
+        _lastLoadedFontKey =
+            '${initialConfig.fontFamily}:${initialConfig.fontWeight}';
+        _preloadFont(initialConfig.fontFamily, initialConfig.fontWeight).then((loaded) {
+          if (loaded && mounted) {
+            SafeScreenPaginator.invalidateFont(
+              initialConfig.fontFamily,
+              initialConfig.fontWeight,
+            );
+            setState(() {});
+          }
+        });
       }
     });
   }
@@ -150,21 +161,31 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
   }
 
   void _onThemeChanged() {
-    final newFontFamily = _themeRepository?.config.fontFamily ?? '';
-    if (newFontFamily.isNotEmpty && newFontFamily != _lastLoadedFontFamily) {
-      _lastLoadedFontFamily = newFontFamily;
-      _preloadFont(newFontFamily).then((_) {
-        if (mounted) setState(() {});
+    final config = _themeRepository?.config;
+    if (config == null) return;
+    final newFontFamily = config.fontFamily;
+    final newFontWeight = config.fontWeight;
+    final newFontKey = '$newFontFamily:$newFontWeight';
+    if (newFontFamily.isNotEmpty && newFontKey != _lastLoadedFontKey) {
+      _lastLoadedFontKey = newFontKey;
+      _preloadFont(newFontFamily, newFontWeight).then((loaded) {
+        if (loaded && mounted) {
+          SafeScreenPaginator.invalidateFont(newFontFamily, newFontWeight);
+          setState(() {});
+        }
       });
     }
   }
 
-  Future<void> _preloadFont(String fontFamily) async {
+  Future<bool> _preloadFont(String fontFamily, int fontWeight) async {
     try {
-      GoogleFonts.getFont(fontFamily);
-      await GoogleFonts.pendingFonts();
+      ReaderFontHelper.resolveFont(fontFamily, fontWeight);
+      ReaderFontHelper.resolveBoldFont(fontFamily, fontWeight);
+      final loaded = await GoogleFonts.pendingFonts();
+      return loaded.isNotEmpty;
     } catch (e) {
-      debugPrint('Failed to preload font $fontFamily: $e');
+      debugPrint('Failed to preload font $fontFamily ($fontWeight): $e');
+      return false;
     }
   }
 
@@ -246,9 +267,13 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
     if (selected == null || selected == _readingMode) return;
     if (!mounted) return;
     
+    _chapterController.saveReadingPositionForMode(
+      _readingMode,
+      refreshChapter: true,
+      context: context,
+    );
     final targetChapter = _chapterController.currentChapterIndex;
     _chapterController.startModeTransition();
-    _chapterController.saveReadingPositionForMode(_readingMode, refreshChapter: false);
 
     final switchingToPaged = selected == ReadingMode.vertical || selected == ReadingMode.leftToRight;
 

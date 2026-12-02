@@ -4,9 +4,9 @@ import 'package:flutter_html/flutter_html.dart';
 import 'package:flutter_html_table/flutter_html_table.dart';
 import 'package:ferrous/features/reader/widgets/html_table_viewer.dart';
 import 'package:provider/provider.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:ferrous/core/constants/book_textures.dart';
 import 'package:ferrous/core/models/annotation.dart';
+import 'package:ferrous/core/utils/reader_font_helper.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
 import 'package:ferrous/data/models/reader_theme_config.dart';
@@ -28,6 +28,7 @@ class TxtContentViewer extends StatefulWidget {
   final TxtChapterController chapterController;
   final TxtTtsController ttsController;
   final PageSlice? pageSlice;
+  final bool useChunkKeys;
 
   const TxtContentViewer({
     super.key,
@@ -36,6 +37,7 @@ class TxtContentViewer extends StatefulWidget {
     required this.chapterController,
     required this.ttsController,
     this.pageSlice,
+    this.useChunkKeys = false,
   });
 
   @override
@@ -150,24 +152,14 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
     required double horizontalMargin,
     required ReaderThemeConfig themeConfig,
   }) {
-    late final ({String? fontFamily, List<String>? fontFamilyFallback}) fontData;
-    try {
-      final textStyle = GoogleFonts.getFont(themeConfig.fontFamily);
-      fontData = (
-        fontFamily: textStyle.fontFamily,
-        fontFamilyFallback: [
-          if (textStyle.fontFamilyFallback != null) ...textStyle.fontFamilyFallback!,
-          'Roboto',
-          'Noto Sans',
-          'sans-serif',
-        ],
-      );
-    } catch (_) {
-      fontData = (
-        fontFamily: themeConfig.fontFamily,
-        fontFamilyFallback: const ['Roboto', 'Noto Sans', 'sans-serif'],
-      );
-    }
+    final fontData = ReaderFontHelper.resolveFont(
+      themeConfig.fontFamily,
+      themeConfig.fontWeight,
+    );
+    final boldFontData = ReaderFontHelper.resolveBoldFont(
+      themeConfig.fontFamily,
+      themeConfig.fontWeight,
+    );
 
     TextAlign parseTextAlign(String align) {
       switch (align) {
@@ -207,8 +199,7 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
       height: themeConfig.lineHeight,
       fontFamily: fontData.fontFamily,
       fontFamilyFallback: fontData.fontFamilyFallback,
-      fontWeight: FontWeight.values[
-          (themeConfig.fontWeight ~/ 100).clamp(0, 8)],
+      fontWeight: fontData.fontWeight,
       letterSpacing: themeConfig.wordSpacing,
       color: effectiveTextColor,
     );
@@ -221,7 +212,9 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
         children: [
           for (int i = 0; i < chunks.length; i++)
             RepaintBoundary(
-              key: ValueKey('txt_chunk_rb_${widget.chapterIndex}_$i'),
+              key: widget.useChunkKeys
+                  ? widget.chapterController.chunkKey(widget.chapterIndex, i)
+                  : ValueKey('txt_chunk_rb_${widget.chapterIndex}_$i'),
               child: Theme(
                 data: Theme.of(context).copyWith(
                   textTheme: Theme.of(context).textTheme.copyWith(
@@ -246,13 +239,22 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
                           lineHeight: LineHeight(themeConfig.lineHeight),
                           fontFamily: fontData.fontFamily,
                           fontFamilyFallback: fontData.fontFamilyFallback,
-                          fontWeight: FontWeight.values[
-                              (themeConfig.fontWeight ~/ 100).clamp(0, 8)],
+                          fontWeight: fontData.fontWeight,
                           textAlign: parseTextAlign(themeConfig.textAlign),
                           letterSpacing: themeConfig.wordSpacing,
                           color: effectiveTextColor,
                           padding: HtmlPaddings.zero,
                           margin: Margins.zero,
+                        ),
+                        "b": Style(
+                          fontFamily: boldFontData.fontFamily,
+                          fontFamilyFallback: boldFontData.fontFamilyFallback,
+                          fontWeight: boldFontData.fontWeight,
+                        ),
+                        "strong": Style(
+                          fontFamily: boldFontData.fontFamily,
+                          fontFamilyFallback: boldFontData.fontFamilyFallback,
+                          fontWeight: boldFontData.fontWeight,
                         ),
                         "a": Style(
                           color: isEInk ? const Color(0xFF1A1A18) : Theme.of(context).colorScheme.primary,
@@ -343,11 +345,19 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
             } else if (n is dom.Element) {
               final isItalic = n.localName == 'i' || n.localName == 'em';
               final isBold = n.localName == 'b' || n.localName == 'strong';
+              final boldFont = isBold
+                  ? ReaderFontHelper.resolveBoldFont(
+                      themeConfig.fontFamily,
+                      themeConfig.fontWeight,
+                    )
+                  : null;
               children.add(TextSpan(
                 text: n.text,
                 style: effectiveStyle.copyWith(
                   fontStyle: isItalic ? FontStyle.italic : null,
-                  fontWeight: isBold ? FontWeight.bold : null,
+                  fontFamily: boldFont?.fontFamily,
+                  fontFamilyFallback: boldFont?.fontFamilyFallback,
+                  fontWeight: boldFont?.fontWeight,
                 ),
               ));
             }
@@ -418,8 +428,51 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
 
   @override
   Widget build(BuildContext context) {
-    final themeRepo = context.read<ReaderThemeRepository>();
-    final themeConfig = context.select<ReaderThemeRepository, ReaderThemeConfig>((r) => r.config);
+    final selected = context.select<
+        ReaderThemeRepository,
+        ({
+          double fontSize,
+          double lineHeight,
+          double paragraphSpacing,
+          String fontFamily,
+          int fontWeight,
+          String textAlign,
+          double wordSpacing,
+          bool paragraphIndent,
+          bool hyphenation,
+          bool pageMargins,
+          String paperTexture,
+        })>(
+      (r) => (
+        fontSize: r.config.fontSize,
+        lineHeight: r.config.lineHeight,
+        paragraphSpacing: r.config.paragraphSpacing,
+        fontFamily: r.config.fontFamily,
+        fontWeight: r.config.fontWeight,
+        textAlign: r.config.textAlign,
+        wordSpacing: r.config.wordSpacing,
+        paragraphIndent: r.config.paragraphIndent,
+        hyphenation: r.config.hyphenation,
+        pageMargins: r.config.pageMargins,
+        paperTexture: r.config.paperTexture,
+      ),
+    );
+    final highlightStyle = context.select<ReaderThemeRepository, TtsHighlightStyle>(
+      (r) => r.highlightStyle,
+    );
+    final themeConfig = ReaderThemeConfig(
+      fontSize: selected.fontSize,
+      lineHeight: selected.lineHeight,
+      paragraphSpacing: selected.paragraphSpacing,
+      fontFamily: selected.fontFamily,
+      fontWeight: selected.fontWeight,
+      textAlign: selected.textAlign,
+      wordSpacing: selected.wordSpacing,
+      paragraphIndent: selected.paragraphIndent,
+      hyphenation: selected.hyphenation,
+      pageMargins: selected.pageMargins,
+      paperTexture: selected.paperTexture,
+    );
     final annotationRepo = context.watch<AnnotationRepository>();
 
     final horizontalMargin = themeConfig.pageMargins ? 16.0 : 0.0;
@@ -434,7 +487,7 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
         context: context,
         themeConfig: themeConfig,
         annotationRepo: annotationRepo,
-        highlightStyle: themeRepo.highlightStyle,
+        highlightStyle: highlightStyle,
       ),
       horizontalMargin: horizontalMargin,
       themeConfig: themeConfig,
@@ -442,7 +495,7 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
     );
 
     return ListenableBuilder(
-      listenable: Listenable.merge([widget.ttsController, themeRepo]),
+      listenable: widget.ttsController,
       child: staticChild,
       builder: (context, child) {
         final isSpeakingChapter =
@@ -459,7 +512,7 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
           context: context,
           themeConfig: themeConfig,
           annotationRepo: annotationRepo,
-          highlightStyle: themeRepo.highlightStyle,
+          highlightStyle: highlightStyle,
         );
 
         widget.ttsController.highlightKeyAssigned = false;

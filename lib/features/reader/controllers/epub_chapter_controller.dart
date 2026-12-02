@@ -1,6 +1,7 @@
 ﻿import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:epubx/epubx.dart';
@@ -21,6 +22,7 @@ import 'package:ferrous/core/services/diagnostic_logger.dart';
 import 'package:ferrous/core/utils/dom_chunker.dart';
 import 'package:ferrous/core/utils/xml_html_normalizer.dart';
 import 'package:ferrous/core/utils/css_rule_resolver.dart';
+import 'continuous_scroll_helper.dart';
 import 'reader_mode_controller.dart';
 
 class EpubChapterInfo {
@@ -98,6 +100,7 @@ class EpubChapterController extends ChangeNotifier {
   bool _isTransitioningMode = false;
   double _chapterProgress = 0.0;
   final Map<int, double> _chapterHeights = {};
+  final Map<int, List<GlobalKey>> _chapterChunkKeys = {};
   final Map<int, ScrollController> _chapterScrollControllers = {};
   final Map<int, double> _chapterScrollOffsets = {};
   ResolvedBookFile? _resolvedFile;
@@ -117,8 +120,25 @@ class EpubChapterController extends ChangeNotifier {
 
   bool _isRestoringPosition = false;
   int _restoreGeneration = 0;
+  int _scrollSeekGeneration = 0;
   bool _isProgrammaticScroll = false;
   DateTime _lastScrollCheckTime = DateTime.fromMillisecondsSinceEpoch(0);
+
+  GlobalKey chunkKey(int chapterIndex, int chunkIndex) {
+    final chunkCount = (chapterIndex >= 0 && chapterIndex < _allChapterChunks.length)
+        ? _allChapterChunks[chapterIndex].length
+        : 0;
+    final list = _chapterChunkKeys.putIfAbsent(chapterIndex, () {
+      return List.generate(math.max(chunkCount, chunkIndex + 1), (_) => GlobalKey());
+    });
+    while (list.length <= chunkIndex) {
+      list.add(GlobalKey());
+    }
+    return list[chunkIndex];
+  }
+
+  double _topReadingAnchorOffset(double viewportHeight) =>
+      ContinuousScrollHelper.topReadingAnchorOffset(viewportHeight);
 
   // Trackers from book model
   late int _lastReadingSentenceStart;
@@ -256,6 +276,7 @@ class EpubChapterController extends ChangeNotifier {
         _allChapterCssRules = parsedBook.chapterCssRules;
         _anchorToChapterIndex = parsedBook.anchorToChapterIndex;
         _chapterSourceFiles = parsedBook.chapterSourceFiles;
+        _chapterChunkKeys.clear();
         _chapterKeys = allKeys;
         _currentContent = parsedBook.contents[safeIndex];
         _currentPlainText = parsedBook.plainTexts[safeIndex];
@@ -571,6 +592,7 @@ class EpubChapterController extends ChangeNotifier {
     _isTransitioningMode = true;
     _isRestoringPosition = true;
     _restoreGeneration++;
+    _scrollSeekGeneration++;
   }
 
   void endModeTransition() {
@@ -610,62 +632,30 @@ class EpubChapterController extends ChangeNotifier {
     _allChapterContents = contents;
     _allChapterPlainTexts = plainTexts;
     _allChapterSentenceSpans = sentenceSpans ?? List.generate(contents.length, (_) => []);
+    _chapterChunkKeys.clear();
     _chapterKeys = List.generate(contents.length, (i) => GlobalKey(debugLabel: 'mock-chapter-$i'));
     _currentContent = contents.isNotEmpty ? contents[_currentChapterIndex.clamp(0, contents.length - 1)] : '';
     _currentPlainText = plainTexts.isNotEmpty ? plainTexts[_currentChapterIndex.clamp(0, plainTexts.length - 1)] : '';
   }
 
   double estimateScrollOffsetForChapter(int chapterIndex, [double progress = 0.0]) {
-    if (chapterIndex <= 0 && progress <= 0.0) return 0.0;
-
-    double totalMeasuredHeight = 0.0;
-    int totalMeasuredChars = 0;
-    for (final entry in _chapterHeights.entries) {
-      final idx = entry.key;
-      if (idx >= 0 && idx < _allChapterPlainTexts.length) {
-        final chars = _allChapterPlainTexts[idx].length;
-        if (chars > 0 && entry.value > 0) {
-          totalMeasuredHeight += entry.value;
-          totalMeasuredChars += chars;
-        }
-      }
-    }
-
-    final avgPxPerChar = (totalMeasuredChars > 0 && totalMeasuredHeight > 0)
-        ? (totalMeasuredHeight / totalMeasuredChars)
-        : 0.38;
-
-    const chapterSpacing = 48.0;
-
-    double offset = 0.0;
-    for (int i = 0; i < chapterIndex; i++) {
-      final measured = _chapterHeights[i];
-      if (measured != null && measured > 0) {
-        offset += measured + chapterSpacing;
-      } else if (i < _allChapterPlainTexts.length) {
-        final chars = _allChapterPlainTexts[i].length;
-        offset += (chars * avgPxPerChar) + chapterSpacing;
-      } else {
-        offset += 2000.0 + chapterSpacing;
-      }
-    }
-
-    if (progress > 0.0) {
-      final currentHeight = _chapterHeights[chapterIndex] ??
-          (chapterIndex < _allChapterPlainTexts.length
-              ? _allChapterPlainTexts[chapterIndex].length * avgPxPerChar
-              : 2000.0);
-      offset += currentHeight * progress.clamp(0.0, 1.0);
-    }
-
-    return offset;
+    return ContinuousScrollHelper.estimateScrollOffsetForChapter(
+      chapterIndex: chapterIndex,
+      progress: progress,
+      chapterHeights: _chapterHeights,
+      chapterCount: _allChapterPlainTexts.length,
+      charLengthAt: (i) => _allChapterPlainTexts[i].length,
+      htmlAt: (i) => i < _allChapterContents.length ? _allChapterContents[i] : '',
+    );
   }
 
   void prepareForContinuousMode(int targetChapter, {double? progress}) {
     resetActivePageBounds();
+    invalidateScrollBounds();
     _isTransitioningMode = true;
     _isRestoringPosition = true;
     _restoreGeneration++;
+    _scrollSeekGeneration++;
     _currentChapterIndex = targetChapter;
     if (progress != null) {
       _chapterProgress = progress.clamp(0.0, 1.0);
@@ -692,6 +682,7 @@ class EpubChapterController extends ChangeNotifier {
     _isTransitioningMode = true;
     _isRestoringPosition = true;
     _restoreGeneration++;
+    _scrollSeekGeneration++;
     _currentChapterIndex = targetChapter;
     if (progress != null) {
       _chapterProgress = progress.clamp(0.0, 1.0);
@@ -737,7 +728,11 @@ class EpubChapterController extends ChangeNotifier {
       if (pagedController != null && pagedController.hasClients) {
         pagedController.jumpTo(0.0);
       }
-      prepareForContinuousMode(index, progress: 0.0);
+      _lastScrollPosition = estimateScrollOffsetForChapter(index, 0.0);
+      book.sectionIndex = index;
+      book.scrollPosition = _lastScrollPosition;
+      book.lastReadingSentenceStart = _lastReadingSentenceStart;
+      book.lastReadingSentenceEnd = _lastReadingSentenceEnd;
     } else {
       _chapterProgress = 0.0;
       _lastScrollPosition = estimateScrollOffsetForChapter(index, 0.0);
@@ -756,7 +751,7 @@ class EpubChapterController extends ChangeNotifier {
       lastReadingSentenceEnd: resetSpan?.end ?? -1,
     ));
 
-    if (userInitiated && _chapterKeys.isNotEmpty) {
+    if (userInitiated && _chapterKeys.isNotEmpty && _scrollController.hasClients) {
       _scrollToChapter(index);
     }
   }
@@ -815,83 +810,255 @@ class EpubChapterController extends ChangeNotifier {
     }
   }
 
-  void _scrollToChapter(int index, {int attempt = 0}) {
+  void _scrollToChapter(int index) {
     if (index < 0 || _chapters == null || index >= _chapters!.length) return;
-    if (attempt == 0) {
-      invalidateScrollBounds();
-      _isProgrammaticScroll = true;
-      _currentChapterIndex = index;
-      _chapterProgress = 0.0;
-    }
+    final generation = ++_scrollSeekGeneration;
+    _restoreGeneration++;
+    _seekToChapterInContinuousMode(
+      index,
+      targetCharOffset: null,
+      targetFraction: 0.0,
+      generation: generation,
+    );
+  }
 
-    if (!_scrollController.hasClients) {
+  void _seekToChapterInContinuousMode(
+    int targetIndex, {
+    int? targetCharOffset,
+    double targetFraction = 0.0,
+    required int generation,
+    int attempt = 0,
+    int stabilizeCount = 0,
+    double? lowerBound,
+    double? upperBound,
+  }) {
+    if (generation != _scrollSeekGeneration) return;
+    if (targetIndex < 0 || _chapters == null || targetIndex >= _chapters!.length) {
       _isProgrammaticScroll = false;
-      prepareForContinuousMode(index, progress: 0.0);
+      _isRestoringPosition = false;
+      _isTransitioningMode = false;
       return;
     }
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scrollController.hasClients) {
-        _isProgrammaticScroll = false;
-        return;
+    if (attempt == 0) {
+      invalidateScrollBounds();
+      _isProgrammaticScroll = true;
+      _isRestoringPosition = true;
+      _currentChapterIndex = targetIndex;
+      _chapterProgress = targetFraction.clamp(0.0, 1.0);
+    }
+
+    void finalizeSeek({bool primeBounds = false, double? chapterTop, double? chapterHeight}) {
+      _currentChapterIndex = targetIndex;
+      if (targetIndex < _allChapterContents.length) {
+        _currentContent = _allChapterContents[targetIndex];
+        _currentPlainText = _allChapterPlainTexts[targetIndex];
+        _sentenceSpans = _allChapterSentenceSpans[targetIndex];
       }
-      if (index >= _chapterKeys.length) {
-        _isProgrammaticScroll = false;
+
+      if (primeBounds && chapterTop != null && chapterHeight != null) {
+        _activeChapterTop = chapterTop;
+        _activeChapterBottom = chapterTop + chapterHeight;
+        _lastTrackedChapter = targetIndex;
+      } else {
+        invalidateScrollBounds();
+      }
+
+      if (_scrollController.hasClients) {
+        _lastScrollPosition = _scrollController.offset;
+      }
+      book.sectionIndex = targetIndex;
+      book.scrollPosition = _lastScrollPosition;
+
+      _isProgrammaticScroll = false;
+      _isRestoringPosition = false;
+      _isTransitioningMode = false;
+      notifyListeners();
+
+      unawaited(repository.updateReadingProgress(
+        book.id,
+        sectionIndex: targetIndex,
+        totalPages: _chapters?.length ?? 0,
+        scrollPosition: _lastScrollPosition,
+        lastReadingSentenceStart: _lastReadingSentenceStart,
+        lastReadingSentenceEnd: _lastReadingSentenceEnd,
+      ));
+    }
+
+    WidgetsBinding.instance.ensureVisualUpdate();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (generation != _scrollSeekGeneration) return;
+
+      if (_chapterKeys.isEmpty ||
+          targetIndex < 0 ||
+          targetIndex >= _chapterKeys.length) {
+        finalizeSeek();
         return;
       }
 
-      final key = _chapterKeys[index];
-      final context = key.currentContext;
-      final box = context?.findRenderObject() as RenderBox?;
-      if (context != null && box != null && box.attached && box.hasSize) {
-        recordChapterHeight(index, box.size.height);
-        Scrollable.ensureVisible(
-          context,
-          duration: Duration.zero,
-          alignment: 0.0,
-        ).then((_) {
-          _isProgrammaticScroll = false;
-          _chapterProgress = 0.0;
-          if (_scrollController.hasClients) {
-            final currentContext = key.currentContext;
-            if (currentContext != null && currentContext.mounted) {
-              updateCurrentChapterFromScroll(currentContext, force: true);
-            }
-          }
-        }).catchError((_) {
-          _isProgrammaticScroll = false;
-        });
-      } else {
+      if (!_scrollController.hasClients) {
+        if (attempt < 10) {
+          _seekToChapterInContinuousMode(
+            targetIndex,
+            targetCharOffset: targetCharOffset,
+            targetFraction: targetFraction,
+            generation: generation,
+            attempt: attempt + 1,
+            stabilizeCount: stabilizeCount,
+            lowerBound: lowerBound,
+            upperBound: upperBound,
+          );
+        } else {
+          finalizeSeek();
+        }
+        return;
+      }
+
+      try {
+        final scrollableTop = ContinuousScrollHelper.resolveScrollableTop(_scrollController);
         final currentOffset = _scrollController.offset;
         final maxExtent = _scrollController.position.maxScrollExtent;
-        final estimatedPixelTarget = estimateScrollOffsetForChapter(index, 0.0);
+        final viewportHeight = _scrollController.position.viewportDimension;
 
-        final targetJump = (maxExtent > 0 && estimatedPixelTarget > maxExtent)
-            ? maxExtent
-            : estimatedPixelTarget.clamp(0.0, maxExtent);
+        final targetBox =
+            _chapterKeys[targetIndex].currentContext?.findRenderObject() as RenderBox?;
+        if (targetBox != null &&
+            targetBox.attached &&
+            targetBox.hasSize &&
+            targetBox.size.height > 0) {
+          final targetHeight = targetBox.size.height;
+          recordChapterHeight(targetIndex, targetHeight);
 
-        if ((currentOffset - targetJump).abs() > 1.0) {
-          _scrollController.jumpTo(targetJump);
+          final chapterTop =
+              currentOffset + (targetBox.localToGlobal(Offset.zero).dy - scrollableTop);
+
+          final plainTextLen = targetIndex < _allChapterPlainTexts.length
+              ? _allChapterPlainTexts[targetIndex].length
+              : 0;
+          final chunkOffsets = targetIndex < _allChapterChunkOffsets.length
+              ? _allChapterChunkOffsets[targetIndex]
+              : const <int>[0];
+          final chunkKeys = _chapterChunkKeys[targetIndex];
+
+          final idealOffset = ContinuousScrollHelper.resolveTargetOffsetInMountedChapter(
+            chapterTop: chapterTop,
+            chapterHeight: targetHeight,
+            targetCharOffset: targetCharOffset,
+            targetFraction: targetFraction,
+            viewportHeight: viewportHeight,
+            plainTextLength: plainTextLen,
+            chunkOffsets: chunkOffsets,
+            chunkKeys: chunkKeys,
+            scrollableTop: scrollableTop,
+            currentOffset: currentOffset,
+          );
+
+          final clampedTarget = idealOffset.clamp(0.0, maxExtent);
+          final needsJump = (currentOffset - clampedTarget).abs() > 2.0;
+
+          if (needsJump) {
+            _scrollController.jumpTo(clampedTarget);
+            if (stabilizeCount < 4) {
+              _seekToChapterInContinuousMode(
+                targetIndex,
+                targetCharOffset: targetCharOffset,
+                targetFraction: targetFraction,
+                generation: generation,
+                attempt: attempt + 1,
+                stabilizeCount: stabilizeCount + 1,
+                lowerBound: lowerBound,
+                upperBound: upperBound,
+              );
+              return;
+            }
+          } else if (stabilizeCount == 0) {
+            // Re-verify once on the following frame in case adjacent async-decoded
+            // images (e.g. maps inside cacheExtent) grow and shift layout.
+            _seekToChapterInContinuousMode(
+              targetIndex,
+              targetCharOffset: targetCharOffset,
+              targetFraction: targetFraction,
+              generation: generation,
+              attempt: attempt + 1,
+              stabilizeCount: 1,
+              lowerBound: lowerBound,
+              upperBound: upperBound,
+            );
+            return;
+          }
+
+          finalizeSeek(
+            primeBounds: !needsJump,
+            chapterTop: chapterTop,
+            chapterHeight: targetHeight,
+          );
+          return;
         }
 
-        if (attempt < 25) {
-          _scrollToChapter(index, attempt: attempt + 1);
+        final scan = ContinuousScrollHelper.scanMountedChapters(
+          chapterKeys: _chapterKeys,
+          scrollableTop: scrollableTop,
+          currentOffset: currentOffset,
+          anchorY: currentOffset + _topReadingAnchorOffset(viewportHeight),
+          onMeasure: recordChapterHeight,
+        );
+
+        if (attempt >= 45) {
+          finalizeSeek();
+          return;
+        }
+
+        final jump = ContinuousScrollHelper.computeNextUnmountedJump(
+          targetIndex: targetIndex,
+          targetFraction: targetFraction,
+          chapterCount: _chapters!.length,
+          currentOffset: currentOffset,
+          maxExtent: maxExtent,
+          viewportHeight: viewportHeight,
+          scan: scan,
+          lowerBound: lowerBound,
+          upperBound: upperBound,
+          chapterHeights: _chapterHeights,
+          charLengthAt: (i) =>
+              i < _allChapterPlainTexts.length ? _allChapterPlainTexts[i].length : 0,
+          htmlAt: (i) =>
+              i < _allChapterContents.length ? _allChapterContents[i] : '',
+        );
+
+        final moved = (currentOffset - jump.nextOffset).abs() > 1.0;
+        if (moved) {
+          _scrollController.jumpTo(jump.nextOffset);
+        }
+
+        if (jump.reachedEnd && !moved) {
+          finalizeSeek();
+          return;
+        }
+
+        _seekToChapterInContinuousMode(
+          targetIndex,
+          targetCharOffset: targetCharOffset,
+          targetFraction: targetFraction,
+          generation: generation,
+          attempt: attempt + 1,
+          stabilizeCount: stabilizeCount,
+          lowerBound: jump.newLower,
+          upperBound: jump.newUpper,
+        );
+      } catch (_) {
+        if (attempt < 45) {
+          _seekToChapterInContinuousMode(
+            targetIndex,
+            targetCharOffset: targetCharOffset,
+            targetFraction: targetFraction,
+            generation: generation,
+            attempt: attempt + 1,
+            stabilizeCount: stabilizeCount,
+            lowerBound: lowerBound,
+            upperBound: upperBound,
+          );
         } else {
-          _isProgrammaticScroll = false;
-          _currentChapterIndex = index;
-          _chapterProgress = 0.0;
-          if (index < _allChapterContents.length) {
-            _currentContent = _allChapterContents[index];
-            _currentPlainText = _allChapterPlainTexts[index];
-            _sentenceSpans = _allChapterSentenceSpans[index];
-          }
-          notifyListeners();
-          unawaited(repository.updateReadingProgress(
-            book.id,
-            sectionIndex: index,
-            totalPages: _chapters?.length ?? 0,
-            scrollPosition: _scrollController.hasClients ? _scrollController.offset : null,
-          ));
+          finalizeSeek();
         }
       }
     });
@@ -913,133 +1080,131 @@ class EpubChapterController extends ChangeNotifier {
 
     final viewportTop = _scrollController.offset;
     final viewportHeight = _scrollController.position.viewportDimension;
-    final viewportMiddle = viewportTop + viewportHeight / 2;
+    final anchorY = viewportTop + _topReadingAnchorOffset(viewportHeight);
 
-    // Fast Path (O(1)): Viewport is still inside the current tracked chapter bounds.
-    // Avoids walking the RenderObject tree and avoids localToGlobal coordinate transformations.
+    // Fast Path (O(1)): Top reading line is still inside the tracked chapter bounds.
     if (_lastTrackedChapter == _currentChapterIndex &&
         _activeChapterBottom > _activeChapterTop &&
-        viewportMiddle >= _activeChapterTop &&
-        viewportMiddle < _activeChapterBottom) {
-      final chapterHeight = _activeChapterBottom - _activeChapterTop;
-      final visibleFraction = chapterHeight > 0
-          ? ((viewportMiddle - _activeChapterTop) / chapterHeight).clamp(0.0, 1.0)
-          : 0.0;
-      _chapterProgress = visibleFraction;
-      final span = _sentenceSpanForFraction(_currentChapterIndex, visibleFraction);
-      _lastReadingSentenceStart = span.start;
-      _lastReadingSentenceEnd = span.end;
+        anchorY >= _activeChapterTop &&
+        anchorY < _activeChapterBottom) {
+      final textLen = _currentChapterIndex < _allChapterPlainTexts.length
+          ? _allChapterPlainTexts[_currentChapterIndex].length
+          : 0;
+      if (textLen > 0) {
+        double scrollableTop = 0.0;
+        try {
+          scrollableTop = ContinuousScrollHelper.resolveScrollableTop(_scrollController);
+        } catch (_) {}
+        final chunkOffsets = _currentChapterIndex < _allChapterChunkOffsets.length
+            ? _allChapterChunkOffsets[_currentChapterIndex]
+            : const <int>[0];
+        final resolved = ContinuousScrollHelper.resolveAnchorPositionInChapter(
+          chapterIndex: _currentChapterIndex,
+          chapterTop: _activeChapterTop,
+          chapterHeight: _activeChapterBottom - _activeChapterTop,
+          anchorY: anchorY,
+          plainTextLength: textLen,
+          chunkOffsets: chunkOffsets,
+          chunkKeys: _chapterChunkKeys[_currentChapterIndex],
+          scrollableTop: scrollableTop,
+          currentOffset: viewportTop,
+        );
+        _chapterProgress = resolved.fraction;
+        final charOffset = resolved.charOffset.clamp(0, math.max<int>(0, textLen - 1)).toInt();
+        final span = sentenceForOffset(_allChapterSentenceSpans[_currentChapterIndex], charOffset) ??
+            SentenceSpan(0, textLen);
+        _lastReadingSentenceStart = charOffset;
+        _lastReadingSentenceEnd = span.end > charOffset ? span.end : charOffset + 1;
+      } else {
+        _chapterProgress = 0.0;
+        _lastReadingSentenceStart = -1;
+        _lastReadingSentenceEnd = -1;
+      }
       _lastScrollPosition = viewportTop;
       book.scrollPosition = _lastScrollPosition;
-      book.lastReadingSentenceStart = span.start;
-      book.lastReadingSentenceEnd = span.end;
+      book.lastReadingSentenceStart = _lastReadingSentenceStart;
+      book.lastReadingSentenceEnd = _lastReadingSentenceEnd;
       return;
     }
 
-    // Slow Path: Viewport has scrolled outside previous chapter bounds or bounds are unmeasured.
     int? visibleChapter;
-    double visibleFraction = 0.0;
+    double chapterTop = 0.0;
+    double chapterHeight = 0.0;
 
     try {
-      final scrollableBox = _scrollController.position.context.notificationContext?.findRenderObject() as RenderBox?;
-      final scrollableTop = (scrollableBox != null && scrollableBox.attached && scrollableBox.hasSize)
-          ? scrollableBox.localToGlobal(Offset.zero).dy
-          : 0.0;
+      final scrollableTop = ContinuousScrollHelper.resolveScrollableTop(_scrollController);
+      final scan = ContinuousScrollHelper.scanMountedChapters(
+        chapterKeys: _chapterKeys,
+        scrollableTop: scrollableTop,
+        currentOffset: viewportTop,
+        anchorY: anchorY,
+        onMeasure: recordChapterHeight,
+      );
 
-      // 1. Check immediate neighbors first: [current, current + 1, current - 1]
-      final candidateIndices = <int>[
-        _currentChapterIndex,
-        _currentChapterIndex + 1,
-        _currentChapterIndex - 1,
-      ].where((idx) => idx >= 0 && idx < _chapterKeys.length).toList();
+      visibleChapter = scan.chapterAtAnchor;
+      chapterTop = scan.anchorChapterTop;
+      chapterHeight = scan.anchorChapterHeight;
 
-      bool found = false;
-      for (final i in candidateIndices) {
-        final key = _chapterKeys[i];
-        final renderBox = key.currentContext?.findRenderObject() as RenderBox?;
-        if (renderBox == null || !renderBox.attached || !renderBox.hasSize) continue;
-
-        recordChapterHeight(i, renderBox.size.height);
-
-        final position = renderBox.localToGlobal(Offset.zero);
-        final chapterTop = (position.dy - scrollableTop) + viewportTop;
-        final chapterBottom = chapterTop + renderBox.size.height;
-
-        if (viewportMiddle >= chapterTop && viewportMiddle < chapterBottom) {
-          visibleChapter = i;
-          if (renderBox.size.height > 0) {
-            visibleFraction = ((viewportMiddle - chapterTop) / renderBox.size.height).clamp(0.0, 1.0);
-          }
-          _activeChapterTop = chapterTop;
-          _activeChapterBottom = chapterBottom;
-          _lastTrackedChapter = i;
-          found = true;
-          break;
-        }
+      if (visibleChapter != null && chapterHeight > 0) {
+        _activeChapterTop = chapterTop;
+        _activeChapterBottom = chapterTop + chapterHeight;
+        _lastTrackedChapter = visibleChapter;
       }
 
-      // 2. Fallback: Search all mounted chapter keys (e.g., on fast jump or fling)
-      if (!found) {
-        for (int i = 0; i < _chapterKeys.length; i++) {
-          final key = _chapterKeys[i];
-          final renderBox = key.currentContext?.findRenderObject() as RenderBox?;
-          if (renderBox == null || !renderBox.attached || !renderBox.hasSize) continue;
+      if (visibleChapter != null &&
+          visibleChapter >= 0 &&
+          visibleChapter < _allChapterContents.length) {
+        final textLen = _allChapterPlainTexts[visibleChapter].length;
+        if (textLen > 0) {
+          final chunkOffsets = visibleChapter < _allChapterChunkOffsets.length
+              ? _allChapterChunkOffsets[visibleChapter]
+              : const <int>[0];
+          final resolved = ContinuousScrollHelper.resolveAnchorPositionInChapter(
+            chapterIndex: visibleChapter,
+            chapterTop: chapterTop,
+            chapterHeight: chapterHeight,
+            anchorY: anchorY,
+            plainTextLength: textLen,
+            chunkOffsets: chunkOffsets,
+            chunkKeys: _chapterChunkKeys[visibleChapter],
+            scrollableTop: scrollableTop,
+            currentOffset: viewportTop,
+          );
+          _chapterProgress = resolved.fraction;
+          final charOffset = resolved.charOffset.clamp(0, math.max<int>(0, textLen - 1)).toInt();
+          final span = sentenceForOffset(_allChapterSentenceSpans[visibleChapter], charOffset) ??
+              SentenceSpan(0, textLen);
+          _lastReadingSentenceStart = charOffset;
+          _lastReadingSentenceEnd = span.end > charOffset ? span.end : charOffset + 1;
+        } else {
+          _chapterProgress = 0.0;
+          _lastReadingSentenceStart = -1;
+          _lastReadingSentenceEnd = -1;
+        }
+        _lastScrollPosition = viewportTop;
+        book.scrollPosition = _lastScrollPosition;
+        book.lastReadingSentenceStart = _lastReadingSentenceStart;
+        book.lastReadingSentenceEnd = _lastReadingSentenceEnd;
 
-          recordChapterHeight(i, renderBox.size.height);
+        if (visibleChapter != _currentChapterIndex) {
+          _currentChapterIndex = visibleChapter;
+          _currentContent = _allChapterContents[visibleChapter];
+          _currentPlainText = _allChapterPlainTexts[visibleChapter];
+          _sentenceSpans = _allChapterSentenceSpans[visibleChapter];
+          notifyListeners();
 
-          final position = renderBox.localToGlobal(Offset.zero);
-          final chapterTop = (position.dy - scrollableTop) + viewportTop;
-          final chapterBottom = chapterTop + renderBox.size.height;
-
-          if (viewportMiddle >= chapterTop && viewportMiddle < chapterBottom) {
-            visibleChapter = i;
-            if (renderBox.size.height > 0) {
-              visibleFraction = ((viewportMiddle - chapterTop) / renderBox.size.height).clamp(0.0, 1.0);
-            }
-            _activeChapterTop = chapterTop;
-            _activeChapterBottom = chapterBottom;
-            _lastTrackedChapter = i;
-            break;
-          }
-          if (chapterTop > viewportMiddle) {
-            visibleChapter ??= (i > 0) ? i - 1 : 0;
-            break;
-          }
-          visibleChapter = i;
+          unawaited(repository.updateReadingProgress(
+            book.id,
+            sectionIndex: visibleChapter,
+            totalPages: _chapters?.length ?? 0,
+            scrollPosition: _lastScrollPosition,
+            lastReadingSentenceStart: _lastReadingSentenceStart,
+            lastReadingSentenceEnd: _lastReadingSentenceEnd,
+          ));
         }
       }
     } catch (_) {
       return;
-    }
-
-    if (visibleChapter != null &&
-        visibleChapter >= 0 &&
-        visibleChapter < _allChapterContents.length) {
-      _chapterProgress = visibleFraction;
-      final span = _sentenceSpanForFraction(visibleChapter, visibleFraction);
-      _lastReadingSentenceStart = span.start;
-      _lastReadingSentenceEnd = span.end;
-      _lastScrollPosition = _scrollController.offset;
-      book.scrollPosition = _lastScrollPosition;
-      book.lastReadingSentenceStart = span.start;
-      book.lastReadingSentenceEnd = span.end;
-
-      if (visibleChapter != _currentChapterIndex) {
-        _currentChapterIndex = visibleChapter;
-        _currentContent = _allChapterContents[visibleChapter];
-        _currentPlainText = _allChapterPlainTexts[visibleChapter];
-        _sentenceSpans = _allChapterSentenceSpans[visibleChapter];
-        notifyListeners();
-
-        unawaited(repository.updateReadingProgress(
-          book.id,
-          sectionIndex: visibleChapter,
-          totalPages: _chapters?.length ?? 0,
-          scrollPosition: _lastScrollPosition,
-          lastReadingSentenceStart: span.start,
-          lastReadingSentenceEnd: span.end,
-        ));
-      }
     }
   }
 
@@ -1090,30 +1255,89 @@ class EpubChapterController extends ChangeNotifier {
   void _saveReadingPositionFromScroll() {
     if (_isTransitioningMode || _isRestoringPosition || _isProgrammaticScroll) return;
     if (!_scrollController.hasClients) return;
-    if (_currentChapterIndex < 0 || _currentChapterIndex >= _allChapterPlainTexts.length) return;
-    
-    final text = _allChapterPlainTexts[_currentChapterIndex];
-    if (text.trim().isEmpty) return;
+    if (_chapterKeys.isEmpty || _allChapterPlainTexts.isEmpty) return;
 
-    final fraction = _chapterFractionAtViewportAnchor(_currentChapterIndex) ?? 0.0;
-    _chapterProgress = fraction;
+    final currentOffset = _scrollController.offset;
+    final viewportHeight = _scrollController.position.viewportDimension;
+    final anchorY = currentOffset + _topReadingAnchorOffset(viewportHeight);
 
-    final span = _sentenceSpanForFraction(_currentChapterIndex, fraction);
-    _lastScrollPosition = _scrollController.offset;
-    _lastReadingSentenceStart = span.start;
-    _lastReadingSentenceEnd = span.end;
-    book.sectionIndex = _currentChapterIndex;
+    double scrollableTop = 0.0;
+    try {
+      scrollableTop = ContinuousScrollHelper.resolveScrollableTop(_scrollController);
+    } catch (_) {}
+
+    final scan = ContinuousScrollHelper.scanMountedChapters(
+      chapterKeys: _chapterKeys,
+      scrollableTop: scrollableTop,
+      currentOffset: currentOffset,
+      anchorY: anchorY,
+      onMeasure: recordChapterHeight,
+    );
+
+    final activeIdx = (scan.chapterAtAnchor ?? _currentChapterIndex)
+        .clamp(0, _allChapterPlainTexts.length - 1);
+
+    if (activeIdx != _currentChapterIndex) {
+      _currentChapterIndex = activeIdx;
+      _currentContent = _allChapterContents[activeIdx];
+      _currentPlainText = _allChapterPlainTexts[activeIdx];
+      _sentenceSpans = _allChapterSentenceSpans[activeIdx];
+      notifyListeners();
+    }
+
+    final text = _allChapterPlainTexts[activeIdx];
+    _lastScrollPosition = currentOffset;
+    book.sectionIndex = activeIdx;
     book.scrollPosition = _lastScrollPosition;
-    book.lastReadingSentenceStart = span.start;
-    book.lastReadingSentenceEnd = span.end;
+
+    if (text.trim().isEmpty) {
+      _chapterProgress = 0.0;
+      _lastReadingSentenceStart = -1;
+      _lastReadingSentenceEnd = -1;
+      book.lastReadingSentenceStart = -1;
+      book.lastReadingSentenceEnd = -1;
+      unawaited(repository.updateReadingProgress(
+        book.id,
+        sectionIndex: activeIdx,
+        totalPages: _chapters?.length ?? 0,
+        scrollPosition: _lastScrollPosition,
+        lastReadingSentenceStart: -1,
+        lastReadingSentenceEnd: -1,
+      ));
+      return;
+    }
+
+    final chunkOffsets = activeIdx < _allChapterChunkOffsets.length
+        ? _allChapterChunkOffsets[activeIdx]
+        : const <int>[0];
+    final resolved = ContinuousScrollHelper.resolveAnchorPositionInChapter(
+      chapterIndex: activeIdx,
+      chapterTop: scan.anchorChapterTop,
+      chapterHeight: scan.anchorChapterHeight,
+      anchorY: anchorY,
+      plainTextLength: text.length,
+      chunkOffsets: chunkOffsets,
+      chunkKeys: _chapterChunkKeys[activeIdx],
+      scrollableTop: scrollableTop,
+      currentOffset: currentOffset,
+    );
+
+    _chapterProgress = resolved.fraction;
+    final charOffset = resolved.charOffset.clamp(0, math.max<int>(0, text.length - 1)).toInt();
+    final span = sentenceForOffset(_allChapterSentenceSpans[activeIdx], charOffset) ??
+        SentenceSpan(0, text.length);
+    _lastReadingSentenceStart = charOffset;
+    _lastReadingSentenceEnd = span.end > charOffset ? span.end : charOffset + 1;
+    book.lastReadingSentenceStart = _lastReadingSentenceStart;
+    book.lastReadingSentenceEnd = _lastReadingSentenceEnd;
 
     unawaited(repository.updateReadingProgress(
       book.id,
-      sectionIndex: _currentChapterIndex,
+      sectionIndex: activeIdx,
       totalPages: _chapters?.length ?? 0,
       scrollPosition: _lastScrollPosition,
-      lastReadingSentenceStart: span.start,
-      lastReadingSentenceEnd: span.end,
+      lastReadingSentenceStart: _lastReadingSentenceStart,
+      lastReadingSentenceEnd: _lastReadingSentenceEnd,
     ));
   }
 
@@ -1164,17 +1388,31 @@ class EpubChapterController extends ChangeNotifier {
   void _saveReadingPositionFromPagedController(int chapterIndex) {
     if (chapterIndex < 0 || chapterIndex >= _allChapterPlainTexts.length) return;
     final controller = _chapterScrollControllers[chapterIndex];
-    
-    double fraction = 0.0;
+
+    double fraction = _chapterProgress;
     if (controller != null && controller.hasClients) {
       final metrics = controller.position;
       recordChapterHeight(chapterIndex, metrics.maxScrollExtent + metrics.viewportDimension);
       if (metrics.maxScrollExtent > 0) {
         fraction = (metrics.pixels / metrics.maxScrollExtent).clamp(0.0, 1.0);
+      } else {
+        fraction = 0.0;
       }
       final span = _sentenceSpanForFraction(chapterIndex, fraction);
       _lastReadingSentenceStart = span.start;
       _lastReadingSentenceEnd = span.end;
+    } else {
+      final anchor = _activePageStartCharOffset >= 0
+          ? _activePageStartCharOffset
+          : _lastReadingSentenceStart;
+      if (anchor >= 0) {
+        fraction = _fractionForTextOffset(chapterIndex, anchor);
+        final span = _sentenceSpanForFraction(chapterIndex, fraction);
+        _lastReadingSentenceStart = anchor;
+        _lastReadingSentenceEnd = span.end > anchor ? span.end : anchor + 1;
+      } else {
+        fraction = 0.0;
+      }
     }
 
     _currentChapterIndex = chapterIndex;
@@ -1199,32 +1437,6 @@ class EpubChapterController extends ChangeNotifier {
     ));
   }
 
-  double? _chapterFractionAtViewportAnchor(int chapterIndex) {
-    if (!_scrollController.hasClients) return null;
-    if (chapterIndex < 0 || chapterIndex >= _chapterKeys.length) return null;
-
-    final key = _chapterKeys[chapterIndex];
-    final renderBox = key.currentContext?.findRenderObject() as RenderBox?;
-    if (renderBox == null || !renderBox.attached || !renderBox.hasSize || renderBox.size.height <= 0) {
-      return null;
-    }
-
-    try {
-      final scrollableBox = _scrollController.position.context.notificationContext?.findRenderObject() as RenderBox?;
-      final scrollableTop = (scrollableBox != null && scrollableBox.attached && scrollableBox.hasSize)
-          ? scrollableBox.localToGlobal(Offset.zero).dy
-          : 0.0;
-
-      final viewportHeight = _scrollController.position.viewportDimension;
-      final anchorY = _scrollController.offset + viewportHeight * 0.5;
-      final chapterTop = _scrollController.offset + (renderBox.localToGlobal(Offset.zero).dy - scrollableTop);
-      final localY = (anchorY - chapterTop).clamp(0.0, renderBox.size.height);
-      return localY / renderBox.size.height;
-    } catch (_) {
-      return null;
-    }
-  }
-
   SentenceSpan _sentenceSpanForFraction(int chapterIndex, double fraction) {
     if (chapterIndex < 0 || chapterIndex >= _allChapterPlainTexts.length) return const SentenceSpan(0, 0);
     final text = _allChapterPlainTexts[chapterIndex];
@@ -1244,80 +1456,38 @@ class EpubChapterController extends ChangeNotifier {
     }
   }
 
-  void _restoreContinuousPosition({int attempt = 0}) {
-    if (!_scrollController.hasClients || _chapterKeys.isEmpty) {
+  void _restoreContinuousPosition() {
+    if (_chapterKeys.isEmpty) {
       endModeTransition();
       return;
     }
 
-    if (attempt == 0) {
-      _isRestoringPosition = true;
+    final chapterIndex = _currentChapterIndex.clamp(0, _chapterKeys.length - 1);
+    if (chapterIndex == 0 && _lastReadingSentenceStart <= 0 && _lastScrollPosition <= 0) {
+      final gen = ++_scrollSeekGeneration;
       _restoreGeneration++;
-    }
-
-    final generation = _restoreGeneration;
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_restoreGeneration != generation || !_scrollController.hasClients) {
-        _isRestoringPosition = false;
-        _isTransitioningMode = false;
-        return;
-      }
-
-      final chapterIndex = _currentChapterIndex.clamp(0, _chapterKeys.length - 1);
-      final fraction = _chapterProgress;
-
-      if (chapterIndex == 0 && _lastReadingSentenceStart < 0 && _lastScrollPosition <= 0) {
+      WidgetsBinding.instance.ensureVisualUpdate();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (gen != _scrollSeekGeneration) return;
         if (_scrollController.hasClients && _scrollController.offset > 0.0) {
           _scrollController.jumpTo(0.0);
         }
-        _markRestoringPosition();
-        return;
-      }
+        _isProgrammaticScroll = false;
+        _isRestoringPosition = false;
+        _isTransitioningMode = false;
+        notifyListeners();
+      });
+      return;
+    }
 
-      final key = _chapterKeys[chapterIndex];
-      final renderBox = key.currentContext?.findRenderObject() as RenderBox?;
-
-      if (renderBox != null && renderBox.attached && renderBox.hasSize && renderBox.size.height > 0) {
-        recordChapterHeight(chapterIndex, renderBox.size.height);
-        try {
-          final scrollableBox = _scrollController.position.context.notificationContext?.findRenderObject() as RenderBox?;
-          final scrollableTop = (scrollableBox != null && scrollableBox.attached && scrollableBox.hasSize)
-              ? scrollableBox.localToGlobal(Offset.zero).dy
-              : 0.0;
-
-          final viewportHeight = _scrollController.position.viewportDimension;
-          final chapterTop = _scrollController.offset + (renderBox.localToGlobal(Offset.zero).dy - scrollableTop);
-          final anchorY = renderBox.size.height * fraction;
-          final idealTarget = fraction == 0.0
-              ? chapterTop
-              : (chapterTop + anchorY - viewportHeight * 0.5);
-          final targetOffset = idealTarget.clamp(0.0, _scrollController.position.maxScrollExtent);
-
-          if ((_scrollController.offset - targetOffset).abs() > 1.0) {
-            _scrollController.jumpTo(targetOffset);
-          }
-
-          _lastScrollPosition = _scrollController.offset;
-          book.scrollPosition = _lastScrollPosition;
-          _markRestoringPosition();
-          return;
-        } catch (_) {}
-      }
-
-      if (attempt < 25) {
-        final maxExtent = _scrollController.position.maxScrollExtent;
-        final targetOffset = estimateScrollOffsetForChapter(chapterIndex, fraction);
-        final targetJump = targetOffset.clamp(0.0, maxExtent);
-
-        if ((_scrollController.offset - targetJump).abs() > 1.0) {
-          _scrollController.jumpTo(targetJump);
-        }
-        _restoreContinuousPosition(attempt: attempt + 1);
-      } else {
-        _markRestoringPosition();
-      }
-    });
+    final gen = ++_scrollSeekGeneration;
+    _restoreGeneration++;
+    _seekToChapterInContinuousMode(
+      chapterIndex,
+      targetCharOffset: _lastReadingSentenceStart >= 0 ? _lastReadingSentenceStart : null,
+      targetFraction: _chapterProgress,
+      generation: gen,
+    );
   }
 
   void _restorePagedPosition() {
@@ -1327,6 +1497,7 @@ class EpubChapterController extends ChangeNotifier {
     }
     final chapterIndex = _currentChapterIndex.clamp(0, _allChapterContents.length - 1);
 
+    WidgetsBinding.instance.ensureVisualUpdate();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final controller = chapterScrollController(chapterIndex);
       if (!controller.hasClients) {
@@ -1372,6 +1543,7 @@ class EpubChapterController extends ChangeNotifier {
   void _markRestoringPosition() {
     _isRestoringPosition = true;
     final generation = ++_restoreGeneration;
+    WidgetsBinding.instance.ensureVisualUpdate();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_restoreGeneration == generation) {
         _isRestoringPosition = false;
@@ -1408,6 +1580,8 @@ class EpubChapterController extends ChangeNotifier {
     _chapterScrollControllers.clear();
     _chapterScrollOffsets.clear();
     _chapterHeights.clear();
+    _chapterChunkKeys.clear();
+    _scrollSeekGeneration++;
     invalidateScrollBounds();
   }
 

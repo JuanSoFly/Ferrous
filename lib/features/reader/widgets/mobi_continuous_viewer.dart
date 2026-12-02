@@ -1,7 +1,6 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:provider/provider.dart';
-import 'package:ferrous/data/models/reader_theme_config.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
 import 'package:ferrous/features/reader/controllers/mobi_chapter_controller.dart';
 import 'package:ferrous/features/reader/controllers/mobi_tts_controller.dart';
@@ -45,7 +44,14 @@ class MobiContinuousViewer extends StatefulWidget {
 }
 
 class _MobiContinuousViewerState extends State<MobiContinuousViewer> {
-  ReaderThemeConfig? _lastThemeConfig;
+  ({
+    double fontSize,
+    double lineHeight,
+    String fontFamily,
+    bool pageMargins,
+    double paragraphSpacing,
+    bool paragraphIndent,
+  })? _lastLayoutConfig;
   Size? _lastScreenSize;
   bool _hadSelectionOnTapDown = false;
 
@@ -53,21 +59,33 @@ class _MobiContinuousViewerState extends State<MobiContinuousViewer> {
   Widget build(BuildContext context) {
     if (widget.chapterController.chapters == null) return const SizedBox.shrink();
 
-    final themeConfig = context.select<ReaderThemeRepository, ReaderThemeConfig>((r) => r.config);
+    final layoutConfig = context.select<
+        ReaderThemeRepository,
+        ({
+          double fontSize,
+          double lineHeight,
+          String fontFamily,
+          bool pageMargins,
+          double paragraphSpacing,
+          bool paragraphIndent,
+        })>(
+      (r) => (
+        fontSize: r.config.fontSize,
+        lineHeight: r.config.lineHeight,
+        fontFamily: r.config.fontFamily,
+        pageMargins: r.config.pageMargins,
+        paragraphSpacing: r.config.paragraphSpacing,
+        paragraphIndent: r.config.paragraphIndent,
+      ),
+    );
     final screenSize = MediaQuery.sizeOf(context);
 
     // Invalidate cached chapter heights and bounds when typography or screen orientation changes
-    if (_lastThemeConfig != null &&
-        (_lastThemeConfig!.fontSize != themeConfig.fontSize ||
-         _lastThemeConfig!.lineHeight != themeConfig.lineHeight ||
-         _lastThemeConfig!.fontFamily != themeConfig.fontFamily ||
-         _lastThemeConfig!.pageMargins != themeConfig.pageMargins ||
-         _lastThemeConfig!.paragraphSpacing != themeConfig.paragraphSpacing ||
-         _lastThemeConfig!.paragraphIndent != themeConfig.paragraphIndent ||
-         _lastScreenSize != screenSize)) {
+    if (_lastLayoutConfig != null &&
+        (_lastLayoutConfig != layoutConfig || _lastScreenSize != screenSize)) {
       widget.chapterController.clearRecordedChapterHeights();
     }
-    _lastThemeConfig = themeConfig;
+    _lastLayoutConfig = layoutConfig;
     _lastScreenSize = screenSize;
 
     final totalCount = widget.chapterController.chapters!.length;
@@ -151,6 +169,7 @@ class _MobiContinuousViewerState extends State<MobiContinuousViewer> {
                   htmlContent: htmlContent,
                   chapterController: widget.chapterController,
                   ttsController: widget.ttsController,
+                  useChunkKeys: true,
                 ),
               );
             },

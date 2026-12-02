@@ -224,6 +224,19 @@ class KindleSwitch extends StatelessWidget {
 class ReaderSettingsSheet extends StatelessWidget {
   const ReaderSettingsSheet({super.key});
 
+  static TextStyle? _eInkTabLabelStyle;
+  static TextStyle? _eInkTabUnselectedLabelStyle;
+
+  static TextStyle _getEInkTabLabelStyle() {
+    return _eInkTabLabelStyle ??=
+        GoogleFonts.robotoSlab(fontWeight: FontWeight.w700, fontSize: 14);
+  }
+
+  static TextStyle _getEInkTabUnselectedLabelStyle() {
+    return _eInkTabUnselectedLabelStyle ??=
+        GoogleFonts.robotoSlab(fontWeight: FontWeight.w500, fontSize: 14);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -292,12 +305,9 @@ class ReaderSettingsSheet extends StatelessWidget {
                 ),
                 labelColor: isEInk ? const Color(0xFF1A1A18) : null,
                 unselectedLabelColor: isEInk ? const Color(0xFF4A4945) : null,
-                labelStyle: isEInk
-                    ? GoogleFonts.robotoSlab(fontWeight: FontWeight.w700, fontSize: 14)
-                    : null,
-                unselectedLabelStyle: isEInk
-                    ? GoogleFonts.robotoSlab(fontWeight: FontWeight.w500, fontSize: 14)
-                    : null,
+                labelStyle: isEInk ? _getEInkTabLabelStyle() : null,
+                unselectedLabelStyle:
+                    isEInk ? _getEInkTabUnselectedLabelStyle() : null,
                 tabs: const [
                   Tab(text: 'Text Options'),
                   Tab(text: 'Page Layout'),
@@ -335,52 +345,112 @@ class _TextSettingsTab extends StatefulWidget {
   State<_TextSettingsTab> createState() => _TextSettingsTabState();
 }
 
-class _TextSettingsTabState extends State<_TextSettingsTab> {
+class _TextSettingsTabState extends State<_TextSettingsTab>
+    with AutomaticKeepAliveClientMixin {
+  static const List<String> _previewFonts = [
+    'Roboto',
+    'Roboto Slab',
+    'Merriweather',
+    'Lora',
+    'Open Sans',
+    'Source Sans 3',
+    'Literata',
+  ];
+
   static final Map<String, TextStyle> _fontStyleCache = {};
-  bool _fontStylesLoaded = _fontStyleCache.isNotEmpty;
+  bool _fontStylesLoaded = _fontStyleCache.length >= _previewFonts.length;
+  bool _warmingScheduled = false;
+  Timer? _warmFallbackTimer;
+  Animation<double>? _routeAnimation;
   double? _draggingFontSize;
   double? _draggingFontWeight;
+  String? _pendingFontFamily;
   Timer? _fontSizeDebounceTimer;
   Timer? _fontWeightDebounceTimer;
+  Timer? _fontFamilyCoalesceTimer;
+  ReaderThemeRepository? _repo;
 
   @override
-  void dispose() {
-    _fontSizeDebounceTimer?.cancel();
-    _fontWeightDebounceTimer?.cancel();
-    super.dispose();
-  }
+  bool get wantKeepAlive => true;
 
   @override
-  void initState() {
-    super.initState();
-    if (!_fontStylesLoaded) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        _warmFontCache();
-        setState(() {
-          _fontStylesLoaded = true;
-        });
-      });
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _repo = context.read<ReaderThemeRepository>();
+    if (!_fontStylesLoaded && !_warmingScheduled) {
+      _warmingScheduled = true;
+      final routeAnim = ModalRoute.of(context)?.animation;
+      if (routeAnim == null || routeAnim.status == AnimationStatus.completed) {
+        _warmFallbackTimer =
+            Timer(const Duration(milliseconds: 320), _startIncrementalWarm);
+      } else {
+        _routeAnimation = routeAnim;
+        routeAnim.addStatusListener(_onRouteAnimationStatus);
+        _warmFallbackTimer =
+            Timer(const Duration(milliseconds: 450), _startIncrementalWarm);
+      }
     }
   }
 
-  static void _warmFontCache() {
-    const fonts = [
-      'Roboto',
-      'Roboto Slab',
-      'Merriweather',
-      'Lora',
-      'Open Sans',
-      'Source Sans 3',
-      'Literata',
-    ];
-    for (final font in fonts) {
+  void _onRouteAnimationStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed) {
+      _startIncrementalWarm();
+    }
+  }
+
+  Future<void> _startIncrementalWarm() async {
+    _warmFallbackTimer?.cancel();
+    _warmFallbackTimer = null;
+    _routeAnimation?.removeStatusListener(_onRouteAnimationStatus);
+    _routeAnimation = null;
+    if (!mounted || _fontStylesLoaded) return;
+
+    for (final font in _previewFonts) {
+      if (!mounted) return;
       if (!_fontStyleCache.containsKey(font)) {
         try {
           _fontStyleCache[font] = GoogleFonts.getFont(font);
         } catch (_) {}
+        await Future<void>.delayed(const Duration(milliseconds: 16));
       }
     }
+    if (!mounted) return;
+    setState(() {
+      _fontStylesLoaded = true;
+    });
+  }
+
+  @override
+  void dispose() {
+    _warmFallbackTimer?.cancel();
+    _routeAnimation?.removeStatusListener(_onRouteAnimationStatus);
+    _routeAnimation = null;
+    _fontSizeDebounceTimer?.cancel();
+    _fontWeightDebounceTimer?.cancel();
+    if (_fontFamilyCoalesceTimer?.isActive ?? false) {
+      _fontFamilyCoalesceTimer?.cancel();
+      final pending = _pendingFontFamily;
+      _pendingFontFamily = null;
+      if (pending != null) {
+        _repo?.setFontFamily(pending);
+      }
+    } else {
+      _fontFamilyCoalesceTimer?.cancel();
+    }
+    super.dispose();
+  }
+
+  void _onFontFamilyTapped(ReaderThemeRepository repo, String font, String currentFont) {
+    if (font == currentFont) return;
+    _fontFamilyCoalesceTimer?.cancel();
+    setState(() => _pendingFontFamily = font);
+    _fontFamilyCoalesceTimer = Timer(const Duration(milliseconds: 60), () {
+      final pending = _pendingFontFamily;
+      _pendingFontFamily = null;
+      if (pending != null) {
+        repo.setFontFamily(pending);
+      }
+    });
   }
 
   TextStyle? _getFontStyle(String font) {
@@ -390,14 +460,30 @@ class _TextSettingsTabState extends State<_TextSettingsTab> {
 
   @override
   Widget build(BuildContext context) {
-    final config = context.select<ReaderThemeRepository, ReaderThemeConfig>((r) => r.config);
-    final repo = context.read<ReaderThemeRepository>();
+    super.build(context);
+    final textConfig = context.select<
+        ReaderThemeRepository,
+        ({
+          double fontSize,
+          String fontFamily,
+          int fontWeight,
+          double wordSpacing,
+        })>(
+      (r) => (
+        fontSize: r.config.fontSize,
+        fontFamily: r.config.fontFamily,
+        fontWeight: r.config.fontWeight,
+        wordSpacing: r.config.wordSpacing,
+      ),
+    );
+    final repo = _repo ?? context.read<ReaderThemeRepository>();
     final theme = Theme.of(context);
     final currentTheme = context.watch<AppTheme?>();
     final isEInk = currentTheme == AppTheme.eInk;
 
-    final displayFontSize = _draggingFontSize ?? config.fontSize;
-    final displayFontWeight = (_draggingFontWeight ?? config.fontWeight.toDouble()).round();
+    final displayFontSize = _draggingFontSize ?? textConfig.fontSize;
+    final displayFontFamily = _pendingFontFamily ?? textConfig.fontFamily;
+    final displayFontWeight = (_draggingFontWeight ?? textConfig.fontWeight.toDouble()).round();
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 20, 16, 40),
@@ -473,26 +559,18 @@ class _TextSettingsTabState extends State<_TextSettingsTab> {
         ),
 
         const SizedBox(height: 24),
-        _buildSectionTitle(theme, 'Font Family', config.fontFamily, isEInk: isEInk),
+        _buildSectionTitle(theme, 'Font Family', displayFontFamily, isEInk: isEInk),
         const SizedBox(height: 8),
         Wrap(
           spacing: 8,
           runSpacing: 8,
-          children: [
-            'Roboto',
-            'Roboto Slab',
-            'Merriweather',
-            'Lora',
-            'Open Sans',
-            'Source Sans 3',
-            'Literata',
-          ].map((font) {
-            final isSelected = config.fontFamily == font;
+          children: _previewFonts.map((font) {
+            final isSelected = displayFontFamily == font;
             if (isEInk) {
               return Material(
                 color: Colors.transparent,
                 child: InkWell(
-                  onTap: () => repo.setFontFamily(font),
+                  onTap: () => _onFontFamilyTapped(repo, font, displayFontFamily),
                   borderRadius: BorderRadius.circular(2),
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -536,7 +614,7 @@ class _TextSettingsTabState extends State<_TextSettingsTab> {
                 color: isSelected ? theme.colorScheme.primary : theme.colorScheme.onSurface,
               ),
               onSelected: (selected) {
-                if (selected) repo.setFontFamily(font);
+                if (selected) _onFontFamilyTapped(repo, font, displayFontFamily);
               },
             );
           }).toList(),
@@ -596,30 +674,184 @@ class _LayoutSettingsTab extends StatefulWidget {
   State<_LayoutSettingsTab> createState() => _LayoutSettingsTabState();
 }
 
-class _LayoutSettingsTabState extends State<_LayoutSettingsTab> {
+class _LayoutSettingsTabState extends State<_LayoutSettingsTab>
+    with AutomaticKeepAliveClientMixin {
   double? _draggingLineHeight;
   double? _draggingParagraphSpacing;
+  String? _pendingTextAlign;
+  bool? _pendingParagraphIndent;
+  bool? _pendingHyphenation;
+  bool? _pendingPageMargins;
+  bool? _pendingPublisherStyles;
   Timer? _lineHeightDebounceTimer;
   Timer? _paragraphSpacingDebounceTimer;
+  Timer? _textAlignCoalesceTimer;
+  Timer? _paragraphIndentCoalesceTimer;
+  Timer? _hyphenationCoalesceTimer;
+  Timer? _pageMarginsCoalesceTimer;
+  Timer? _publisherStylesCoalesceTimer;
+  ReaderThemeRepository? _repo;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _repo = context.read<ReaderThemeRepository>();
+  }
 
   @override
   void dispose() {
     _lineHeightDebounceTimer?.cancel();
     _paragraphSpacingDebounceTimer?.cancel();
+    if (_textAlignCoalesceTimer?.isActive ?? false) {
+      _textAlignCoalesceTimer?.cancel();
+      final pending = _pendingTextAlign;
+      _pendingTextAlign = null;
+      if (pending != null) _repo?.setTextAlign(pending);
+    } else {
+      _textAlignCoalesceTimer?.cancel();
+    }
+    if (_paragraphIndentCoalesceTimer?.isActive ?? false) {
+      _paragraphIndentCoalesceTimer?.cancel();
+      final pending = _pendingParagraphIndent;
+      _pendingParagraphIndent = null;
+      if (pending != null && _repo != null && _repo!.config.paragraphIndent != pending) {
+        _repo!.toggleParagraphIndent();
+      }
+    } else {
+      _paragraphIndentCoalesceTimer?.cancel();
+    }
+    if (_hyphenationCoalesceTimer?.isActive ?? false) {
+      _hyphenationCoalesceTimer?.cancel();
+      final pending = _pendingHyphenation;
+      _pendingHyphenation = null;
+      if (pending != null && _repo != null && _repo!.config.hyphenation != pending) {
+        _repo!.toggleHyphenation();
+      }
+    } else {
+      _hyphenationCoalesceTimer?.cancel();
+    }
+    if (_pageMarginsCoalesceTimer?.isActive ?? false) {
+      _pageMarginsCoalesceTimer?.cancel();
+      final pending = _pendingPageMargins;
+      _pendingPageMargins = null;
+      if (pending != null && _repo != null && _repo!.config.pageMargins != pending) {
+        _repo!.togglePageMargins();
+      }
+    } else {
+      _pageMarginsCoalesceTimer?.cancel();
+    }
+    if (_publisherStylesCoalesceTimer?.isActive ?? false) {
+      _publisherStylesCoalesceTimer?.cancel();
+      final pending = _pendingPublisherStyles;
+      _pendingPublisherStyles = null;
+      if (pending != null) _repo?.setPublisherStyles(pending);
+    } else {
+      _publisherStylesCoalesceTimer?.cancel();
+    }
     super.dispose();
+  }
+
+  void _onTextAlignTapped(ReaderThemeRepository repo, String align, String currentAlign) {
+    if (align == currentAlign) return;
+    _textAlignCoalesceTimer?.cancel();
+    setState(() => _pendingTextAlign = align);
+    _textAlignCoalesceTimer = Timer(const Duration(milliseconds: 60), () {
+      final pending = _pendingTextAlign;
+      _pendingTextAlign = null;
+      if (pending != null) {
+        repo.setTextAlign(pending);
+      }
+    });
+  }
+
+  void _onParagraphIndentChanged(ReaderThemeRepository repo, bool next) {
+    _paragraphIndentCoalesceTimer?.cancel();
+    setState(() => _pendingParagraphIndent = next);
+    _paragraphIndentCoalesceTimer = Timer(const Duration(milliseconds: 60), () {
+      final pending = _pendingParagraphIndent;
+      _pendingParagraphIndent = null;
+      if (pending != null && repo.config.paragraphIndent != pending) {
+        repo.toggleParagraphIndent();
+      }
+    });
+  }
+
+  void _onHyphenationChanged(ReaderThemeRepository repo, bool next) {
+    _hyphenationCoalesceTimer?.cancel();
+    setState(() => _pendingHyphenation = next);
+    _hyphenationCoalesceTimer = Timer(const Duration(milliseconds: 60), () {
+      final pending = _pendingHyphenation;
+      _pendingHyphenation = null;
+      if (pending != null && repo.config.hyphenation != pending) {
+        repo.toggleHyphenation();
+      }
+    });
+  }
+
+  void _onPageMarginsChanged(ReaderThemeRepository repo, bool next) {
+    _pageMarginsCoalesceTimer?.cancel();
+    setState(() => _pendingPageMargins = next);
+    _pageMarginsCoalesceTimer = Timer(const Duration(milliseconds: 60), () {
+      final pending = _pendingPageMargins;
+      _pendingPageMargins = null;
+      if (pending != null && repo.config.pageMargins != pending) {
+        repo.togglePageMargins();
+      }
+    });
+  }
+
+  void _onPublisherStylesChanged(ReaderThemeRepository repo, bool next) {
+    _publisherStylesCoalesceTimer?.cancel();
+    setState(() => _pendingPublisherStyles = next);
+    _publisherStylesCoalesceTimer = Timer(const Duration(milliseconds: 60), () {
+      final pending = _pendingPublisherStyles;
+      _pendingPublisherStyles = null;
+      if (pending != null) {
+        repo.setPublisherStyles(pending);
+      }
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    final config = context.select<ReaderThemeRepository, ReaderThemeConfig>((r) => r.config);
-    final repo = context.read<ReaderThemeRepository>();
+    super.build(context);
+    final layoutConfig = context.select<
+        ReaderThemeRepository,
+        ({
+          double lineHeight,
+          double paragraphSpacing,
+          bool paragraphIndent,
+          String textAlign,
+          bool hyphenation,
+          bool pageMargins,
+          bool usePublisherStyles,
+        })>(
+      (r) => (
+        lineHeight: r.config.lineHeight,
+        paragraphSpacing: r.config.paragraphSpacing,
+        paragraphIndent: r.config.paragraphIndent,
+        textAlign: r.config.textAlign,
+        hyphenation: r.config.hyphenation,
+        pageMargins: r.config.pageMargins,
+        usePublisherStyles: r.config.usePublisherStyles,
+      ),
+    );
+    final repo = _repo ?? context.read<ReaderThemeRepository>();
     final theme = Theme.of(context);
     final currentTheme = context.watch<AppTheme?>();
     final isEInk = currentTheme == AppTheme.eInk;
 
-    final safeLineHeight = ReaderThemeConfig.sanitizeLineHeight(config.lineHeight);
+    final safeLineHeight = ReaderThemeConfig.sanitizeLineHeight(layoutConfig.lineHeight);
     final displayLineHeight = _draggingLineHeight ?? safeLineHeight;
-    final displayParagraphSpacing = _draggingParagraphSpacing ?? config.paragraphSpacing;
+    final displayParagraphSpacing = _draggingParagraphSpacing ?? layoutConfig.paragraphSpacing;
+    final displayTextAlign = _pendingTextAlign ?? layoutConfig.textAlign;
+    final displayParagraphIndent = _pendingParagraphIndent ?? layoutConfig.paragraphIndent;
+    final displayHyphenation = _pendingHyphenation ?? layoutConfig.hyphenation;
+    final displayPageMargins = _pendingPageMargins ?? layoutConfig.pageMargins;
+    final displayPublisherStyles = _pendingPublisherStyles ?? layoutConfig.usePublisherStyles;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 20, 16, 40),
@@ -676,8 +908,8 @@ class _LayoutSettingsTabState extends State<_LayoutSettingsTab> {
           theme: theme,
           isEInk: isEInk,
           title: 'Paragraph Indentation',
-          value: config.paragraphIndent,
-          onChanged: (_) => repo.toggleParagraphIndent(),
+          value: displayParagraphIndent,
+          onChanged: (val) => _onParagraphIndentChanged(repo, val),
         ),
 
         Divider(
@@ -686,17 +918,17 @@ class _LayoutSettingsTabState extends State<_LayoutSettingsTab> {
           color: isEInk ? const Color(0xFF9E9A90) : null,
         ),
 
-        _buildSectionTitle(theme, 'Text Alignment', config.textAlign.toUpperCase(), isEInk: isEInk),
+        _buildSectionTitle(theme, 'Text Alignment', displayTextAlign.toUpperCase(), isEInk: isEInk),
         const SizedBox(height: 8),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 4.0),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              _AlignButton(icon: Icons.format_align_left, value: 'left', groupValue: config.textAlign, onChanged: repo.setTextAlign),
-              _AlignButton(icon: Icons.format_align_center, value: 'center', groupValue: config.textAlign, onChanged: repo.setTextAlign),
-              _AlignButton(icon: Icons.format_align_right, value: 'right', groupValue: config.textAlign, onChanged: repo.setTextAlign),
-              _AlignButton(icon: Icons.format_align_justify, value: 'justify', groupValue: config.textAlign, onChanged: repo.setTextAlign),
+              _AlignButton(icon: Icons.format_align_left, value: 'left', groupValue: displayTextAlign, onChanged: (val) => _onTextAlignTapped(repo, val, displayTextAlign)),
+              _AlignButton(icon: Icons.format_align_center, value: 'center', groupValue: displayTextAlign, onChanged: (val) => _onTextAlignTapped(repo, val, displayTextAlign)),
+              _AlignButton(icon: Icons.format_align_right, value: 'right', groupValue: displayTextAlign, onChanged: (val) => _onTextAlignTapped(repo, val, displayTextAlign)),
+              _AlignButton(icon: Icons.format_align_justify, value: 'justify', groupValue: displayTextAlign, onChanged: (val) => _onTextAlignTapped(repo, val, displayTextAlign)),
             ],
           ),
         ),
@@ -713,8 +945,8 @@ class _LayoutSettingsTabState extends State<_LayoutSettingsTab> {
           isEInk: isEInk,
           title: 'Hyphenation',
           subtitle: 'Break long words across lines with hyphens',
-          value: config.hyphenation,
-          onChanged: (_) => repo.toggleHyphenation(),
+          value: displayHyphenation,
+          onChanged: (val) => _onHyphenationChanged(repo, val),
         ),
 
         _buildSwitchTile(
@@ -723,8 +955,8 @@ class _LayoutSettingsTabState extends State<_LayoutSettingsTab> {
           isEInk: isEInk,
           title: 'Page Margins',
           subtitle: 'Show standard margins around text',
-          value: config.pageMargins,
-          onChanged: (_) => repo.togglePageMargins(),
+          value: displayPageMargins,
+          onChanged: (val) => _onPageMarginsChanged(repo, val),
         ),
 
         _buildSwitchTile(
@@ -733,8 +965,8 @@ class _LayoutSettingsTabState extends State<_LayoutSettingsTab> {
           isEInk: isEInk,
           title: 'Publisher Styles',
           subtitle: 'Preserve original book formatting, epigraphs, and headings',
-          value: config.usePublisherStyles,
-          onChanged: (_) => repo.togglePublisherStyles(),
+          value: displayPublisherStyles,
+          onChanged: (val) => _onPublisherStylesChanged(repo, val),
         ),
       ],
     );
@@ -745,11 +977,34 @@ class _LayoutSettingsTabState extends State<_LayoutSettingsTab> {
 // 3. BOOK FEEL TAB
 // ==========================================
 
-class _BookFeelTab extends StatelessWidget {
+class _BookFeelTab extends StatefulWidget {
   const _BookFeelTab();
+
+  @override
+  State<_BookFeelTab> createState() => _BookFeelTabState();
+}
+
+class _BookFeelTabState extends State<_BookFeelTab>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
   @override
   Widget build(BuildContext context) {
-    final config = context.select<ReaderThemeRepository, ReaderThemeConfig>((r) => r.config);
+    super.build(context);
+    final feelConfig = context.select<
+        ReaderThemeRepository,
+        ({
+          bool pageFlip,
+          String paperTexture,
+          bool showBookSpine,
+        })>(
+      (r) => (
+        pageFlip: r.config.pageFlip,
+        paperTexture: r.config.paperTexture,
+        showBookSpine: r.config.showBookSpine,
+      ),
+    );
     final repo = context.read<ReaderThemeRepository>();
     final theme = Theme.of(context);
     final currentTheme = context.watch<AppTheme?>();
@@ -776,7 +1031,7 @@ class _BookFeelTab extends StatelessWidget {
             isEInk: isEInk,
             title: 'Realistic Books Page Turn',
             subtitle: 'Realistic 3D curl animation with dynamic paper lighting and shadows when swiping pages',
-            value: config.pageFlip,
+            value: feelConfig.pageFlip,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(isEInk ? 2 : 16)),
             onChanged: (val) => repo.setPageFlip(val),
           ),
@@ -797,7 +1052,7 @@ class _BookFeelTab extends StatelessWidget {
         const SizedBox(height: 12),
 
         ...BookTextures.all.map((texture) {
-          final isSelected = config.paperTexture == texture.id;
+          final isSelected = feelConfig.paperTexture == texture.id;
           return _TextureCard(
             texture: texture,
             isSelected: isSelected,
@@ -825,7 +1080,7 @@ class _BookFeelTab extends StatelessWidget {
             isEInk: isEInk,
             title: 'Book Spine & Page Edges',
             subtitle: 'Show realistic book binding gutter shadow and stacked paper leaf edges along the margins',
-            value: config.showBookSpine,
+            value: feelConfig.showBookSpine,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(isEInk ? 2 : 16)),
             onChanged: (_) => repo.toggleBookSpine(),
           ),
@@ -840,13 +1095,15 @@ class _BookFeelTab extends StatelessWidget {
       children: [
         Icon(icon, size: 16, color: color),
         const SizedBox(width: 8),
-        Text(
-          title,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.8,
-            color: color,
+        Expanded(
+          child: Text(
+            title,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.8,
+              color: color,
+            ),
           ),
         ),
       ],
@@ -880,8 +1137,7 @@ class _TextureCard extends StatelessWidget {
           ? const Color(0xFFEAE6DF)
           : texture.baseColor;
 
-      return RepaintBoundary(
-        child: Card(
+      return Card(
         elevation: 0,
         margin: const EdgeInsets.only(bottom: 8),
         shape: RoundedRectangleBorder(
@@ -966,12 +1222,10 @@ class _TextureCard extends StatelessWidget {
             ),
           ),
         ),
-      ),
       );
     }
 
-    return RepaintBoundary(
-      child: Card(
+    return Card(
       elevation: 0,
       margin: const EdgeInsets.only(bottom: 10),
       shape: RoundedRectangleBorder(
@@ -1062,7 +1316,6 @@ class _TextureCard extends StatelessWidget {
           ),
         ),
       ),
-    ),
     );
   }
 }
@@ -1153,14 +1406,17 @@ Widget _buildSectionTitle(ThemeData theme, String title, String value, {bool isE
     child: Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(
-          title,
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            fontSize: 14,
-            color: isEInk ? const Color(0xFF1A1A18) : null,
+        Expanded(
+          child: Text(
+            title,
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 14,
+              color: isEInk ? const Color(0xFF1A1A18) : null,
+            ),
           ),
         ),
+        const SizedBox(width: 8),
         Text(
           value,
           style: TextStyle(
@@ -1235,36 +1491,42 @@ Widget _buildSwitchTile({
   ShapeBorder? shape,
 }) {
   if (isEInk) {
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-      title: Text(
-        title,
-        style: const TextStyle(
-          fontSize: 14,
-          fontWeight: FontWeight.w600,
-          color: Color(0xFF1A1A18),
+    return Material(
+      type: MaterialType.transparency,
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        title: Text(
+          title,
+          style: const TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            color: Color(0xFF1A1A18),
+          ),
         ),
+        subtitle: subtitle != null
+            ? Text(
+                subtitle,
+                style: const TextStyle(fontSize: 11, color: Color(0xFF4A4945)),
+              )
+            : null,
+        trailing: KindleSwitch(
+          value: value,
+          onChanged: onChanged,
+        ),
+        onTap: onChanged != null ? () => onChanged(!value) : null,
       ),
-      subtitle: subtitle != null
-          ? Text(
-              subtitle,
-              style: const TextStyle(fontSize: 11, color: Color(0xFF4A4945)),
-            )
-          : null,
-      trailing: KindleSwitch(
-        value: value,
-        onChanged: onChanged,
-      ),
-      onTap: onChanged != null ? () => onChanged(!value) : null,
     );
   }
 
-  return SwitchListTile(
-    shape: shape ?? RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-    title: Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
-    subtitle: subtitle != null ? Text(subtitle, style: const TextStyle(fontSize: 11)) : null,
-    value: value,
-    activeThumbColor: theme.colorScheme.primary,
-    onChanged: onChanged,
+  return Material(
+    type: MaterialType.transparency,
+    child: SwitchListTile(
+      shape: shape ?? RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      title: Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+      subtitle: subtitle != null ? Text(subtitle, style: const TextStyle(fontSize: 11)) : null,
+      value: value,
+      activeThumbColor: theme.colorScheme.primary,
+      onChanged: onChanged,
+    ),
   );
 }
