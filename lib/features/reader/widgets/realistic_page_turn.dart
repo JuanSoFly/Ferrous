@@ -31,6 +31,7 @@ class RealisticPageTurn extends StatefulWidget {
   final String textureId;
   final bool showSpine;
   final bool Function()? canSwipe;
+  final bool useSmoothReflowablePhysics;
 
   const RealisticPageTurn({
     super.key,
@@ -47,6 +48,7 @@ class RealisticPageTurn extends StatefulWidget {
     this.textureId = 'natural',
     this.showSpine = true,
     this.canSwipe,
+    this.useSmoothReflowablePhysics = false,
   });
 
   @override
@@ -71,6 +73,10 @@ class RealisticPageTurnState extends State<RealisticPageTurn>
   bool _directionDetermined = false;
   double _downX = 0.0;
   bool _prewarmReady = false;
+  double _turnStartProgress = 0.0;
+  double _turnEndProgress = 1.0;
+  bool _turnShouldComplete = true;
+  final Map<int, Widget> _slotWidgetCache = {};
 
   @override
   void initState() {
@@ -89,7 +95,14 @@ class RealisticPageTurnState extends State<RealisticPageTurn>
       parent: _curlController,
       curve: Curves.easeOutCubic,
     )..addListener(() {
-        _progressNotifier.value = _curlAnimation.value;
+        if (widget.useSmoothReflowablePhysics) {
+          final curvedT = _curlAnimation.value;
+          _progressNotifier.value =
+              (_turnStartProgress + (_turnEndProgress - _turnStartProgress) * curvedT)
+                  .clamp(0.0, 1.0);
+        } else {
+          _progressNotifier.value = _curlAnimation.value;
+        }
       })..addStatusListener(_onAnimationStatus);
 
     // Defer neighbor mounting by 1 frame so initial chapter open doesn't triple load time
@@ -103,12 +116,20 @@ class RealisticPageTurnState extends State<RealisticPageTurn>
   }
 
   void invalidateCache() {
+    _slotWidgetCache.clear();
     if (mounted) setState(() {});
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _slotWidgetCache.clear();
   }
 
   @override
   void didUpdateWidget(RealisticPageTurn oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _slotWidgetCache.clear();
 
     final bool chapterChanged = widget.chapterIndex != oldWidget.chapterIndex;
     final bool needsPageSync = chapterChanged ||
@@ -117,6 +138,9 @@ class RealisticPageTurnState extends State<RealisticPageTurn>
 
     if (needsPageSync) {
       if (_isAnimating || _isDragging) {
+        _turnStartProgress = 0.0;
+        _turnEndProgress = 1.0;
+        _turnShouldComplete = true;
         _curlController.reset();
         _isAnimating = false;
         _isDragging = false;
@@ -147,10 +171,17 @@ class RealisticPageTurnState extends State<RealisticPageTurn>
       if (_isDragging) {
         _handleHorizontalDragCancel();
       } else if (_isAnimating) {
-        if (_curlController.status == AnimationStatus.forward && _curlController.value >= 0.5) {
+        final shouldCommitOnPause = widget.useSmoothReflowablePhysics
+            ? (_turnShouldComplete && _progressNotifier.value >= 0.5)
+            : (_curlController.status == AnimationStatus.forward &&
+                _curlController.value >= 0.5);
+        if (shouldCommitOnPause) {
           final targetIndex = _turnDirection == 1 ? _activePage + 1 : _activePage - 1;
           _commitPageTurn(targetIndex);
         } else {
+          _turnStartProgress = 0.0;
+          _turnEndProgress = 1.0;
+          _turnShouldComplete = true;
           _curlController.reset();
           _dragProgress = 0.0;
           _progressNotifier.value = 0.0;
@@ -165,6 +196,7 @@ class RealisticPageTurnState extends State<RealisticPageTurn>
 
   @override
   void dispose() {
+    _slotWidgetCache.clear();
     WidgetsBinding.instance.removeObserver(this);
     _curlController.dispose();
     _progressNotifier.dispose();
@@ -175,29 +207,52 @@ class RealisticPageTurnState extends State<RealisticPageTurn>
     _activePage = widget.pageCount > 0
         ? newIndex.clamp(0, widget.pageCount - 1)
         : 0;
+    if (widget.useSmoothReflowablePhysics) {
+      _slotWidgetCache.removeWhere((index, _) => (index - _activePage).abs() > 1);
+    }
     _dragProgress = 0.0;
-    _progressNotifier.value = 0.0;
     _directionDetermined = false;
     _isAnimating = false;
     _isDragging = false;
     _turnDirection = 0;
+    _turnStartProgress = 0.0;
+    _turnEndProgress = 1.0;
+    _turnShouldComplete = true;
     _curlController.reset();
+    _progressNotifier.value = 0.0;
     if (mounted) setState(() {});
     widget.onPageChanged(_activePage);
   }
 
   void _onAnimationStatus(AnimationStatus status) {
     if (status == AnimationStatus.completed) {
+      if (widget.useSmoothReflowablePhysics && !_turnShouldComplete) {
+        _dragProgress = 0.0;
+        _directionDetermined = false;
+        _isAnimating = false;
+        _isDragging = false;
+        _turnDirection = 0;
+        _turnStartProgress = 0.0;
+        _turnEndProgress = 1.0;
+        _turnShouldComplete = true;
+        _curlController.reset();
+        _progressNotifier.value = 0.0;
+        if (mounted) setState(() {});
+        return;
+      }
       final newIndex = _turnDirection == 1 ? _activePage + 1 : _activePage - 1;
       _commitPageTurn(newIndex);
     } else if (status == AnimationStatus.dismissed) {
       _dragProgress = 0.0;
-      _progressNotifier.value = 0.0;
       _directionDetermined = false;
       _isAnimating = false;
       _isDragging = false;
       _turnDirection = 0;
+      _turnStartProgress = 0.0;
+      _turnEndProgress = 1.0;
+      _turnShouldComplete = true;
       _curlController.reset();
+      _progressNotifier.value = 0.0;
       if (mounted) setState(() {});
     }
   }
@@ -296,6 +351,9 @@ class RealisticPageTurnState extends State<RealisticPageTurn>
         _directionDetermined = true;
       } else {
         _dragProgress = 0.0;
+        _turnStartProgress = 0.0;
+        _turnEndProgress = 1.0;
+        _turnShouldComplete = true;
         _progressNotifier.value = 0.0;
         _directionDetermined = false;
         _turnDirection = 0;
@@ -307,10 +365,13 @@ class RealisticPageTurnState extends State<RealisticPageTurn>
     // Epsilon-safe early exit if released near 0.0 with minimal velocity:
     if (_dragProgress <= 0.001 && velocity.abs() < 120.0) {
       _dragProgress = 0.0;
-      _progressNotifier.value = 0.0;
+      _turnStartProgress = 0.0;
+      _turnEndProgress = 1.0;
+      _turnShouldComplete = true;
       _directionDetermined = false;
       _turnDirection = 0;
       _curlController.reset();
+      _progressNotifier.value = 0.0;
       if (mounted) setState(() {});
       return;
     }
@@ -336,20 +397,37 @@ class RealisticPageTurnState extends State<RealisticPageTurn>
 
     _isAnimating = true;
 
-    // Responsive duration scaling: snappy (~240ms-320ms) for high-velocity flings,
-    // smooth & relaxed (~320ms-460ms) for deliberate drags
-    final remaining = shouldComplete ? (1.0 - _dragProgress) : _dragProgress;
-    final speedFactor = (velocity.abs() / 1500.0).clamp(0.0, 1.0);
-    final baseDuration = 320.0 - (speedFactor * 80.0);
-    final durationMs = (baseDuration + (remaining * 140.0)).round().clamp(220, 480);
-    _curlController.duration = Duration(milliseconds: durationMs);
+    if (widget.useSmoothReflowablePhysics) {
+      _turnStartProgress = _dragProgress;
+      _turnEndProgress = shouldComplete ? 1.0 : 0.0;
+      _turnShouldComplete = shouldComplete;
 
-    if (mounted) setState(() {});
+      final remaining = shouldComplete ? (1.0 - _dragProgress) : _dragProgress;
+      final speedFactor = (velocity.abs() / 2200.0).clamp(0.0, 1.0);
+      final fullTurnMs = 480.0 - (speedFactor * 100.0); // 380ms–480ms for full turn
+      final minMs = shouldComplete ? 240 : 180;
+      final durationMs = (fullTurnMs * remaining).round().clamp(minMs, 480);
+      _curlController.duration = Duration(milliseconds: durationMs);
 
-    if (shouldComplete) {
-      _curlController.forward(from: _dragProgress);
+      if (mounted) setState(() {});
+
+      _curlController.forward(from: 0.0);
     } else {
-      _curlController.reverse(from: _dragProgress);
+      // Responsive duration scaling: snappy (~240ms-320ms) for high-velocity flings,
+      // smooth & relaxed (~320ms-460ms) for deliberate drags
+      final remaining = shouldComplete ? (1.0 - _dragProgress) : _dragProgress;
+      final speedFactor = (velocity.abs() / 1500.0).clamp(0.0, 1.0);
+      final baseDuration = 320.0 - (speedFactor * 80.0);
+      final durationMs = (baseDuration + (remaining * 140.0)).round().clamp(220, 480);
+      _curlController.duration = Duration(milliseconds: durationMs);
+
+      if (mounted) setState(() {});
+
+      if (shouldComplete) {
+        _curlController.forward(from: _dragProgress);
+      } else {
+        _curlController.reverse(from: _dragProgress);
+      }
     }
   }
 
@@ -360,10 +438,13 @@ class RealisticPageTurnState extends State<RealisticPageTurn>
     if (!_isDragging) return;
     _isDragging = false;
     _dragProgress = 0.0;
-    _progressNotifier.value = 0.0;
     _directionDetermined = false;
     _turnDirection = 0;
+    _turnStartProgress = 0.0;
+    _turnEndProgress = 1.0;
+    _turnShouldComplete = true;
     _curlController.reset();
+    _progressNotifier.value = 0.0;
     if (mounted) setState(() {});
   }
 
@@ -387,6 +468,11 @@ class RealisticPageTurnState extends State<RealisticPageTurn>
     _progressNotifier.value = 0.0;
     _directionDetermined = true;
     _isAnimating = true;
+    if (widget.useSmoothReflowablePhysics) {
+      _turnStartProgress = 0.0;
+      _turnEndProgress = 1.0;
+      _turnShouldComplete = true;
+    }
     _curlController.duration = const Duration(milliseconds: 480);
     if (mounted) setState(() {});
     _curlController.forward(from: 0.0);
@@ -397,6 +483,12 @@ class RealisticPageTurnState extends State<RealisticPageTurn>
       return const SizedBox.shrink();
     }
     final key = ValueKey('slot_${widget.chapterIndex}_$slotIndex');
+    final builtPage = widget.useSmoothReflowablePhysics
+        ? _slotWidgetCache.putIfAbsent(
+            slotIndex,
+            () => widget.pageBuilder(context, slotIndex),
+          )
+        : widget.pageBuilder(context, slotIndex);
 
     return KeyedSubtree(
       key: key,
@@ -408,7 +500,7 @@ class RealisticPageTurnState extends State<RealisticPageTurn>
             canRequestFocus: isInteractive,
             child: RepaintBoundary(
               key: ValueKey('repaint_${widget.chapterIndex}_$slotIndex'),
-              child: widget.pageBuilder(context, slotIndex),
+              child: builtPage,
             ),
           ),
         ),
@@ -474,38 +566,46 @@ class RealisticPageTurnState extends State<RealisticPageTurn>
     if (slotIndex < 0 || slotIndex >= widget.pageCount) {
       return const SizedBox.shrink();
     }
+    final slotContent = ValueListenableBuilder<double>(
+      key: ValueKey('slot_listen_${widget.chapterIndex}_$slotIndex'),
+      valueListenable: _progressNotifier,
+      child: _buildPageSlot(context, slotIndex, isInteractive: isInteractive),
+      builder: (context, progress, cachedChild) {
+        CustomClipper<Rect>? clipper;
+        if (isTurning && width > 0) {
+          final double curlX = isForward
+              ? (width * (1.0 - progress)).clamp(0.0, width)
+              : (width * progress).clamp(0.0, width);
+          clipper = _CurlRectClipper(
+            isLeftPage
+                ? Rect.fromLTRB(0, 0, curlX, height)
+                : Rect.fromLTRB(curlX, 0, width, height),
+          );
+        }
+        return ClipRect(
+          key: ValueKey('slot_clip_${widget.chapterIndex}_$slotIndex'),
+          clipper: clipper,
+          child: cachedChild,
+        );
+      },
+    );
+
     return Positioned.fill(
       key: ValueKey('slot_pos_${widget.chapterIndex}_$slotIndex'),
-      child: Visibility(
-        key: ValueKey('slot_vis_${widget.chapterIndex}_$slotIndex'),
-        visible: visible,
-        maintainState: true,
-        maintainSize: visible,
-        maintainAnimation: visible,
-        child: ValueListenableBuilder<double>(
-          key: ValueKey('slot_listen_${widget.chapterIndex}_$slotIndex'),
-          valueListenable: _progressNotifier,
-          child: _buildPageSlot(context, slotIndex, isInteractive: isInteractive),
-          builder: (context, progress, cachedChild) {
-            CustomClipper<Rect>? clipper;
-            if (isTurning && width > 0) {
-              final double curlX = isForward
-                  ? (width * (1.0 - progress)).clamp(0.0, width)
-                  : (width * progress).clamp(0.0, width);
-              clipper = _CurlRectClipper(
-                isLeftPage
-                    ? Rect.fromLTRB(0, 0, curlX, height)
-                    : Rect.fromLTRB(curlX, 0, width, height),
-              );
-            }
-            return ClipRect(
-              key: ValueKey('slot_clip_${widget.chapterIndex}_$slotIndex'),
-              clipper: clipper,
-              child: cachedChild,
-            );
-          },
-        ),
-      ),
+      child: widget.useSmoothReflowablePhysics
+          ? Offstage(
+              key: ValueKey('slot_offstage_${widget.chapterIndex}_$slotIndex'),
+              offstage: !visible,
+              child: slotContent,
+            )
+          : Visibility(
+              key: ValueKey('slot_vis_${widget.chapterIndex}_$slotIndex'),
+              visible: visible,
+              maintainState: true,
+              maintainSize: visible,
+              maintainAnimation: visible,
+              child: slotContent,
+            ),
     );
   }
 

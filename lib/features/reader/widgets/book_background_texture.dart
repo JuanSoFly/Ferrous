@@ -42,6 +42,8 @@ class RealBookBackground extends StatelessWidget {
       children: [
         RepaintBoundary(
           child: CustomPaint(
+            isComplex: true,
+            willChange: false,
             painter: _BookPaperPainter(
               textureId: textureId,
               baseColor: effectiveColor,
@@ -87,6 +89,13 @@ class _BookPaperPainter extends CustomPainter {
   // Pre-generated deterministic fiber particles (normalized 0.0 to 1.0)
   static final List<_FiberParticle> _fiberParticles = _generateFibers(140);
 
+  // Cached geometry paths keyed by viewport size to avoid rebuilding/drawLine storms
+  static Size? _cachedLinenSize;
+  static Path? _cachedLinenHorizontalPath;
+  static Path? _cachedLinenVerticalPath;
+  static Size? _cachedFiberSize;
+  static Path? _cachedFiberPath;
+
   _BookPaperPainter({
     required this.textureId,
     required this.baseColor,
@@ -106,11 +115,13 @@ class _BookPaperPainter extends CustomPainter {
     }
 
     for (int i = 0; i < count; i++) {
+      final length = 1.5 + nextDouble() * 3.5;
+      final angle = nextDouble() * math.pi;
       list.add(_FiberParticle(
         nx: nextDouble(),
         ny: nextDouble(),
-        length: 1.5 + nextDouble() * 3.5,
-        angle: nextDouble() * math.pi,
+        dx: math.cos(angle) * length,
+        dy: math.sin(angle) * length,
         opacity: 0.025 + nextDouble() * 0.055,
       ));
     }
@@ -148,25 +159,40 @@ class _BookPaperPainter extends CustomPainter {
 
     switch (textureId) {
       case BookTextures.linen:
+        if (_cachedLinenSize != size ||
+            _cachedLinenHorizontalPath == null ||
+            _cachedLinenVerticalPath == null) {
+          final hPath = Path();
+          const double laidSpacing = 5.5;
+          for (double y = 0; y < height; y += laidSpacing) {
+            hPath
+              ..moveTo(0, y)
+              ..lineTo(width, y);
+          }
+
+          final vPath = Path();
+          const double chainSpacing = 38.0;
+          for (double x = chainSpacing; x < width; x += chainSpacing) {
+            vPath
+              ..moveTo(x, 0)
+              ..lineTo(x, height);
+          }
+
+          _cachedLinenSize = size;
+          _cachedLinenHorizontalPath = hPath;
+          _cachedLinenVerticalPath = vPath;
+        }
+
         // Fine laid paper: subtle horizontal laid wire ribs and vertical chain lines
         _laidLinePaint.color = isDarkTheme
             ? Colors.white.withValues(alpha: 0.02)
             : const Color(0xFF6B5842).withValues(alpha: 0.035);
+        canvas.drawPath(_cachedLinenHorizontalPath!, _laidLinePaint);
 
-        // Horizontal laid lines every 5.5px
-        const double laidSpacing = 5.5;
-        for (double y = 0; y < height; y += laidSpacing) {
-          canvas.drawLine(Offset(0, y), Offset(width, y), _laidLinePaint);
-        }
-
-        // Vertical chain lines every 38px
         _laidLinePaint.color = isDarkTheme
             ? Colors.white.withValues(alpha: 0.015)
             : const Color(0xFF6B5842).withValues(alpha: 0.025);
-        const double chainSpacing = 38.0;
-        for (double x = chainSpacing; x < width; x += chainSpacing) {
-          canvas.drawLine(Offset(x, 0), Offset(x, height), _laidLinePaint);
-        }
+        canvas.drawPath(_cachedLinenVerticalPath!, _laidLinePaint);
         break;
 
       case BookTextures.parchment:
@@ -240,23 +266,28 @@ class _BookPaperPainter extends CustomPainter {
   }
 
   void _paintFibers(Canvas canvas, Size size, Color fiberColor, {double extraOpacity = 1.0}) {
-    final width = size.width;
-    final height = size.height;
-
-    for (final fiber in _fiberParticles) {
-      final x = fiber.nx * width;
-      final y = fiber.ny * height;
-      final dx = math.cos(fiber.angle) * fiber.length;
-      final dy = math.sin(fiber.angle) * fiber.length;
-
-      _speckPaint
-        ..strokeWidth = 1.2
-        ..color = fiberColor.withValues(
-          alpha: (fiber.opacity * extraOpacity).clamp(0.0, 0.15),
-        );
-
-      canvas.drawLine(Offset(x, y), Offset(x + dx, y + dy), _speckPaint);
+    if (_cachedFiberSize != size || _cachedFiberPath == null) {
+      final width = size.width;
+      final height = size.height;
+      final path = Path();
+      for (final fiber in _fiberParticles) {
+        final x = fiber.nx * width;
+        final y = fiber.ny * height;
+        path
+          ..moveTo(x, y)
+          ..lineTo(x + fiber.dx, y + fiber.dy);
+      }
+      _cachedFiberSize = size;
+      _cachedFiberPath = path;
     }
+
+    _speckPaint
+      ..strokeWidth = 1.2
+      ..color = fiberColor.withValues(
+        alpha: (0.052 * extraOpacity).clamp(0.0, 0.15),
+      );
+
+    canvas.drawPath(_cachedFiberPath!, _speckPaint);
   }
 
   void _paintSpineGutter(Canvas canvas, Size size) {
@@ -353,21 +384,22 @@ class _BookPaperPainter extends CustomPainter {
       oldDelegate.baseColor != baseColor ||
       oldDelegate.showSpine != showSpine ||
       oldDelegate.isLeftPage != isLeftPage ||
-      oldDelegate.isDarkTheme != isDarkTheme;
+      oldDelegate.isDarkTheme != isDarkTheme ||
+      oldDelegate.isEInk != isEInk;
 }
 
 class _FiberParticle {
   final double nx;
   final double ny;
-  final double length;
-  final double angle;
+  final double dx;
+  final double dy;
   final double opacity;
 
   const _FiberParticle({
     required this.nx,
     required this.ny,
-    required this.length,
-    required this.angle,
+    required this.dx,
+    required this.dy,
     required this.opacity,
   });
 }

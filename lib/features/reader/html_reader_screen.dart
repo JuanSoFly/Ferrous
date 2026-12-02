@@ -32,6 +32,7 @@ import 'package:ferrous/features/reader/tts_highlight_extension.dart';
 import 'package:ferrous/features/reader/tts_controls_sheet.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 import 'package:ferrous/core/utils/dom_text_utils.dart';
+import 'package:ferrous/core/utils/reader_font_helper.dart';
 import 'package:ferrous/core/constants/book_textures.dart';
 import 'package:ferrous/features/reader/widgets/book_background_texture.dart';
 import 'package:ferrous/features/reader/widgets/book_cover_page.dart';
@@ -122,7 +123,7 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
   bool _hadSelectionOnTapDown = false;
 
   // Font preloading
-  String _lastLoadedFontFamily = '';
+  String _lastLoadedFontKey = '';
   ReaderThemeRepository? _themeRepository;
 
   // TTS implementation
@@ -217,10 +218,11 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
         processedHtmlFuture = Future.value(null);
       }
 
-      // Preload the current font family before rendering
+      // Preload the current font family and weight before rendering
       final fontFamily = themeRepo.config.fontFamily;
-      await _preloadFont(fontFamily);
-      _lastLoadedFontFamily = fontFamily;
+      final fontWeight = themeRepo.config.fontWeight;
+      await _preloadFont(fontFamily, fontWeight);
+      _lastLoadedFontKey = '$fontFamily:$fontWeight';
 
       final plainText = await plainTextFuture;
       final sentenceSpans = await sentenceSpansFuture;
@@ -256,12 +258,14 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
     final themeConfig = _themeRepository?.config;
     if (themeConfig == null) return;
 
-    // Handle font family changes
+    // Handle font family and weight changes
     final newFontFamily = themeConfig.fontFamily;
-    if (newFontFamily.isNotEmpty && newFontFamily != _lastLoadedFontFamily) {
-      _lastLoadedFontFamily = newFontFamily;
-      _preloadFont(newFontFamily).then((_) {
-        if (mounted) setState(() {});
+    final newFontWeight = themeConfig.fontWeight;
+    final newFontKey = '$newFontFamily:$newFontWeight';
+    if (newFontFamily.isNotEmpty && newFontKey != _lastLoadedFontKey) {
+      _lastLoadedFontKey = newFontKey;
+      _preloadFont(newFontFamily, newFontWeight).then((loaded) {
+        if (loaded && mounted) setState(() {});
       });
     }
 
@@ -300,13 +304,16 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
     }
   }
 
-  /// Preload the specified font family to ensure it's available before rendering.
-  Future<void> _preloadFont(String fontFamily) async {
+  /// Preload the specified font family and weight to ensure it's available before rendering.
+  Future<bool> _preloadFont(String fontFamily, int fontWeight) async {
     try {
-      GoogleFonts.getFont(fontFamily);
-      await GoogleFonts.pendingFonts();
+      ReaderFontHelper.resolveFont(fontFamily, fontWeight);
+      ReaderFontHelper.resolveBoldFont(fontFamily, fontWeight);
+      final loaded = await GoogleFonts.pendingFonts();
+      return loaded.isNotEmpty;
     } catch (e) {
-      debugPrint('Failed to preload font $fontFamily: $e');
+      debugPrint('Failed to preload font $fontFamily ($fontWeight): $e');
+      return false;
     }
   }
 
@@ -992,6 +999,15 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                     ? textureInfo.textColor
                     : Theme.of(context).colorScheme.onSurface);
 
+            final fontData = ReaderFontHelper.resolveFont(
+              themeConfig.fontFamily,
+              themeConfig.fontWeight,
+            );
+            final boldFontData = ReaderFontHelper.resolveBoldFont(
+              themeConfig.fontFamily,
+              themeConfig.fontWeight,
+            );
+
             Widget buildHtmlWidget(String displayContent) {
               return Padding(
                 padding: EdgeInsets.symmetric(horizontal: horizontalMargin),
@@ -1014,14 +1030,24 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                     "body": Style(
                       fontSize: FontSize(themeConfig.fontSize),
                       lineHeight: LineHeight(themeConfig.lineHeight),
-                      fontFamily: _getGoogleFontData(themeConfig.fontFamily).fontFamily,
-                      fontFamilyFallback: _getGoogleFontData(themeConfig.fontFamily).fontFamilyFallback,
-                      fontWeight: FontWeight.values[(themeConfig.fontWeight ~/ 100).clamp(0, 8)],
+                      fontFamily: fontData.fontFamily,
+                      fontFamilyFallback: fontData.fontFamilyFallback,
+                      fontWeight: fontData.fontWeight,
                       color: effectiveTextColor,
                       textAlign: _parseTextAlign(themeConfig.textAlign),
                       letterSpacing: themeConfig.wordSpacing,
                       padding: HtmlPaddings.zero,
                       margin: Margins.zero,
+                    ),
+                    "b": Style(
+                      fontFamily: boldFontData.fontFamily,
+                      fontFamilyFallback: boldFontData.fontFamilyFallback,
+                      fontWeight: boldFontData.fontWeight,
+                    ),
+                    "strong": Style(
+                      fontFamily: boldFontData.fontFamily,
+                      fontFamilyFallback: boldFontData.fontFamilyFallback,
+                      fontWeight: boldFontData.fontWeight,
                     ),
                     "a": Style(
                       color: isEInk ? const Color(0xFF1A1A18) : Theme.of(context).colorScheme.primary,
@@ -1059,36 +1085,36 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                     ),
                     "h1": Style(
                       fontSize: FontSize(themeConfig.fontSize * 1.5),
-                      fontWeight: FontWeight.bold,
-                      fontFamily: _getGoogleFontData(themeConfig.fontFamily).fontFamily,
-                      fontFamilyFallback: _getGoogleFontData(themeConfig.fontFamily).fontFamilyFallback,
+                      fontWeight: boldFontData.fontWeight,
+                      fontFamily: boldFontData.fontFamily,
+                      fontFamilyFallback: boldFontData.fontFamilyFallback,
                       color: effectiveTextColor,
                       backgroundColor: isEInk ? Colors.transparent : null,
                       margin: Margins.only(top: 24, bottom: 12),
                     ),
                     "h2": Style(
                       fontSize: FontSize(themeConfig.fontSize * 1.35),
-                      fontWeight: FontWeight.bold,
-                      fontFamily: _getGoogleFontData(themeConfig.fontFamily).fontFamily,
-                      fontFamilyFallback: _getGoogleFontData(themeConfig.fontFamily).fontFamilyFallback,
+                      fontWeight: boldFontData.fontWeight,
+                      fontFamily: boldFontData.fontFamily,
+                      fontFamilyFallback: boldFontData.fontFamilyFallback,
                       color: effectiveTextColor,
                       backgroundColor: isEInk ? Colors.transparent : null,
                       margin: Margins.only(top: 20, bottom: 10),
                     ),
                     "h3": Style(
                       fontSize: FontSize(themeConfig.fontSize * 1.2),
-                      fontWeight: FontWeight.bold,
-                      fontFamily: _getGoogleFontData(themeConfig.fontFamily).fontFamily,
-                      fontFamilyFallback: _getGoogleFontData(themeConfig.fontFamily).fontFamilyFallback,
+                      fontWeight: boldFontData.fontWeight,
+                      fontFamily: boldFontData.fontFamily,
+                      fontFamilyFallback: boldFontData.fontFamilyFallback,
                       color: effectiveTextColor,
                       backgroundColor: isEInk ? Colors.transparent : null,
                       margin: Margins.only(top: 18, bottom: 8),
                     ),
                     "h4": Style(
                       fontSize: FontSize(themeConfig.fontSize * 1.1),
-                      fontWeight: FontWeight.bold,
-                      fontFamily: _getGoogleFontData(themeConfig.fontFamily).fontFamily,
-                      fontFamilyFallback: _getGoogleFontData(themeConfig.fontFamily).fontFamilyFallback,
+                      fontWeight: boldFontData.fontWeight,
+                      fontFamily: boldFontData.fontFamily,
+                      fontFamilyFallback: boldFontData.fontFamilyFallback,
                       color: effectiveTextColor,
                       backgroundColor: isEInk ? Colors.transparent : null,
                       margin: Margins.only(top: 16, bottom: 8),
@@ -1104,8 +1130,9 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                     "li": Style(
                       fontSize: FontSize(themeConfig.fontSize),
                       lineHeight: LineHeight(themeConfig.lineHeight),
-                      fontFamily: _getGoogleFontData(themeConfig.fontFamily).fontFamily,
-                      fontFamilyFallback: _getGoogleFontData(themeConfig.fontFamily).fontFamilyFallback,
+                      fontFamily: fontData.fontFamily,
+                      fontFamilyFallback: fontData.fontFamilyFallback,
+                      fontWeight: fontData.fontWeight,
                       color: effectiveTextColor,
                       backgroundColor: isEInk ? Colors.transparent : null,
                       margin: Margins.only(bottom: 6),
@@ -1118,7 +1145,9 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                     "th": Style(
                       padding: HtmlPaddings.symmetric(horizontal: 8.0, vertical: 6.0),
                       backgroundColor: isEInk ? const Color(0xFFE0DCD3) : Theme.of(context).colorScheme.surfaceContainerHigh,
-                      fontWeight: FontWeight.bold,
+                      fontFamily: boldFontData.fontFamily,
+                      fontFamilyFallback: boldFontData.fontFamilyFallback,
+                      fontWeight: boldFontData.fontWeight,
                       fontSize: FontSize((themeConfig.fontSize * 0.85).clamp(11.0, 15.0)),
                       lineHeight: LineHeight(1.25),
                       color: effectiveTextColor,
@@ -1158,32 +1187,35 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                     ".list-item": Style(
                       fontSize: FontSize(themeConfig.fontSize),
                       lineHeight: LineHeight(themeConfig.lineHeight),
-                      fontFamily: _getGoogleFontData(themeConfig.fontFamily).fontFamily,
-                      fontFamilyFallback: _getGoogleFontData(themeConfig.fontFamily).fontFamilyFallback,
+                      fontFamily: fontData.fontFamily,
+                      fontFamilyFallback: fontData.fontFamilyFallback,
+                      fontWeight: fontData.fontWeight,
                       color: effectiveTextColor,
                       margin: Margins.only(bottom: 8),
                     ),
                     ".choice-item": Style(
                       fontSize: FontSize(themeConfig.fontSize),
                       lineHeight: LineHeight(themeConfig.lineHeight),
-                      fontFamily: _getGoogleFontData(themeConfig.fontFamily).fontFamily,
-                      fontFamilyFallback: _getGoogleFontData(themeConfig.fontFamily).fontFamilyFallback,
+                      fontFamily: fontData.fontFamily,
+                      fontFamilyFallback: fontData.fontFamilyFallback,
+                      fontWeight: fontData.fontWeight,
                       color: effectiveTextColor,
                       margin: Margins.only(bottom: 6),
                     ),
                     ".toc-entry": Style(
                       fontSize: FontSize(themeConfig.fontSize * 0.95),
                       lineHeight: LineHeight(themeConfig.lineHeight),
-                      fontFamily: _getGoogleFontData(themeConfig.fontFamily).fontFamily,
-                      fontFamilyFallback: _getGoogleFontData(themeConfig.fontFamily).fontFamilyFallback,
+                      fontFamily: fontData.fontFamily,
+                      fontFamilyFallback: fontData.fontFamilyFallback,
+                      fontWeight: fontData.fontWeight,
                       color: effectiveTextColor,
                       margin: Margins.only(bottom: 6),
                     ),
                     ".toc-heading": Style(
                       fontSize: FontSize(themeConfig.fontSize * 1.3),
-                      fontWeight: FontWeight.bold,
-                      fontFamily: _getGoogleFontData(themeConfig.fontFamily).fontFamily,
-                      fontFamilyFallback: _getGoogleFontData(themeConfig.fontFamily).fontFamilyFallback,
+                      fontWeight: boldFontData.fontWeight,
+                      fontFamily: boldFontData.fontFamily,
+                      fontFamilyFallback: boldFontData.fontFamilyFallback,
                       color: effectiveTextColor,
                       margin: Margins.only(top: 20, bottom: 12),
                     ),
@@ -1296,18 +1328,6 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
         ),
       ),
     );
-  }
-
-  ({String? fontFamily, List<String>? fontFamilyFallback}) _getGoogleFontData(String family) {
-    try {
-      final textStyle = GoogleFonts.getFont(family);
-      return (
-        fontFamily: textStyle.fontFamily,
-        fontFamilyFallback: textStyle.fontFamilyFallback,
-      );
-    } catch (_) {
-      return (fontFamily: family, fontFamilyFallback: null);
-    }
   }
 
   TextAlign _parseTextAlign(String align) {

@@ -6,9 +6,9 @@ import 'package:flutter_html/flutter_html.dart';
 import 'package:flutter_html_table/flutter_html_table.dart';
 import 'package:ferrous/features/reader/widgets/html_table_viewer.dart';
 import 'package:provider/provider.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:ferrous/core/constants/book_textures.dart';
 import 'package:ferrous/core/models/annotation.dart';
+import 'package:ferrous/core/utils/reader_font_helper.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
 import 'package:ferrous/data/models/reader_theme_config.dart';
@@ -33,6 +33,7 @@ class EpubContentViewer extends StatefulWidget {
   final EpubChapterController chapterController;
   final EpubTtsController ttsController;
   final PageSlice? pageSlice;
+  final bool useChunkKeys;
 
   const EpubContentViewer({
     super.key,
@@ -41,6 +42,7 @@ class EpubContentViewer extends StatefulWidget {
     required this.chapterController,
     required this.ttsController,
     this.pageSlice,
+    this.useChunkKeys = false,
   });
 
   /// Applies dynamic publisher styles, normalizing relative em/% font sizes
@@ -72,6 +74,9 @@ class _EpubContentViewerState extends State<EpubContentViewer> {
   // Static chunk-level LRU cache keyed by bookId:chapterIndex:chunkIndex:hyphenation:paragraphIndent:annotationHash
   // Theme changes like font size, font family, margins, etc. do NOT invalidate this cache.
   static final Map<String, String> _chunkCache = {};
+  String? _lastSliceCacheKey;
+  String? _lastSliceRawHtml;
+  String? _lastFormattedSliceHtml;
 
   static String _applyDynamicStyles(
     String html, {
@@ -297,8 +302,20 @@ div, p, blockquote, section, article {
     required List<Annotation> annotations,
   }) {
     if (widget.pageSlice != null) {
-      return _formatPageSliceHtml(
-        widget.pageSlice!.html,
+      final slice = widget.pageSlice!;
+      final lhSig = lineHeight != null ? lineHeight.toStringAsFixed(2) : 'default';
+      final key =
+          '${slice.pageIndex}:${slice.startCharOffset}:${slice.endCharOffset}:'
+          '${slice.html.length}:${slice.html.hashCode}:$usePublisherStyles:'
+          '${paragraphSpacing.toStringAsFixed(1)}:${textAlign ?? "default"}:'
+          '${fontSize.toStringAsFixed(1)}:$lhSig:${fontFamily ?? "default"}';
+      if (key == _lastSliceCacheKey &&
+          _lastSliceRawHtml == slice.html &&
+          _lastFormattedSliceHtml != null) {
+        return _lastFormattedSliceHtml!;
+      }
+      final formatted = _formatPageSliceHtml(
+        slice.html,
         usePublisherStyles: usePublisherStyles,
         paragraphSpacing: paragraphSpacing,
         textAlign: textAlign,
@@ -306,6 +323,10 @@ div, p, blockquote, section, article {
         lineHeight: lineHeight,
         fontFamily: fontFamily,
       );
+      _lastSliceCacheKey = key;
+      _lastSliceRawHtml = slice.html;
+      _lastFormattedSliceHtml = formatted;
+      return formatted;
     }
 
     final bookId = widget.chapterController.book.id;
@@ -390,24 +411,14 @@ div, p, blockquote, section, article {
     required double horizontalMargin,
     required ReaderThemeConfig themeConfig,
   }) {
-    late final ({String? fontFamily, List<String>? fontFamilyFallback}) fontData;
-    try {
-      final textStyle = GoogleFonts.getFont(themeConfig.fontFamily);
-      fontData = (
-        fontFamily: textStyle.fontFamily,
-        fontFamilyFallback: [
-          if (textStyle.fontFamilyFallback != null) ...textStyle.fontFamilyFallback!,
-          'Roboto',
-          'Noto Sans',
-          'sans-serif',
-        ],
-      );
-    } catch (_) {
-      fontData = (
-        fontFamily: themeConfig.fontFamily,
-        fontFamilyFallback: const ['Roboto', 'Noto Sans', 'sans-serif'],
-      );
-    }
+    final fontData = ReaderFontHelper.resolveFont(
+      themeConfig.fontFamily,
+      themeConfig.fontWeight,
+    );
+    final boldFontData = ReaderFontHelper.resolveBoldFont(
+      themeConfig.fontFamily,
+      themeConfig.fontWeight,
+    );
 
     TextAlign parseTextAlign(String align) {
       switch (align) {
@@ -447,8 +458,7 @@ div, p, blockquote, section, article {
       height: themeConfig.lineHeight,
       fontFamily: fontData.fontFamily,
       fontFamilyFallback: fontData.fontFamilyFallback,
-      fontWeight: FontWeight.values[
-          (themeConfig.fontWeight ~/ 100).clamp(0, 8)],
+      fontWeight: fontData.fontWeight,
       letterSpacing: themeConfig.wordSpacing,
       color: effectiveTextColor,
     );
@@ -461,7 +471,9 @@ div, p, blockquote, section, article {
         children: [
           for (int i = 0; i < chunks.length; i++)
             RepaintBoundary(
-              key: ValueKey('chunk_rb_${widget.chapterIndex}_$i'),
+              key: widget.useChunkKeys
+                  ? widget.chapterController.chunkKey(widget.chapterIndex, i)
+                  : ValueKey('chunk_rb_${widget.chapterIndex}_$i'),
               child: Theme(
                 data: Theme.of(context).copyWith(
                   textTheme: Theme.of(context).textTheme.copyWith(
@@ -501,13 +513,22 @@ div, p, blockquote, section, article {
                     lineHeight: LineHeight(themeConfig.lineHeight),
                     fontFamily: fontData.fontFamily,
                     fontFamilyFallback: fontData.fontFamilyFallback,
-                    fontWeight: FontWeight.values[
-                        (themeConfig.fontWeight ~/ 100).clamp(0, 8)],
+                    fontWeight: fontData.fontWeight,
                     textAlign: parseTextAlign(themeConfig.textAlign),
                     letterSpacing: themeConfig.wordSpacing,
                     color: effectiveTextColor,
                     padding: HtmlPaddings.zero,
                     margin: Margins.zero,
+                  ),
+                  "b": Style(
+                    fontFamily: boldFontData.fontFamily,
+                    fontFamilyFallback: boldFontData.fontFamilyFallback,
+                    fontWeight: boldFontData.fontWeight,
+                  ),
+                  "strong": Style(
+                    fontFamily: boldFontData.fontFamily,
+                    fontFamilyFallback: boldFontData.fontFamilyFallback,
+                    fontWeight: boldFontData.fontWeight,
                   ),
           "a": Style(
             color: isEInk ? const Color(0xFF1A1A18) : Theme.of(context).colorScheme.primary,
@@ -539,7 +560,9 @@ div, p, blockquote, section, article {
           ),
           "h1": Style(
             fontSize: FontSize(themeConfig.fontSize * ReaderTypographyMetrics.headingScale('h1')),
-            fontWeight: FontWeight.bold,
+            fontFamily: boldFontData.fontFamily,
+            fontFamilyFallback: boldFontData.fontFamilyFallback,
+            fontWeight: boldFontData.fontWeight,
             margin: pagedOnlyMargin,
             textAlign: null,
             color: effectiveTextColor,
@@ -547,7 +570,9 @@ div, p, blockquote, section, article {
           ),
           "h2": Style(
             fontSize: FontSize(themeConfig.fontSize * ReaderTypographyMetrics.headingScale('h2')),
-            fontWeight: FontWeight.bold,
+            fontFamily: boldFontData.fontFamily,
+            fontFamilyFallback: boldFontData.fontFamilyFallback,
+            fontWeight: boldFontData.fontWeight,
             margin: pagedOnlyMargin,
             textAlign: null,
             color: effectiveTextColor,
@@ -555,7 +580,9 @@ div, p, blockquote, section, article {
           ),
           "h3": Style(
             fontSize: FontSize(themeConfig.fontSize * ReaderTypographyMetrics.headingScale('h3')),
-            fontWeight: FontWeight.bold,
+            fontFamily: boldFontData.fontFamily,
+            fontFamilyFallback: boldFontData.fontFamilyFallback,
+            fontWeight: boldFontData.fontWeight,
             margin: pagedOnlyMargin,
             textAlign: null,
             color: effectiveTextColor,
@@ -563,7 +590,9 @@ div, p, blockquote, section, article {
           ),
           "h4": Style(
             fontSize: FontSize(themeConfig.fontSize * ReaderTypographyMetrics.headingScale('h4')),
-            fontWeight: FontWeight.bold,
+            fontFamily: boldFontData.fontFamily,
+            fontFamilyFallback: boldFontData.fontFamilyFallback,
+            fontWeight: boldFontData.fontWeight,
             margin: pagedOnlyMargin,
             textAlign: null,
             color: effectiveTextColor,
@@ -571,7 +600,9 @@ div, p, blockquote, section, article {
           ),
           "h5": Style(
             fontSize: FontSize(themeConfig.fontSize * ReaderTypographyMetrics.headingScale('h5')),
-            fontWeight: FontWeight.bold,
+            fontFamily: boldFontData.fontFamily,
+            fontFamilyFallback: boldFontData.fontFamilyFallback,
+            fontWeight: boldFontData.fontWeight,
             margin: pagedOnlyMargin,
             textAlign: null,
             color: effectiveTextColor,
@@ -579,7 +610,9 @@ div, p, blockquote, section, article {
           ),
           "h6": Style(
             fontSize: FontSize(themeConfig.fontSize * ReaderTypographyMetrics.headingScale('h6')),
-            fontWeight: FontWeight.bold,
+            fontFamily: boldFontData.fontFamily,
+            fontFamilyFallback: boldFontData.fontFamilyFallback,
+            fontWeight: boldFontData.fontWeight,
             margin: pagedOnlyMargin,
             textAlign: null,
             color: effectiveTextColor,
@@ -830,11 +863,19 @@ div, p, blockquote, section, article {
             } else if (n is dom.Element) {
               final isItalic = n.localName == 'i' || n.localName == 'em';
               final isBold = n.localName == 'b' || n.localName == 'strong';
+              final boldFont = isBold
+                  ? ReaderFontHelper.resolveBoldFont(
+                      themeConfig.fontFamily,
+                      themeConfig.fontWeight,
+                    )
+                  : null;
               children.add(TextSpan(
                 text: n.text,
                 style: effectiveStyle.copyWith(
                   fontStyle: isItalic ? FontStyle.italic : null,
-                  fontWeight: isBold ? FontWeight.bold : null,
+                  fontFamily: boldFont?.fontFamily,
+                  fontFamilyFallback: boldFont?.fontFamilyFallback,
+                  fontWeight: boldFont?.fontWeight,
                 ),
               ));
             }
@@ -905,8 +946,54 @@ div, p, blockquote, section, article {
 
   @override
   Widget build(BuildContext context) {
-    final themeRepo = context.read<ReaderThemeRepository>();
-    final themeConfig = context.select<ReaderThemeRepository, ReaderThemeConfig>((r) => r.config);
+    final selected = context.select<
+        ReaderThemeRepository,
+        ({
+          double fontSize,
+          double lineHeight,
+          double paragraphSpacing,
+          String fontFamily,
+          int fontWeight,
+          String textAlign,
+          double wordSpacing,
+          bool paragraphIndent,
+          bool hyphenation,
+          bool pageMargins,
+          bool usePublisherStyles,
+          String paperTexture,
+        })>(
+      (r) => (
+        fontSize: r.config.fontSize,
+        lineHeight: r.config.lineHeight,
+        paragraphSpacing: r.config.paragraphSpacing,
+        fontFamily: r.config.fontFamily,
+        fontWeight: r.config.fontWeight,
+        textAlign: r.config.textAlign,
+        wordSpacing: r.config.wordSpacing,
+        paragraphIndent: r.config.paragraphIndent,
+        hyphenation: r.config.hyphenation,
+        pageMargins: r.config.pageMargins,
+        usePublisherStyles: r.config.usePublisherStyles,
+        paperTexture: r.config.paperTexture,
+      ),
+    );
+    final highlightStyle = context.select<ReaderThemeRepository, TtsHighlightStyle>(
+      (r) => r.highlightStyle,
+    );
+    final themeConfig = ReaderThemeConfig(
+      fontSize: selected.fontSize,
+      lineHeight: selected.lineHeight,
+      paragraphSpacing: selected.paragraphSpacing,
+      fontFamily: selected.fontFamily,
+      fontWeight: selected.fontWeight,
+      textAlign: selected.textAlign,
+      wordSpacing: selected.wordSpacing,
+      paragraphIndent: selected.paragraphIndent,
+      hyphenation: selected.hyphenation,
+      pageMargins: selected.pageMargins,
+      usePublisherStyles: selected.usePublisherStyles,
+      paperTexture: selected.paperTexture,
+    );
     final annotationRepo = context.watch<AnnotationRepository>();
     final horizontalMargin = themeConfig.pageMargins ? 16.0 : 0.0;
     final chapterAnnotations = annotationRepo
@@ -919,7 +1006,7 @@ div, p, blockquote, section, article {
         context: context,
         themeConfig: themeConfig,
         annotationRepo: annotationRepo,
-        highlightStyle: themeRepo.highlightStyle,
+        highlightStyle: highlightStyle,
       ),
       horizontalMargin: horizontalMargin,
       themeConfig: themeConfig,
@@ -927,7 +1014,7 @@ div, p, blockquote, section, article {
     );
 
     return ListenableBuilder(
-      listenable: Listenable.merge([widget.ttsController, themeRepo]),
+      listenable: widget.ttsController,
       child: staticChild,
       builder: (context, child) {
         final isSpeakingChapter =
@@ -944,7 +1031,7 @@ div, p, blockquote, section, article {
           context: context,
           themeConfig: themeConfig,
           annotationRepo: annotationRepo,
-          highlightStyle: themeRepo.highlightStyle,
+          highlightStyle: highlightStyle,
         );
 
         widget.ttsController.highlightKeyAssigned = false;

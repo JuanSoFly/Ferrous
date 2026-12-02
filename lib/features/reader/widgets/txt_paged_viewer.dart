@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/models/annotation.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/utils/reader_font_helper.dart';
 import 'package:ferrous/core/utils/safe_screen_paginator.dart';
 import 'package:ferrous/data/models/reader_theme_config.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
@@ -54,17 +56,19 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
   bool _isPageAnimating = false;
   int? _lastTtsHandledOffset;
   Size? _lastMeasuredSize;
-  String? _lastFontFamily;
+  String? _lastFontKey;
+  Timer? _prePaginateTimer;
+  Timer? _prePaginatePrevTimer;
+  String? _lastPrePaginateSignature;
 
-  void _checkFontReadiness() {
-    final themeRepo = context.read<ReaderThemeRepository>();
-    final family = themeRepo.config.fontFamily;
+  void _checkFontReadiness(String family, int weight) {
     if (family.isNotEmpty && family != 'default') {
       try {
-        GoogleFonts.getFont(family);
-        GoogleFonts.pendingFonts().then((_) {
-          if (mounted) {
-            SafeScreenPaginator.clearCache();
+        ReaderFontHelper.resolveFont(family, weight);
+        ReaderFontHelper.resolveBoldFont(family, weight);
+        GoogleFonts.pendingFonts().then((loaded) {
+          if (mounted && loaded.isNotEmpty) {
+            SafeScreenPaginator.invalidateFont(family, weight);
             setState(() {});
           }
         }).catchError((_) {});
@@ -91,10 +95,11 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final themeRepo = context.read<ReaderThemeRepository>();
-    final currentFont = themeRepo.config.fontFamily;
-    if (_lastFontFamily != currentFont) {
-      _lastFontFamily = currentFont;
-      _checkFontReadiness();
+    final currentConfig = themeRepo.config;
+    final currentFontKey = '${currentConfig.fontFamily}:${currentConfig.fontWeight}';
+    if (_lastFontKey != currentFontKey) {
+      _lastFontKey = currentFontKey;
+      _checkFontReadiness(currentConfig.fontFamily, currentConfig.fontWeight);
     }
     _calibrateActiveSlotForCurrentPosition();
   }
@@ -117,6 +122,8 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
 
   @override
   void dispose() {
+    _prePaginateTimer?.cancel();
+    _prePaginatePrevTimer?.cancel();
     widget.chapterController.removeListener(_onChapterControllerChanged);
     widget.ttsController.removeListener(_onTtsControllerChanged);
     _viewPageController.dispose();
@@ -241,6 +248,20 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
 
     final chapterAnnotations = annotations.where((a) => a.chapterIndex == chapterIndex).toList();
 
+    TextAlign parseTextAlign(String align) {
+      switch (align) {
+        case 'left':
+          return TextAlign.left;
+        case 'right':
+          return TextAlign.right;
+        case 'center':
+          return TextAlign.center;
+        case 'justify':
+        default:
+          return TextAlign.justify;
+      }
+    }
+
     return SafeScreenPaginator.paginateChapter(
       bookId: widget.chapterController.book.id,
       chapterIndex: chapterIndex,
@@ -255,6 +276,10 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
       paragraphIndent: themeConfig.paragraphIndent,
       hyphenation: themeConfig.hyphenation,
       annotations: chapterAnnotations,
+      textAlign: parseTextAlign(themeConfig.textAlign),
+      fontWeight: ReaderFontHelper.weightFromInt(themeConfig.fontWeight),
+      wordSpacing: themeConfig.wordSpacing,
+      textScaler: TextScaler.noScaling,
     );
   }
 
@@ -514,9 +539,105 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
     }
   }
 
+  void _scheduleAdjacentPrePagination({
+    required int chapter,
+    required int totalChapters,
+    required double availWidth,
+    required double availHeight,
+    required ReaderThemeConfig themeConfig,
+    required List<Annotation> annotations,
+  }) {
+    final prevAnnSig = chapter - 1 >= 0
+        ? annotations
+            .where((a) => a.chapterIndex == chapter - 1)
+            .map((a) => '${a.id}:${a.color}')
+            .join(',')
+        : '';
+    final nextAnnSig = chapter + 1 < totalChapters
+        ? annotations
+            .where((a) => a.chapterIndex == chapter + 1)
+            .map((a) => '${a.id}:${a.color}')
+            .join(',')
+        : '';
+    final sig =
+        '$chapter:${availWidth.toInt()}x${availHeight.toInt()}:'
+        '${themeConfig.fontSize.toStringAsFixed(1)}:${themeConfig.lineHeight.toStringAsFixed(2)}:'
+        '${themeConfig.paragraphSpacing.toStringAsFixed(1)}:${themeConfig.fontFamily}:'
+        '${themeConfig.textAlign}:${themeConfig.fontWeight}:${themeConfig.wordSpacing.toStringAsFixed(2)}:'
+        '${themeConfig.paragraphIndent}:${themeConfig.hyphenation}:'
+        '$prevAnnSig|$nextAnnSig';
+
+    if (_lastPrePaginateSignature == sig) {
+      return;
+    }
+    _lastPrePaginateSignature = sig;
+
+    _prePaginateTimer?.cancel();
+    _prePaginatePrevTimer?.cancel();
+
+    _prePaginateTimer = Timer(const Duration(milliseconds: 450), () {
+      if (!mounted || _currentChapter != chapter) return;
+      if (chapter + 1 < totalChapters) {
+        _getPagedSlices(chapter + 1, availWidth, availHeight, themeConfig, annotations);
+      }
+      if (chapter - 1 >= 0) {
+        _prePaginatePrevTimer = Timer(const Duration(milliseconds: 120), () {
+          if (!mounted || _currentChapter != chapter) return;
+          _getPagedSlices(chapter - 1, availWidth, availHeight, themeConfig, annotations);
+        });
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    final themeConfig = context.select<ReaderThemeRepository, ReaderThemeConfig>((r) => r.config);
+    final typo = context.select<
+        ReaderThemeRepository,
+        ({
+          double fontSize,
+          double lineHeight,
+          double paragraphSpacing,
+          String fontFamily,
+          int fontWeight,
+          String textAlign,
+          double wordSpacing,
+          bool paragraphIndent,
+          bool hyphenation,
+          bool pageMargins,
+          bool pageFlip,
+        })>(
+      (r) => (
+        fontSize: r.config.fontSize,
+        lineHeight: r.config.lineHeight,
+        paragraphSpacing: r.config.paragraphSpacing,
+        fontFamily: r.config.fontFamily,
+        fontWeight: r.config.fontWeight,
+        textAlign: r.config.textAlign,
+        wordSpacing: r.config.wordSpacing,
+        paragraphIndent: r.config.paragraphIndent,
+        hyphenation: r.config.hyphenation,
+        pageMargins: r.config.pageMargins,
+        pageFlip: r.config.pageFlip,
+      ),
+    );
+    final fontKey = '${typo.fontFamily}:${typo.fontWeight}';
+    if (_lastFontKey != fontKey) {
+      _lastFontKey = fontKey;
+      _checkFontReadiness(typo.fontFamily, typo.fontWeight);
+    }
+    final themeConfig = ReaderThemeConfig(
+      fontSize: typo.fontSize,
+      lineHeight: typo.lineHeight,
+      paragraphSpacing: typo.paragraphSpacing,
+      fontFamily: typo.fontFamily,
+      fontWeight: typo.fontWeight,
+      textAlign: typo.textAlign,
+      wordSpacing: typo.wordSpacing,
+      paragraphIndent: typo.paragraphIndent,
+      hyphenation: typo.hyphenation,
+      pageMargins: typo.pageMargins,
+      pageFlip: typo.pageFlip,
+    );
     final annotationRepo = context.watch<AnnotationRepository>();
     final annotations = annotationRepo.getAnnotationsForBook(widget.chapterController.book.id);
 
@@ -547,6 +668,16 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
           );
         }
 
+        // Debounced & staggered pre-pagination for adjacent sentinels
+        _scheduleAdjacentPrePagination(
+          chapter: _currentChapter,
+          totalChapters: totalChapters,
+          availWidth: availWidth,
+          availHeight: availHeight,
+          themeConfig: themeConfig,
+          annotations: annotations,
+        );
+
         final useRealisticCurl = widget.readingMode != ReadingMode.vertical &&
             themeConfig.pageFlip;
 
@@ -556,8 +687,7 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
             chapterIndex: _currentChapter,
             pageCount: totalSlots,
             currentPage: _activeSlot,
-            textureId: themeConfig.paperTexture,
-            showSpine: themeConfig.showBookSpine,
+            useSmoothReflowablePhysics: true,
             onPageChanged: (slot) => _handleSlotChanged(slot, constraints),
             onToggleChrome: widget.onToggleChrome,
             onTapUp: widget.onTapUp,

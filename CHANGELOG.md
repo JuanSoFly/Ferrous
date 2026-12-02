@@ -1,3 +1,13 @@
+## [1.4.6-alpha.1] - 2026-12-03
+
+### Added
+- **Shared font resolution helper (`ReaderFontHelper`).** Added memoized Google Fonts variant resolution, accurate `100..900` font weight mapping, and bold weight escalation across EPUB, MOBI, and TXT readers.
+- **Shared continuous scroll helper (`ContinuousScrollHelper`).** Extracted unified vertical scroll geometry, chapter height estimation, bounded directional seeking, and chunk-precision anchor mapping across reflowable book formats.
+
+### Changed
+- **Refactored EPUB, MOBI, and TXT chapter controllers and viewers.** Unified continuous scrolling, paged viewer layout, and content rendering across `EpubChapterController`, `MobiChapterController`, `TxtChapterController`, and their corresponding viewer widgets.
+- **Improved pagination, page-turn animation, and reader settings.** Updated `SafeScreenPaginator`, `RealisticPageTurn`, `BookBackgroundTexture`, and `ReaderSettingsSheet` for smoother typography and layout transitions.
+
 ## [1.4.5] - 2026-11-24
 
 ### Added
