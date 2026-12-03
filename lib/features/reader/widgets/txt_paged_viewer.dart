@@ -85,7 +85,7 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
     );
     final hasLeading = _currentChapter > 0;
     _activeSlot = hasLeading ? 1 : 0;
-    _viewPageController = PageController(initialPage: _activeSlot);
+    _viewPageController = PageController(initialPage: _activeSlot, keepPage: false);
 
     widget.chapterController.addListener(_onChapterControllerChanged);
     widget.ttsController.addListener(_onTtsControllerChanged);
@@ -104,6 +104,17 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
     _calibrateActiveSlotForCurrentPosition();
   }
 
+  void _replaceViewPageController(int targetSlot) {
+    final oldController = _viewPageController;
+    _viewPageController = PageController(
+      initialPage: targetSlot,
+      keepPage: false,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      oldController.dispose();
+    });
+  }
+
   @override
   void didUpdateWidget(TxtPagedViewer oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -116,6 +127,7 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
       widget.ttsController.addListener(_onTtsControllerChanged);
     }
     if (oldWidget.readingMode != widget.readingMode) {
+      _replaceViewPageController(_activeSlot);
       _calibrateActiveSlotForCurrentPosition();
     }
   }
@@ -140,7 +152,7 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
         if (_viewPageController.hasClients) {
           _viewPageController.jumpToPage(_activeSlot);
         } else {
-          _viewPageController = PageController(initialPage: _activeSlot);
+          _replaceViewPageController(_activeSlot);
         }
       });
       _calibrateActiveSlotForCurrentPosition();
@@ -222,7 +234,7 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
         if (_viewPageController.hasClients) {
           _viewPageController.jumpToPage(targetSlot);
         } else {
-          _viewPageController = PageController(initialPage: targetSlot);
+          _replaceViewPageController(targetSlot);
         }
         setState(() {});
       }
@@ -316,8 +328,7 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
     setState(() {
       _currentChapter = targetChapter;
       _activeSlot = newSlot;
-      _viewPageController.dispose();
-      _viewPageController = PageController(initialPage: newSlot);
+      _replaceViewPageController(newSlot);
     });
 
     final targetSliceIdx = landOnLastPage ? (newSlices.length - 1).clamp(0, newSlices.length) : 0;
@@ -712,6 +723,10 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
           );
         }
 
+        if (!_viewPageController.hasClients && _viewPageController.initialPage != _activeSlot) {
+          _replaceViewPageController(_activeSlot);
+        }
+
         return NotificationListener<ScrollNotification>(
           onNotification: (notification) {
             if (notification is ScrollStartNotification && notification.dragDetails != null) {
@@ -738,7 +753,7 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
             return false;
           },
           child: PageView.builder(
-            key: ValueKey('txt-paged-pv-$_currentChapter'),
+            key: ValueKey('txt-paged-pv-$_currentChapter-${widget.readingMode.name}'),
             controller: _viewPageController,
             scrollDirection: widget.readingMode == ReadingMode.vertical
                 ? Axis.vertical

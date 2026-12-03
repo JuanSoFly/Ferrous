@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_html/flutter_html.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/data/models/tts_highlight_style.dart';
 
 /// Centralized inline TagExtension builder for TTS word highlighting across
@@ -29,13 +30,31 @@ class TtsHighlightExtension {
 
         TextStyle highlightTextStyle;
         if (isEInk) {
-          highlightTextStyle = baseStyle.copyWith(
-            backgroundColor: const Color(0xFFD5D0C5),
-            color: const Color(0xFF1A1A18),
-            decoration: TextDecoration.underline,
-            decorationColor: const Color(0xFF1A1A18),
-            decorationThickness: 2.0,
-          );
+          switch (highlightStyle) {
+            case TtsHighlightStyle.softPill:
+              highlightTextStyle = baseStyle.copyWith(
+                backgroundColor: EInkTokens.halftoneHighlight,
+                color: EInkTokens.carbonInk,
+              );
+              break;
+            case TtsHighlightStyle.underline:
+              highlightTextStyle = baseStyle.copyWith(
+                color: EInkTokens.carbonInk,
+                decoration: TextDecoration.underline,
+                decorationColor: EInkTokens.carbonInk,
+                decorationThickness: 2.5,
+              );
+              break;
+            case TtsHighlightStyle.classicClean:
+              highlightTextStyle = baseStyle.copyWith(
+                backgroundColor: EInkTokens.halftoneHighlight,
+                color: EInkTokens.carbonInk,
+                decoration: TextDecoration.underline,
+                decorationColor: EInkTokens.carbonInk,
+                decorationThickness: 2.0,
+              );
+              break;
+          }
         } else {
           switch (highlightStyle) {
             case TtsHighlightStyle.softPill:

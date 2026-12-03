@@ -86,7 +86,7 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
     );
     final hasLeading = _currentChapter > 0;
     _activeSlot = hasLeading ? 1 : 0;
-    _viewPageController = PageController(initialPage: _activeSlot);
+    _viewPageController = PageController(initialPage: _activeSlot, keepPage: false);
 
     widget.chapterController.addListener(_onChapterControllerChanged);
     widget.ttsController.addListener(_onTtsControllerChanged);
@@ -105,6 +105,17 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
     _calibrateActiveSlotForCurrentPosition();
   }
 
+  void _replaceViewPageController(int targetSlot) {
+    final oldController = _viewPageController;
+    _viewPageController = PageController(
+      initialPage: targetSlot,
+      keepPage: false,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      oldController.dispose();
+    });
+  }
+
   @override
   void didUpdateWidget(EpubPagedViewer oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -117,13 +128,7 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
       widget.ttsController.addListener(_onTtsControllerChanged);
     }
     if (oldWidget.readingMode != widget.readingMode) {
-      if (_viewPageController.hasClients) {
-        final oldController = _viewPageController;
-        _viewPageController = PageController(initialPage: _activeSlot);
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          oldController.dispose();
-        });
-      }
+      _replaceViewPageController(_activeSlot);
     }
     _syncActiveChapter();
   }
@@ -179,11 +184,7 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
 
     if (_activeSlot != targetSlot) {
       _activeSlot = targetSlot;
-      final oldController = _viewPageController;
-      _viewPageController = PageController(initialPage: targetSlot);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        oldController.dispose();
-      });
+      _replaceViewPageController(targetSlot);
       if (mounted) setState(() {});
     }
   }
@@ -218,11 +219,7 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
       _currentChapter = targetChapter;
       _activeSlot = targetSlot;
 
-      final oldController = _viewPageController;
-      _viewPageController = PageController(initialPage: targetSlot);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        oldController.dispose();
-      });
+      _replaceViewPageController(targetSlot);
 
       if (mounted) {
         setState(() {});
@@ -232,6 +229,8 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
       _activeSlot = targetSlot;
       if (_viewPageController.hasClients) {
         _viewPageController.jumpToPage(targetSlot);
+      } else {
+        _replaceViewPageController(targetSlot);
       }
       if (mounted) {
         setState(() {});
@@ -422,16 +421,11 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
         : targetLeadingOffset;
 
     // Safely re-seed page controller without bubbling disposal crashes
-    final oldController = _viewPageController;
-    _viewPageController = PageController(initialPage: targetSlot);
+    _replaceViewPageController(targetSlot);
     _activeSlot = targetSlot;
     _currentChapter = targetChapter;
 
     widget.chapterController.loadChapter(targetChapter, userInitiated: false);
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      oldController.dispose();
-    });
 
     final targetSliceIdx = targetSlot - targetLeadingOffset;
     if (targetSliceIdx >= 0 && targetSliceIdx < targetSlices.length) {
@@ -838,6 +832,10 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
             );
           }
 
+          if (!_viewPageController.hasClients && _viewPageController.initialPage != _activeSlot) {
+            _replaceViewPageController(_activeSlot);
+          }
+
           return NotificationListener<ScrollNotification>(
             onNotification: (notification) {
               if (notification is ScrollStartNotification && notification.dragDetails != null) {
@@ -864,7 +862,7 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
               return false;
             },
             child: PageView.builder(
-              key: ValueKey('epub-paged-pv-$_currentChapter'),
+              key: ValueKey('epub-paged-pv-$_currentChapter-${widget.readingMode.name}'),
               controller: _viewPageController,
               scrollDirection: widget.readingMode == ReadingMode.vertical
                   ? Axis.vertical

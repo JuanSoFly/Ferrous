@@ -1,3 +1,10 @@
+## [1.4.6-alpha.2] - 2026-12-03
+
+### Fixed
+- **PDF TTS playback session & empty-page handling (`PdfTtsController`).** Added `_isSessionActive` and `_playbackGeneration` guards to prevent stale async TTS callbacks after pause, stop, or dispose, added `resume()`, and skipped consecutive empty pages when advancing continuously.
+- **E-Ink TTS highlight style support (`TtsHighlightExtension`).** Applied `TtsHighlightStyle` variants (`softPill`, `underline`, `classicClean`) using `EInkTokens` in E-Ink mode instead of a single hardcoded style.
+- **Paged viewer `PageController` synchronization (`EpubPagedViewer`, `MobiPagedViewer`, `TxtPagedViewer`).** Added `_replaceViewPageController` with `keepPage: false`, post-frame disposal, and reading-mode-scoped `ValueKey`s to prevent stale page offsets when switching reading modes or chapters.
+
 ## [1.4.6-alpha.1] - 2026-12-03
 
 ### Added

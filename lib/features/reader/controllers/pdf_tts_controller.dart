@@ -57,7 +57,11 @@ class PdfTtsController extends ChangeNotifier {
   }
 
   void _onTtsServiceUpdated() {
-    if (_disposed || _currentSentence == null) return;
+    if (_disposed) return;
+    if (_ttsService.state == TtsState.playing && _currentSentence != null) {
+      _isSessionActive = true;
+    }
+    if (_currentSentence == null) return;
     final wordStart = _ttsService.currentWordStart;
     final wordEnd = _ttsService.currentWordEnd;
     if (wordStart != null && wordEnd != null && wordEnd > wordStart) {
@@ -91,6 +95,8 @@ class PdfTtsController extends ChangeNotifier {
   }
 
   bool _disposed = false;
+  bool _isSessionActive = false;
+  int _playbackGeneration = 0;
   bool _showTtsControls = false;
   bool _ttsContinuous = true;
   bool _ttsFollowMode = true;
@@ -436,16 +442,29 @@ class PdfTtsController extends ChangeNotifier {
 
   Future<void> _speakSentence(int pageIndex, int sentenceIndex) async {
     if (_disposed) return;
+    _isSessionActive = true;
+    final gen = ++_playbackGeneration;
 
     final sentences = await getSentencesForPage(pageIndex);
+    if (_disposed || !_isSessionActive || gen != _playbackGeneration) return;
+
     if (sentences.isEmpty) {
-      // Page has no readable text; advance to next page if continuous
+      // Page has no readable text; advance to next readable page if continuous
       if (_ttsContinuous && pageIndex + 1 < pageController.pageCount) {
-        return _speakSentence(pageIndex + 1, 0);
-      } else {
-        await stop();
-        return;
+        for (int nextPage = pageIndex + 1; nextPage < pageController.pageCount; nextPage++) {
+          final nextSentences = await getSentencesForPage(nextPage);
+          if (_disposed || !_isSessionActive || gen != _playbackGeneration) return;
+          if (nextSentences.isEmpty) continue;
+          if (!pageController.isContinuousMode) {
+            await pageController.renderPage(nextPage, userInitiated: false);
+            if (_disposed || !_isSessionActive || gen != _playbackGeneration) return;
+          }
+          await _speakSentence(nextPage, 0);
+          return;
+        }
       }
+      await stop();
+      return;
     }
 
     final targetIndex = sentenceIndex.clamp(0, sentences.length - 1);
@@ -465,56 +484,94 @@ class PdfTtsController extends ChangeNotifier {
   }
 
   void _handleTtsFinished() {
-    if (_disposed) return;
-    if (_ttsService.state == TtsState.paused || _ttsService.state == TtsState.stopped) {
+    if (_disposed || !_isSessionActive) return;
+    if (_ttsService.state == TtsState.paused) return;
+
+    final expectedGeneration = _playbackGeneration;
+    unawaited(_advanceToNextSentence(expectedGeneration: expectedGeneration));
+  }
+
+  Future<void> _advanceToNextSentence({required int expectedGeneration}) async {
+    if (_disposed || !_isSessionActive || expectedGeneration != _playbackGeneration) {
       return;
     }
 
-    unawaited(_advanceToNextSentence());
-  }
-
-  Future<void> _advanceToNextSentence() async {
-    if (_disposed) return;
-
     final sentences = await getSentencesForPage(_speakingPage);
+    if (_disposed || !_isSessionActive || expectedGeneration != _playbackGeneration) {
+      return;
+    }
+
     if (_speakingSentenceIndex + 1 < sentences.length) {
       await _speakSentence(_speakingPage, _speakingSentenceIndex + 1);
-    } else if (_ttsContinuous && _speakingPage + 1 < pageController.pageCount) {
-      final nextPage = _speakingPage + 1;
-      if (!pageController.isContinuousMode) {
-        await pageController.renderPage(nextPage, userInitiated: false);
-      }
-      await _speakSentence(nextPage, 0);
-    } else {
-      await stop();
+      return;
     }
+
+    if (_ttsContinuous && _speakingPage + 1 < pageController.pageCount) {
+      for (int nextPage = _speakingPage + 1; nextPage < pageController.pageCount; nextPage++) {
+        final nextSentences = await getSentencesForPage(nextPage);
+        if (_disposed || !_isSessionActive || expectedGeneration != _playbackGeneration) {
+          return;
+        }
+        if (nextSentences.isEmpty) continue;
+
+        if (!pageController.isContinuousMode) {
+          await pageController.renderPage(nextPage, userInitiated: false);
+          if (_disposed || !_isSessionActive || expectedGeneration != _playbackGeneration) {
+            return;
+          }
+        }
+        await _speakSentence(nextPage, 0);
+        return;
+      }
+    }
+
+    await stop();
   }
 
   Future<void> previousSentence() async {
+    if (_disposed) return;
     if (_speakingSentenceIndex > 0) {
       await _speakSentence(_speakingPage, _speakingSentenceIndex - 1);
     } else if (_speakingPage > 0) {
       final prevPage = _speakingPage - 1;
+      _isSessionActive = true;
+      final gen = ++_playbackGeneration;
       final prevSentences = await getSentencesForPage(prevPage);
+      if (_disposed || !_isSessionActive || gen != _playbackGeneration) return;
       final lastIdx = (prevSentences.length - 1).clamp(0, 999999);
       if (!pageController.isContinuousMode) {
         await pageController.renderPage(prevPage, userInitiated: false);
+        if (_disposed || !_isSessionActive || gen != _playbackGeneration) return;
       }
       await _speakSentence(prevPage, lastIdx);
     }
   }
 
   Future<void> nextSentence() async {
-    await _advanceToNextSentence();
+    if (_disposed) return;
+    _isSessionActive = true;
+    final expectedGeneration = ++_playbackGeneration;
+    await _advanceToNextSentence(expectedGeneration: expectedGeneration);
   }
 
   Future<void> pause() async {
+    _playbackGeneration++;
+    _isSessionActive = false;
     saveCurrentTtsSentence();
     await _ttsService.pause();
     notifyListeners();
   }
 
+  Future<void> resume() async {
+    if (_disposed) return;
+    _isSessionActive = true;
+    await _ttsService.resume();
+    notifyListeners();
+  }
+
   Future<void> stop() async {
+    _playbackGeneration++;
+    _isSessionActive = false;
     saveCurrentTtsSentence();
     _ttsHighlightRects = const [];
     highlightRectsNotifier.value = const [];
@@ -655,6 +712,8 @@ class PdfTtsController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _playbackGeneration++;
+    _isSessionActive = false;
     pageController.removeListener(_onPageControllerUpdated);
     _ttsService.removeListener(_onTtsServiceUpdated);
     _ttsService.setOnFinished(null);
