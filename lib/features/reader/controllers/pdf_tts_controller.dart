@@ -61,7 +61,7 @@ class PdfTtsController extends ChangeNotifier {
     if (_ttsService.state == TtsState.playing && _currentSentence != null) {
       _isSessionActive = true;
     }
-    if (_currentSentence == null) return;
+    if (_currentSentence == null || _ttsService.state == TtsState.stopped) return;
     final wordStart = _ttsService.currentWordStart;
     final wordEnd = _ttsService.currentWordEnd;
     if (wordStart != null && wordEnd != null && wordEnd > wordStart) {
@@ -119,6 +119,10 @@ class PdfTtsController extends ChangeNotifier {
   TtsService get ttsService => _ttsService;
   bool get isPlaying => _ttsService.state == TtsState.playing;
   bool get showTtsControls => _showTtsControls;
+  bool get isTtsActive =>
+      _showTtsControls ||
+      _isSessionActive ||
+      _ttsService.state != TtsState.stopped;
   bool get ttsContinuous => _ttsContinuous;
   bool get ttsFollowMode => _ttsFollowMode;
   bool get tapToStartEnabled => _tapToStartEnabled;

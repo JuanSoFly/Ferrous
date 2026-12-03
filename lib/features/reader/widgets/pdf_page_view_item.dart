@@ -186,7 +186,7 @@ class _PdfPageViewItemState extends State<PdfPageViewItem> {
                           return ValueListenableBuilder<List<PdfTextRect>>(
                             valueListenable: widget.ttsController.highlightRectsNotifier,
                             builder: (context, rects, _) {
-                              if (!widget.ttsController.showTtsControls ||
+                              if (!widget.ttsController.isTtsActive ||
                                   rects.isEmpty ||
                                   widget.ttsController.highlightPageIndex != index) {
                                 return const SizedBox.shrink();

@@ -1,3 +1,8 @@
+## [1.4.6-alpha.3] - 2026-12-03
+
+### Fixed
+- **PDF TTS highlight visibility & stopped-state guard (`PdfTtsController`, `PdfPageViewItem`).** Added `isTtsActive` so PDF TTS highlights stay visible while a session is active even when controls are hidden, and skipped highlight updates when TTS is stopped.
+
 ## [1.4.6-alpha.2] - 2026-12-03
 
 ### Fixed
