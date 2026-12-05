@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 380" width="100%" height="100%" role="img" aria-labelledby="chart-title chart-desc">
-  <title id="chart-title">Ferrous Reader — Release Trajectory (898+ Cumulative Downloads)</title>
-  <desc id="chart-desc">Kindle Carta 1300 E-Ink styled halftone chart showing cumulative GitHub release downloads across versions v1.0.0 (52), v1.1.0 (242), v1.2.x (304), v1.3.x (514), and v1.4.6 Stable (898+).</desc>
+  <title id="chart-title">Ferrous Reader — Release Trajectory (908+ Cumulative Downloads)</title>
+  <desc id="chart-desc">Kindle Carta 1300 E-Ink styled halftone chart showing cumulative GitHub release downloads across versions v1.0.0 (52), v1.1.0 (242), v1.2.x (304), v1.3.x (514), and v1.4.6 Stable (908+).</desc>
 
   <defs>
     <!-- Physical Halftone Dot Scrims (Kindle Carta 1300 E-Ink Specification) -->
@@ -83,7 +83,7 @@
     <g transform="translate(500, 6)">
       <rect x="0" y="0" width="132" height="30" rx="1.5" fill="#1A1A18" />
       <rect x="2" y="2" width="128" height="26" rx="1" fill="none" stroke="#EAE6DF" stroke-width="0.8" />
-      <text x="66" y="19" text-anchor="middle" class="ledger-num" fill="#EAE6DF">898 DOWNLOADS</text>
+      <text x="66" y="19" text-anchor="middle" class="ledger-num" fill="#EAE6DF">908 DOWNLOADS</text>
     </g>
 
     <!-- Active Release Carta Stamp -->
@@ -110,74 +110,74 @@
   </g>
 
   <!-- ==================== GRAPH PLOT AREA ==================== -->
-  <!-- Y-Axis Grid Lines & Numbers (Scale: 0 to 900, Baseline y=285, Top y=105) -->
+  <!-- Y-Axis Grid Lines & Numbers (Scale: 0 to 1000, Baseline y=285, Top y=105) -->
   <g>
-    <!-- 900 -->
+    <!-- 1000 -->
     <line x1="68" y1="105.0" x2="755" y2="105.0" class="leader-line" stroke-dasharray="2, 3" stroke-width="1" />
-    <text x="58" y="109.0" text-anchor="end" class="axis-num">900</text>
+    <text x="58" y="109.0" text-anchor="end" class="axis-num">1000</text>
 
-    <!-- 675 -->
+    <!-- 750 -->
     <line x1="68" y1="150.0" x2="755" y2="150.0" class="leader-line" stroke-dasharray="2, 3" stroke-width="1" />
-    <text x="58" y="154.0" text-anchor="end" class="axis-num">675</text>
+    <text x="58" y="154.0" text-anchor="end" class="axis-num">750</text>
 
-    <!-- 450 -->
+    <!-- 500 -->
     <line x1="68" y1="195.0" x2="755" y2="195.0" class="leader-line" stroke-dasharray="2, 3" stroke-width="1" />
-    <text x="58" y="199.0" text-anchor="end" class="axis-num">450</text>
+    <text x="58" y="199.0" text-anchor="end" class="axis-num">500</text>
 
-    <!-- 225 -->
+    <!-- 250 -->
     <line x1="68" y1="240.0" x2="755" y2="240.0" class="leader-line" stroke-dasharray="2, 3" stroke-width="1" />
-    <text x="58" y="244.0" text-anchor="end" class="axis-num">225</text>
+    <text x="58" y="244.0" text-anchor="end" class="axis-num">250</text>
   </g>
 
   <!-- Shaded Halftone Scrim Under Curve (Rendered behind columns for clean contrast) -->
   <path d="M 145 285
-           L 145 274.6
-           C 215 274.6, 215 236.6, 285 236.6
-           C 355 236.6, 355 224.2, 425 224.2
-           C 495 224.2, 495 182.2, 565 182.2
-           C 635 182.2, 635 105.4, 705 105.4
+           L 145 275.6
+           C 215 275.6, 215 241.4, 285 241.4
+           C 355 241.4, 355 230.3, 425 230.3
+           C 495 230.3, 495 192.5, 565 192.5
+           C 635 192.5, 635 121.6, 705 121.6
            L 705 285 Z"
         fill="url(#halftone-dense)" />
 
   <!-- ==================== STACKED HALFTONE COLUMNS ==================== -->
-  <!-- v1.0.0 (Total=52, Delta=+52, y=274.6, h=10.4) -->
+  <!-- v1.0.0 (Total=52, Delta=+52, y=275.6, h=9.4) -->
   <g>
-    <rect x="116" y="274.6" width="58" height="10.4" fill="#D5D0C5" stroke="#1A1A18" stroke-width="1" />
-    <rect x="116" y="274.6" width="58" height="10.4" fill="url(#halftone-delta)" />
+    <rect x="116" y="275.6" width="58" height="9.4" fill="#D5D0C5" stroke="#1A1A18" stroke-width="1" />
+    <rect x="116" y="275.6" width="58" height="9.4" fill="url(#halftone-delta)" />
   </g>
 
-  <!-- v1.1.0 (Total=242, Prior=52 [h=10.4], Delta=+190 [h=38.0], y=236.6) -->
+  <!-- v1.1.0 (Total=242, Prior=52 [h=9.4], Delta=+190 [h=34.2], y=241.4) -->
   <g>
-    <rect x="256" y="236.6" width="58" height="48.4" fill="#E0DCD3" stroke="#1A1A18" stroke-width="1" />
-    <rect x="256" y="274.6" width="58" height="10.4" fill="url(#halftone-base)" />
-    <rect x="256" y="236.6" width="58" height="38.0" fill="#D5D0C5" stroke="#1A1A18" stroke-width="1" />
-    <rect x="256" y="236.6" width="58" height="38.0" fill="url(#halftone-delta)" />
+    <rect x="256" y="241.4" width="58" height="43.6" fill="#E0DCD3" stroke="#1A1A18" stroke-width="1" />
+    <rect x="256" y="275.6" width="58" height="9.4" fill="url(#halftone-base)" />
+    <rect x="256" y="241.4" width="58" height="34.2" fill="#D5D0C5" stroke="#1A1A18" stroke-width="1" />
+    <rect x="256" y="241.4" width="58" height="34.2" fill="url(#halftone-delta)" />
   </g>
 
-  <!-- v1.2.x (Total=304, Prior=242 [h=48.4], Delta=+62 [h=12.4], y=224.2) -->
+  <!-- v1.2.x (Total=304, Prior=242 [h=43.6], Delta=+62 [h=11.1], y=230.3) -->
   <g>
-    <rect x="396" y="224.2" width="58" height="60.8" fill="#E0DCD3" stroke="#1A1A18" stroke-width="1" />
-    <rect x="396" y="236.6" width="58" height="48.4" fill="url(#halftone-base)" />
-    <rect x="396" y="224.2" width="58" height="12.4" fill="#D5D0C5" stroke="#1A1A18" stroke-width="1" />
-    <rect x="396" y="224.2" width="58" height="12.4" fill="url(#halftone-delta)" />
+    <rect x="396" y="230.3" width="58" height="54.7" fill="#E0DCD3" stroke="#1A1A18" stroke-width="1" />
+    <rect x="396" y="241.4" width="58" height="43.6" fill="url(#halftone-base)" />
+    <rect x="396" y="230.3" width="58" height="11.1" fill="#D5D0C5" stroke="#1A1A18" stroke-width="1" />
+    <rect x="396" y="230.3" width="58" height="11.1" fill="url(#halftone-delta)" />
   </g>
 
-  <!-- v1.3.x (Total=514, Prior=304 [h=60.8], Delta=+210 [h=42.0], y=182.2) -->
+  <!-- v1.3.x (Total=514, Prior=304 [h=54.7], Delta=+210 [h=37.8], y=192.5) -->
   <g>
-    <rect x="536" y="182.2" width="58" height="102.8" fill="#E0DCD3" stroke="#1A1A18" stroke-width="1" />
-    <rect x="536" y="224.2" width="58" height="60.8" fill="url(#halftone-base)" />
-    <rect x="536" y="182.2" width="58" height="42.0" fill="#D5D0C5" stroke="#1A1A18" stroke-width="1" />
-    <rect x="536" y="182.2" width="58" height="42.0" fill="url(#halftone-delta)" />
+    <rect x="536" y="192.5" width="58" height="92.5" fill="#E0DCD3" stroke="#1A1A18" stroke-width="1" />
+    <rect x="536" y="230.3" width="58" height="54.7" fill="url(#halftone-base)" />
+    <rect x="536" y="192.5" width="58" height="37.8" fill="#D5D0C5" stroke="#1A1A18" stroke-width="1" />
+    <rect x="536" y="192.5" width="58" height="37.8" fill="url(#halftone-delta)" />
   </g>
 
-  <!-- v1.4.6 (Active Stable Column: Total=898, Prior=514 [h=102.8], Delta=+384 [h=76.8], y=105.4) -->
+  <!-- v1.4.6 (Active Stable Column: Total=908, Prior=514 [h=92.5], Delta=+394 [h=70.9], y=121.6) -->
   <g>
-    <rect x="676" y="105.4" width="58" height="179.6" fill="#E0DCD3" stroke="#1A1A18" stroke-width="1.8" />
-    <rect x="676" y="182.2" width="58" height="102.8" fill="url(#halftone-base)" />
-    <rect x="676" y="105.4" width="58" height="76.8" fill="#D5D0C5" stroke="#1A1A18" stroke-width="1" />
-    <rect x="676" y="105.4" width="58" height="76.8" fill="url(#halftone-column-active)" />
-    <!-- Top solid carbon cap for latest delta (+384) -->
-    <rect x="676" y="105.4" width="58" height="3.5" fill="#1A1A18" />
+    <rect x="676" y="121.6" width="58" height="163.4" fill="#E0DCD3" stroke="#1A1A18" stroke-width="1.8" />
+    <rect x="676" y="192.5" width="58" height="92.5" fill="url(#halftone-base)" />
+    <rect x="676" y="121.6" width="58" height="70.9" fill="#D5D0C5" stroke="#1A1A18" stroke-width="1" />
+    <rect x="676" y="121.6" width="58" height="70.9" fill="url(#halftone-column-active)" />
+    <!-- Top solid carbon cap for latest delta (+394) -->
+    <rect x="676" y="121.6" width="58" height="3.5" fill="#1A1A18" />
   </g>
 
   <!-- 0 Baseline (Solid Carbon Rule placed over bar bottoms for crisp alignment) -->
@@ -186,63 +186,63 @@
 
   <!-- ==================== MAIN TRAJECTORY CURVE ==================== -->
   <!-- Paper halo behind curve so line reads clearly across bar edges -->
-  <path d="M 145 274.6
-           C 215 274.6, 215 236.6, 285 236.6
-           C 355 236.6, 355 224.2, 425 224.2
-           C 495 224.2, 495 182.2, 565 182.2
-           C 635 182.2, 635 105.4, 705 105.4"
+  <path d="M 145 275.6
+           C 215 275.6, 215 241.4, 285 241.4
+           C 355 241.4, 355 230.3, 425 230.3
+           C 495 230.3, 495 192.5, 565 192.5
+           C 635 192.5, 635 121.6, 705 121.6"
         fill="none" stroke="#EAE6DF" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" />
 
   <!-- Solid Carbon Ink Trajectory Rule (Monotone Cubic Bezier) -->
-  <path d="M 145 274.6
-           C 215 274.6, 215 236.6, 285 236.6
-           C 355 236.6, 355 224.2, 425 224.2
-           C 495 224.2, 495 182.2, 565 182.2
-           C 635 182.2, 635 105.4, 705 105.4"
+  <path d="M 145 275.6
+           C 215 275.6, 215 241.4, 285 241.4
+           C 355 241.4, 355 230.3, 425 230.3
+           C 495 230.3, 495 192.5, 565 192.5
+           C 635 192.5, 635 121.6, 705 121.6"
         fill="none" stroke="#1A1A18" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
 
   <!-- ==================== MILESTONE NODES & LABELS ==================== -->
   <!-- v1.0.0 -->
-  <circle cx="145" cy="274.6" r="5" fill="#EAE6DF" stroke="#1A1A18" stroke-width="2" />
-  <text x="145" y="261.6" text-anchor="middle" class="ledger-num" fill="#1A1A18">52</text>
+  <circle cx="145" cy="275.6" r="5" fill="#EAE6DF" stroke="#1A1A18" stroke-width="2" />
+  <text x="145" y="262.6" text-anchor="middle" class="ledger-num" fill="#1A1A18">52</text>
   <text x="145" y="303" text-anchor="middle" class="version-title">v1.0.0</text>
   <text x="145" y="316" text-anchor="middle" class="milestone-desc">Launch</text>
   <text x="145" y="329" text-anchor="middle" class="delta-badge">[+52]</text>
 
   <!-- v1.1.0 -->
-  <circle cx="285" cy="236.6" r="5" fill="#EAE6DF" stroke="#1A1A18" stroke-width="2" />
-  <text x="285" y="223.6" text-anchor="middle" class="ledger-num" fill="#1A1A18">242</text>
+  <circle cx="285" cy="241.4" r="5" fill="#EAE6DF" stroke="#1A1A18" stroke-width="2" />
+  <text x="285" y="228.4" text-anchor="middle" class="ledger-num" fill="#1A1A18">242</text>
   <text x="285" y="303" text-anchor="middle" class="version-title">v1.1.0</text>
   <text x="285" y="316" text-anchor="middle" class="milestone-desc">PDFium &amp; TTS</text>
   <text x="285" y="329" text-anchor="middle" class="delta-badge">[+190]</text>
 
   <!-- v1.2.x -->
-  <circle cx="425" cy="224.2" r="5" fill="#EAE6DF" stroke="#1A1A18" stroke-width="2" />
-  <text x="425" y="211.2" text-anchor="middle" class="ledger-num" fill="#1A1A18">304</text>
+  <circle cx="425" cy="230.3" r="5" fill="#EAE6DF" stroke="#1A1A18" stroke-width="2" />
+  <text x="425" y="217.3" text-anchor="middle" class="ledger-num" fill="#1A1A18">304</text>
   <text x="425" y="303" text-anchor="middle" class="version-title">v1.2.x</text>
   <text x="425" y="316" text-anchor="middle" class="milestone-desc">Library &amp; E-Ink</text>
   <text x="425" y="329" text-anchor="middle" class="delta-badge">[+62]</text>
 
   <!-- v1.3.x -->
-  <circle cx="565" cy="182.2" r="5" fill="#EAE6DF" stroke="#1A1A18" stroke-width="2" />
-  <text x="565" y="169.2" text-anchor="middle" class="ledger-num" fill="#1A1A18">514</text>
+  <circle cx="565" cy="192.5" r="5" fill="#EAE6DF" stroke="#1A1A18" stroke-width="2" />
+  <text x="565" y="179.5" text-anchor="middle" class="ledger-num" fill="#1A1A18">514</text>
   <text x="565" y="303" text-anchor="middle" class="version-title">v1.3.x</text>
   <text x="565" y="316" text-anchor="middle" class="milestone-desc">DOM &amp; CBR</text>
   <text x="565" y="329" text-anchor="middle" class="delta-badge">[+210]</text>
 
   <!-- v1.4.0 (Active Stable Highlight Marker) -->
-  <circle cx="705" cy="105.4" r="10.5" fill="#EAE6DF" fill-opacity="0.7" stroke="#1A1A18" stroke-width="1.2" stroke-dasharray="2, 2" />
-  <circle cx="705" cy="105.4" r="5.5" fill="#1A1A18" />
+  <circle cx="705" cy="121.6" r="10.5" fill="#EAE6DF" fill-opacity="0.7" stroke="#1A1A18" stroke-width="1.2" stroke-dasharray="2, 2" />
+  <circle cx="705" cy="121.6" r="5.5" fill="#1A1A18" />
   
   <!-- Inverted Callout Tag for Current Milestone -->
-  <g transform="translate(675, 67.4)">
+  <g transform="translate(675, 83.6)">
     <rect x="0" y="0" width="60" height="20" rx="1.5" fill="#1A1A18" />
     <polygon points="26,20 34,20 30,24" fill="#1A1A18" />
-    <text x="30" y="14" text-anchor="middle" class="ledger-num" fill="#EAE6DF">898+</text>
+    <text x="30" y="14" text-anchor="middle" class="ledger-num" fill="#EAE6DF">908+</text>
   </g>
   <text x="705" y="303" text-anchor="middle" class="version-title">v1.4.6</text>
   <text x="705" y="316" text-anchor="middle" class="milestone-desc">Safe Paging</text>
-  <text x="705" y="329" text-anchor="middle" class="delta-badge">★ [+384] Stable</text>
+  <text x="705" y="329" text-anchor="middle" class="delta-badge">★ [+394] Stable</text>
 
   <!-- ==================== FOOTER COLOPHON ==================== -->
   <line x1="20" y1="346" x2="780" y2="346" stroke="#9E9A90" stroke-width="0.8" />
