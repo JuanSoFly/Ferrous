@@ -7,6 +7,8 @@ import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/core/utils/reader_font_helper.dart';
 import 'package:ferrous/core/utils/safe_screen_paginator.dart';
 import 'package:ferrous/core/utils/css_rule_resolver.dart';
+import 'package:ferrous/core/utils/paged_layout_contract.dart';
+import 'package:ferrous/features/reader/widgets/page_overflow_guard.dart';
 import 'package:ferrous/data/models/reader_theme_config.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
@@ -58,6 +60,8 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
   int? _lastTtsHandledOffset;
   Size? _lastMeasuredSize;
   String? _lastFontKey;
+  final Map<String, double> _overflowAdjustments = {};
+  final Map<String, int> _overflowPassCount = {};
   Timer? _prePaginateTimer;
   Timer? _prePaginatePrevTimer;
   String? _lastPrePaginateSignature;
@@ -288,12 +292,20 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
   }
 
   (double, double) _computeAvailableDimensions(BoxConstraints constraints, ReaderThemeConfig config) {
-    final horizontalMargin = config.pageMargins ? 32.0 : 16.0;
-    const verticalTopBottomPadding = 32.0; // 16.0 top + 16.0 bottom
-    final availWidth = (constraints.maxWidth - (horizontalMargin * 2)).clamp(50.0, constraints.maxWidth);
-    final availHeight = (constraints.maxHeight - verticalTopBottomPadding).clamp(50.0, constraints.maxHeight);
-    return (availWidth, availHeight);
+    final metrics = PagedViewportMetrics.compute(constraints, config);
+    return (metrics.availableWidth, metrics.availableHeight);
   }
+
+  String _chapterLayoutSignature(
+    int chapterIndex,
+    double width,
+    double height,
+    ReaderThemeConfig config,
+  ) =>
+      '$chapterIndex:${width.toStringAsFixed(1)}x${height.toStringAsFixed(1)}:'
+      '${config.fontSize.toStringAsFixed(1)}:${config.lineHeight.toStringAsFixed(2)}:'
+      '${config.paragraphSpacing.toStringAsFixed(1)}:${config.fontFamily}:${config.fontWeight}:'
+      '${config.textAlign}:${config.paragraphIndent}:${config.hyphenation}:${config.usePublisherStyles}';
 
   List<PageSlice> _getPagedSlices(
     int chapterIndex,
@@ -306,6 +318,10 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
     if (chapterIndex < 0 || chapterIndex >= totalChapters) {
       return const [];
     }
+
+    final sig = _chapterLayoutSignature(chapterIndex, width, height, themeConfig);
+    final adj = _overflowAdjustments[sig] ?? 0.0;
+    final effectiveHeight = (height - adj).clamp(50.0, height);
 
     final html = widget.chapterController.allChapterContents.length > chapterIndex
         ? widget.chapterController.allChapterContents[chapterIndex]
@@ -339,7 +355,7 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
       chapterHtml: html,
       chapterPlainText: plainText,
       availableWidth: width,
-      availableHeight: height,
+      availableHeight: effectiveHeight,
       fontSize: themeConfig.fontSize,
       lineHeight: themeConfig.lineHeight,
       paragraphSpacing: themeConfig.paragraphSpacing,
@@ -566,12 +582,27 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
     }
   }
 
-  Widget _buildPageItem(BuildContext context, int chapterIndex, PageSlice? slice, int totalSlots) {
+  Widget _buildPageItem(
+    BuildContext context,
+    int chapterIndex,
+    PageSlice? slice,
+    int totalSlots, {
+    required PagedViewportMetrics metrics,
+    required ReaderThemeConfig themeConfig,
+    required List<Annotation> annotations,
+  }) {
     if (slice == null) return const SizedBox.shrink();
     final html = widget.chapterController.allChapterContents.length > chapterIndex
         ? widget.chapterController.allChapterContents[chapterIndex]
         : '';
     final sliceIdx = slice.pageIndex;
+    final sig = _chapterLayoutSignature(
+      chapterIndex,
+      metrics.availableWidth,
+      metrics.availableHeight,
+      themeConfig,
+    );
+    final currentAdj = _overflowAdjustments[sig] ?? 0.0;
 
     return SelectionArea(
       key: widget.selectionController.keyForPage(chapterIndex, sliceIdx),
@@ -611,18 +642,87 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
               minHeight: 0.0,
               maxHeight: double.infinity,
               child: Padding(
-                padding: const EdgeInsets.only(
-                  left: 16.0,
-                  right: 16.0,
-                  top: 16.0,
-                  bottom: 16.0,
-                ),
-                child: EpubContentViewer(
-                  chapterIndex: chapterIndex,
-                  htmlContent: html,
-                  chapterController: widget.chapterController,
-                  ttsController: widget.ttsController,
-                  pageSlice: slice,
+                padding: metrics.outerPadding,
+                child: PageOverflowGuard(
+                  maxAllowedHeight: metrics.availableHeight,
+                  sliceKey:
+                      '$chapterIndex:${slice.pageIndex}:${slice.startCharOffset}:${slice.endCharOffset}:${metrics.availableHeight.toStringAsFixed(1)}:$currentAdj',
+                  onOverflow: (actualHeight, overflowPx) {
+                    final passes = _overflowPassCount[sig] ?? 0;
+                    if (passes >= 2) return;
+                    if (slice.endCharOffset - slice.startCharOffset <= 80 &&
+                        slice.html.contains('<img')) {
+                      return;
+                    }
+                    final nextAdj = (currentAdj + overflowPx + 4.0)
+                        .clamp(0.0, metrics.availableHeight * 0.25);
+                    if (nextAdj <= currentAdj + 0.5) return;
+                    final currentSlices = _getPagedSlices(
+                      _currentChapter,
+                      metrics.availableWidth,
+                      metrics.availableHeight,
+                      themeConfig,
+                      annotations,
+                    );
+                    final leadingOffset = _currentChapter > 0 ? 1 : 0;
+                    final anchorOffset = currentSlices.isEmpty
+                        ? slice.startCharOffset
+                        : currentSlices[
+                                (_activeSlot - leadingOffset)
+                                    .clamp(0, currentSlices.length - 1)]
+                            .startCharOffset;
+                    _overflowAdjustments[sig] = nextAdj;
+                    _overflowPassCount[sig] = passes + 1;
+                    if (!mounted) return;
+                    int? syncSlot;
+                    setState(() {
+                      if (chapterIndex == _currentChapter) {
+                        final updatedSlices = _getPagedSlices(
+                          _currentChapter,
+                          metrics.availableWidth,
+                          metrics.availableHeight,
+                          themeConfig,
+                          annotations,
+                        );
+                        final newIdx = _findSliceForOffset(updatedSlices, anchorOffset);
+                        final newSlot = leadingOffset + newIdx;
+                        if (newSlot != _activeSlot && updatedSlices.isNotEmpty) {
+                          syncSlot = newSlot;
+                        }
+                        _activeSlot = newSlot;
+                      }
+                    });
+                    final targetSlot = syncSlot;
+                    if (targetSlot != null) {
+                      final useRealisticCurl =
+                          widget.readingMode != ReadingMode.vertical && themeConfig.pageFlip;
+                      if (!useRealisticCurl) {
+                        if (_viewPageController.hasClients) {
+                          final expectedChapter = _currentChapter;
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (!mounted ||
+                                _isSwappingChapter ||
+                                _currentChapter != expectedChapter ||
+                                _activeSlot != targetSlot ||
+                                !_viewPageController.hasClients) {
+                              return;
+                            }
+                            _viewPageController.jumpToPage(targetSlot);
+                          });
+                        } else {
+                          _replaceViewPageController(targetSlot);
+                        }
+                      }
+                    }
+                  },
+                  child: EpubContentViewer(
+                    chapterIndex: chapterIndex,
+                    htmlContent: html,
+                    chapterController: widget.chapterController,
+                    ttsController: widget.ttsController,
+                    pageSlice: slice,
+                    availablePageHeight: metrics.availableHeight,
+                  ),
                 ),
               ),
             ),
@@ -745,7 +845,9 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
       bottom: true,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final (availWidth, availHeight) = _computeAvailableDimensions(constraints, themeConfig);
+          final metrics = PagedViewportMetrics.compute(constraints, themeConfig);
+          final availWidth = metrics.availableWidth;
+          final availHeight = metrics.availableHeight;
 
           final slices = _getPagedSlices(
             _currentChapter,
@@ -812,7 +914,15 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
                     annotations,
                   );
                   final prevSlice = prevSlices.isNotEmpty ? prevSlices.last : null;
-                  return _buildPageItem(context, _currentChapter - 1, prevSlice, totalSlots);
+                  return _buildPageItem(
+                    context,
+                    _currentChapter - 1,
+                    prevSlice,
+                    totalSlots,
+                    metrics: metrics,
+                    themeConfig: themeConfig,
+                    annotations: annotations,
+                  );
                 }
                 if (hasTrailing && slot == trailingSlot) {
                   final nextSlices = _getPagedSlices(
@@ -823,11 +933,27 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
                     annotations,
                   );
                   final nextSlice = nextSlices.isNotEmpty ? nextSlices.first : null;
-                  return _buildPageItem(context, _currentChapter + 1, nextSlice, totalSlots);
+                  return _buildPageItem(
+                    context,
+                    _currentChapter + 1,
+                    nextSlice,
+                    totalSlots,
+                    metrics: metrics,
+                    themeConfig: themeConfig,
+                    annotations: annotations,
+                  );
                 }
                 final sliceIdx = slot - leadingOffset;
                 final slice = (sliceIdx >= 0 && sliceIdx < slices.length) ? slices[sliceIdx] : null;
-                return _buildPageItem(context, _currentChapter, slice, totalSlots);
+                return _buildPageItem(
+                  context,
+                  _currentChapter,
+                  slice,
+                  totalSlots,
+                  metrics: metrics,
+                  themeConfig: themeConfig,
+                  annotations: annotations,
+                );
               },
             );
           }
@@ -878,7 +1004,15 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
                     annotations,
                   );
                   final prevSlice = prevSlices.isNotEmpty ? prevSlices.last : null;
-                  return _buildPageItem(context, _currentChapter - 1, prevSlice, totalSlots);
+                  return _buildPageItem(
+                    context,
+                    _currentChapter - 1,
+                    prevSlice,
+                    totalSlots,
+                    metrics: metrics,
+                    themeConfig: themeConfig,
+                    annotations: annotations,
+                  );
                 }
                 if (hasTrailing && slot == trailingSlot) {
                   final nextSlices = _getPagedSlices(
@@ -889,11 +1023,27 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
                     annotations,
                   );
                   final nextSlice = nextSlices.isNotEmpty ? nextSlices.first : null;
-                  return _buildPageItem(context, _currentChapter + 1, nextSlice, totalSlots);
+                  return _buildPageItem(
+                    context,
+                    _currentChapter + 1,
+                    nextSlice,
+                    totalSlots,
+                    metrics: metrics,
+                    themeConfig: themeConfig,
+                    annotations: annotations,
+                  );
                 }
                 final sliceIdx = slot - leadingOffset;
                 final slice = (sliceIdx >= 0 && sliceIdx < slices.length) ? slices[sliceIdx] : null;
-                return _buildPageItem(context, _currentChapter, slice, totalSlots);
+                return _buildPageItem(
+                  context,
+                  _currentChapter,
+                  slice,
+                  totalSlots,
+                  metrics: metrics,
+                  themeConfig: themeConfig,
+                  annotations: annotations,
+                );
               },
             ),
           );

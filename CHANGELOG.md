@@ -1,3 +1,13 @@
+## [1.4.7-alpha.1] - 2026-12-13
+
+### Added
+- **Shared paged layout contract (`PagedViewportMetrics` / `paged_layout_contract.dart`).** Unified viewport dimensions, padding, and font resolution across `SafeScreenPaginator`, paged viewers, and content viewers.
+- **Runtime page overflow guard (`PageOverflowGuard`).** Added a single-pass render object safety net in paged viewers (`EpubPagedViewer`, `MobiPagedViewer`, `TxtPagedViewer`) to detect rendered height overflows and trigger in-place re-pagination.
+
+### Changed
+- **Refactored `SafeScreenPaginator` and `CssRuleResolver`.** Improved pagination measurement accuracy and CSS rule resolution for reflowable formats.
+- **Unified EPUB, MOBI, and TXT paged and content viewers.** Aligned `EpubContentViewer`, `MobiContentViewer`, `TxtContentViewer`, and their corresponding paged viewers with the shared layout contract.
+
 ## [1.4.6] - 2026-12-03
 
 ### Added

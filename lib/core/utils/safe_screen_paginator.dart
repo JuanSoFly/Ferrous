@@ -1,4 +1,4 @@
-﻿import 'dart:convert';
+import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
@@ -13,6 +13,7 @@ import 'package:ferrous/features/reader/annotation_highlight_helper.dart';
 import 'package:ferrous/features/reader/hyphenation_helper.dart';
 import 'package:ferrous/core/utils/xml_html_normalizer.dart';
 import 'package:ferrous/core/utils/css_rule_resolver.dart';
+import 'package:ferrous/core/utils/paged_layout_contract.dart';
 
 /// Represents a single screen-fitted slice of an EPUB/MOBI chapter.
 class PageSlice {
@@ -200,7 +201,7 @@ class SafeScreenPaginator {
     final textScale = textScaler.scale(10.0) / 10.0;
     final cssSig = cssRules.isNotEmpty ? cssRules.length : 0;
     final cacheKey =
-        '$bookId:$chapterIndex:${availableWidth.toInt()}x${availableHeight.toInt()}:'
+        '$bookId:$chapterIndex:${availableWidth.toStringAsFixed(1)}x${availableHeight.toStringAsFixed(1)}:'
         '${fontSize.toStringAsFixed(1)}:${lineHeight.toStringAsFixed(2)}:'
         '${paragraphSpacing.toStringAsFixed(1)}:${fontFamily ?? "default"}:'
         '${textAlign.name}:${fontWeight.value}:${wordSpacing.toStringAsFixed(2)}:'
@@ -284,26 +285,11 @@ class SafeScreenPaginator {
     final intrinsicLineHeight = textPainterProbe.preferredLineHeight;
     final singleLineHeight = math.max(fontSize * lineHeight, intrinsicLineHeight);
 
-    // Dynamic canvas bounds: snap to whole integer line multiples with 1.0 line headroom reserve
-    // (expanded to 2.0 lines when publisher CSS rules are active to prevent margin accumulation overflow)
-    final double reserveHeadroom = cssRules.isNotEmpty
-        ? (singleLineHeight * 2.0) + 8.0
-        : singleLineHeight + 4.0;
-    final int wholeLineCount = math.max(
-      1,
-      ((availableHeight - reserveHeadroom) / singleLineHeight).floor(),
-    );
-    final double upperLimit = math.max(singleLineHeight, availableHeight - reserveHeadroom);
-    final double lowerLimit = math.min(singleLineHeight, upperLimit);
-    final double maxPageHeight = (wholeLineCount * singleLineHeight)
-        .clamp(lowerLimit, upperLimit)
-        .toDouble();
-
-    final textPainter = TextPainter(
-      textDirection: TextDirection.ltr,
-      textAlign: textAlign,
-      textScaler: TextScaler.noScaling,
-      locale: Locale(primaryLang),
+    // Exact page budget with a tight fixed subpixel epsilon (Layer 2 PageOverflowGuard handles any rare edge case)
+    const double subpixelSafetyEpsilon = 16.0;
+    final double maxPageHeight = math.max(
+      singleLineHeight,
+      availableHeight - subpixelSafetyEpsilon,
     );
 
     final indentWidth = ReaderTypographyMetrics.computeIndentWidth(fontSize);
@@ -312,84 +298,62 @@ class SafeScreenPaginator {
       alignment: PlaceholderAlignment.middle,
     );
 
-    double measureTextHeight(
-      String text, {
-      double fontScale = 1.0,
-      bool isIndent = false,
-      double extraTopMargin = 0.0,
-      double extraBottomMargin = 0.0,
-      bool isPre = false,
-      bool isHeading = false,
-      bool isBold = false,
-      bool isItalic = false,
-      double layoutWidth = double.infinity,
-      int brCount = 0,
-      bool hasNonBreakingSpace = false,
+    double measureBlockHeight(
+      dom.Element element, {
+      required TextStyle blockStyle,
+      required TextAlign blockTextAlign,
+      required bool applyIndent,
+      required bool isPre,
+      required double layoutWidth,
+      double extraTopPadding = 0.0,
+      double extraBottomPadding = 0.0,
     }) {
-      final sanitized = text.replaceAll(RegExp(r'[ \t\r\f]+'), ' ').trim();
-      final normalized = isPre
-          ? text
-          : (hyphenation ? sanitized : HyphenationHelper.stripSoftHyphens(sanitized));
-      if (normalized.isEmpty) {
-        final lines = math.max(1, brCount > 0 ? (brCount + 1) : 1);
-        return (lines * fontSize * fontScale * lineHeight) + extraTopMargin + extraBottomMargin;
-      }
-
-      final boldResolved = (isHeading || isBold)
-          ? ReaderFontHelper.resolveBoldFont(fontFamily ?? '', fontWeight.value)
-          : null;
-      final effectiveStyle = isHeading
-          ? baseStyle.copyWith(
-              fontSize: fontSize * fontScale,
-              fontFamily: boldResolved!.fontFamily,
-              fontFamilyFallback: boldResolved.fontFamilyFallback,
-              fontWeight: boldResolved.fontWeight,
-            )
-          : isPre
-              ? baseStyle.copyWith(
-                  fontFamily: 'monospace',
-                  fontFamilyFallback: const ['monospace'],
-                  fontSize: fontScale == 1.0 ? fontSize : fontSize * fontScale,
-                  fontWeight: isBold ? boldResolved!.fontWeight : fontWeight,
-                  fontStyle: isItalic ? FontStyle.italic : FontStyle.normal,
-                )
-              : baseStyle.copyWith(
-                  fontSize: fontScale == 1.0 ? fontSize : fontSize * fontScale,
-                  fontFamily: isBold ? boldResolved!.fontFamily : baseStyle.fontFamily,
-                  fontFamilyFallback: isBold
-                      ? boldResolved!.fontFamilyFallback
-                      : baseStyle.fontFamilyFallback,
-                  fontWeight: isBold ? boldResolved!.fontWeight : fontWeight,
-                  fontStyle: isItalic ? FontStyle.italic : FontStyle.normal,
-                );
-
-      textPainter.text = TextSpan(
-        style: effectiveStyle,
-        children: [
-          if (isIndent)
-            WidgetSpan(child: SizedBox(width: indentWidth, height: 1.0)),
-          TextSpan(text: normalized),
-        ],
+      final cloned = element.clone(true);
+      normalizeBlockTextNodes(cloned, isPre: isPre);
+      final spanResult = _buildBlockInlineSpans(
+        cloned,
+        baseStyle: blockStyle,
+        fontFamily: fontFamily,
+        baseFontWeight: fontWeight,
+        isPre: isPre,
+        applyIndent: applyIndent,
+        indentWidth: indentWidth,
+        hyphenation: hyphenation,
+        cssRules: cssRules,
       );
-
-      if (isIndent) {
-        textPainter.setPlaceholderDimensions([indentPlaceholder]);
-      } else {
-        textPainter.setPlaceholderDimensions(const []);
+      if (spanResult.spans.isEmpty ||
+          element.text.replaceAll('\u00A0', '').trim().isEmpty) {
+        final brCount = element.querySelectorAll('br').length;
+        final lines = math.max(1, brCount > 0 ? (brCount + 1) : 1);
+        final lineH = (blockStyle.fontSize ?? fontSize) * (blockStyle.height ?? lineHeight);
+        return (lines * lineH) + extraTopPadding + extraBottomPadding;
       }
 
+      final tp = TextPainter(
+        textDirection: TextDirection.ltr,
+        textAlign: blockTextAlign,
+        textScaler: TextScaler.noScaling,
+        locale: Locale(primaryLang),
+        text: TextSpan(style: blockStyle, children: spanResult.spans),
+      );
+      if (spanResult.hasLeadingIndentSpan) {
+        tp.setPlaceholderDimensions([indentPlaceholder]);
+      } else {
+        tp.setPlaceholderDimensions(const []);
+      }
       final effectiveMaxWidth = (layoutWidth.isFinite && layoutWidth > 0)
           ? layoutWidth
           : availableWidth;
-      textPainter.layout(maxWidth: effectiveMaxWidth);
-      return textPainter.height + extraTopMargin + extraBottomMargin;
+      tp.layout(maxWidth: effectiveMaxWidth);
+      return tp.height + extraTopPadding + extraBottomPadding;
     }
 
     final pages = <PageSlice>[];
     final pageHeights = <double>[];
     final currentBuffer = StringBuffer();
     final openAncestors = <dom.Element>[];
-    double currentHeight = 0.0;
+    double currentContentBottom = 0.0;
+    double pendingBottomMargin = 0.0;
     int runningCharOffset = 0;
     int pageStartCharOffset = 0;
 
@@ -399,7 +363,9 @@ class SafeScreenPaginator {
     }
 
     void flushPage({bool isEndOfChapter = false}) {
-      if (currentHeight == 0 && runningCharOffset == pageStartCharOffset && currentBuffer.isEmpty) {
+      if (currentContentBottom == 0 &&
+          runningCharOffset == pageStartCharOffset &&
+          currentBuffer.isEmpty) {
         return;
       }
 
@@ -415,7 +381,8 @@ class SafeScreenPaginator {
         if (!isEndOfChapter) {
           // Mid-chapter: keep reopened ancestor wrappers and leading anchors in currentBuffer,
           // but zero out height so the incoming block gets the full page height budget.
-          currentHeight = 0.0;
+          currentContentBottom = 0.0;
+          pendingBottomMargin = 0.0;
           return;
         }
 
@@ -431,15 +398,19 @@ class SafeScreenPaginator {
             startCharOffset: lastSlice.startCharOffset,
             endCharOffset: runningCharOffset,
             pageIndex: lastSlice.pageIndex,
+            estimatedHeight: lastSlice.estimatedHeight,
           );
         }
         currentBuffer.clear();
-        currentHeight = 0.0;
+        currentContentBottom = 0.0;
+        pendingBottomMargin = 0.0;
         pageStartCharOffset = runningCharOffset;
         return;
       }
 
-      final cleanFragment = wellFormedFragmentHtml
+      _stampLastBlockMarginZero(testContainer);
+
+      final cleanFragment = testContainer.innerHtml
           .trim()
           .replaceAllMapped(
             RegExp(
@@ -451,25 +422,31 @@ class SafeScreenPaginator {
 
       final sliceHtml =
           '<!DOCTYPE html><html>$headHtml<body$bodyAttrs>$cleanFragment</body></html>';
-      pageHeights.add(currentHeight);
+      pageHeights.add(currentContentBottom);
       pages.add(
         PageSlice(
           html: sliceHtml,
           startCharOffset: pageStartCharOffset,
           endCharOffset: runningCharOffset,
           pageIndex: pages.length,
-          estimatedHeight: currentHeight,
+          estimatedHeight: currentContentBottom,
         ),
       );
       currentBuffer.clear();
-      currentHeight = 0.0;
+      currentContentBottom = 0.0;
+      pendingBottomMargin = 0.0;
       pageStartCharOffset = runningCharOffset;
 
-      // Re-open active ancestors for next page slice
+      // Re-open active ancestors for next page slice using merged attributes (never duplicate style="")
       for (final el in openAncestors) {
         final tag = el.localName ?? 'div';
-        final attrs = _serializeAttributes(el, stripId: true);
-        currentBuffer.write('<$tag$attrs style="margin-top: 0px !important; padding-top: 0px !important; margin-bottom: 0px !important; padding-bottom: 0px !important;">');
+        final mergedAttrs = _mergeElementAttrs(
+          el,
+          stripId: true,
+          extraStyle:
+              'margin-top: 0px !important; padding-top: 0px !important; margin-bottom: 0px !important; padding-bottom: 0px !important;',
+        );
+        currentBuffer.write('<$tag$mergedAttrs>');
       }
     }
 
@@ -499,18 +476,37 @@ class SafeScreenPaginator {
         }
 
         final isPageContainer = tag == 'article' || tag == 'section' || tag == 'main';
-        final containerMargins = (!isPageContainer && cssRules.isNotEmpty)
-            ? CssRuleResolver.resolveVerticalMargins(node, cssRules, baseFontSize: fontSize)
-            : (top: 0.0, bottom: 0.0, hasExplicitTop: false, hasExplicitBottom: false);
+        final containerBox = !isPageContainer
+            ? CssRuleResolver.resolveVerticalBox(node, cssRules, baseFontSize: fontSize)
+            : (
+                marginTop: 0.0,
+                marginBottom: 0.0,
+                paddingTop: 0.0,
+                paddingBottom: 0.0,
+                borderTop: 0.0,
+                borderBottom: 0.0,
+                explicitHeight: null,
+                hasExplicitTop: false,
+                hasExplicitBottom: false,
+              );
 
-        if (containerMargins.top > 0) {
-          currentHeight += containerMargins.top;
+        final containerTopChrome = containerBox.paddingTop + containerBox.borderTop;
+        if (containerTopChrome > 0) {
+          currentContentBottom += containerTopChrome;
+        }
+        if (currentContentBottom > 0 && containerBox.marginTop > 0) {
+          pendingBottomMargin = math.max(pendingBottomMargin, containerBox.marginTop);
         }
 
-        final containerAttrs = _serializeAttributes(node, stripId: false);
         if (isPageContainer) {
-          currentBuffer.write('<$tag$containerAttrs style="margin: 0px !important; padding: 0px !important;">');
+          final mergedAttrs = _mergeElementAttrs(
+            node,
+            stripId: false,
+            extraStyle: 'margin: 0px !important; padding: 0px !important;',
+          );
+          currentBuffer.write('<$tag$mergedAttrs>');
         } else {
+          final containerAttrs = _serializeAttributes(node, stripId: false);
           currentBuffer.write('<$tag$containerAttrs>');
         }
         openAncestors.add(node);
@@ -520,8 +516,12 @@ class SafeScreenPaginator {
         if (openAncestors.isNotEmpty && openAncestors.last == node) {
           openAncestors.removeLast();
           currentBuffer.write('</$tag>');
-          if (containerMargins.bottom > 0) {
-            currentHeight += containerMargins.bottom;
+          final containerBottomChrome = containerBox.paddingBottom + containerBox.borderBottom;
+          if (containerBottomChrome > 0) {
+            currentContentBottom += containerBottomChrome;
+          }
+          if (containerBox.marginBottom > 0) {
+            pendingBottomMargin = math.max(pendingBottomMargin, containerBox.marginBottom);
           }
         }
         return;
@@ -551,38 +551,68 @@ class SafeScreenPaginator {
       final nodeText = _extractMeasurementText(targetElement, isPre: tag == 'pre');
       final textLen = DomTextUtils.extractPlainText(targetElement).length;
 
-      // Compute lateral insets (with ancestor summation) and vertical margins from CSS AST + inline styles
-      final lateralInsets = cssRules.isNotEmpty
-          ? CssRuleResolver.resolveLateralInsets(
-              targetElement,
-              cssRules,
-              fontSize,
-              availableWidth,
-              ancestors: openAncestors,
-            )
-          : 0.0;
+      // Always evaluate inline style="..." + CSS rules even when cssRules is empty (TXT & Publisher Styles OFF)
+      double lateralInsets = CssRuleResolver.resolveLateralInsets(
+        targetElement,
+        cssRules,
+        fontSize,
+        availableWidth,
+        ancestors: openAncestors,
+      );
+      void addDefaultBlockquoteMargins(dom.Element el) {
+        final rule = CssRuleResolver.resolveRule(el, cssRules, baseFontSize: fontSize);
+        final hasLeft = rule != null &&
+            (rule.marginLeft != null || rule.marginLeftEm != null || rule.isMarginLeftPercentage);
+        final hasRight = rule != null &&
+            (rule.marginRight != null || rule.marginRightEm != null || rule.isMarginRightPercentage);
+        if (!hasLeft) lateralInsets += PagedHtmlStyleContract.blockquoteSingleSideInset;
+        if (!hasRight) lateralInsets += PagedHtmlStyleContract.blockquoteSingleSideInset;
+      }
+      if (tag == 'blockquote') {
+        addDefaultBlockquoteMargins(targetElement);
+      }
+      for (final anc in openAncestors) {
+        if (anc.localName?.toLowerCase() == 'blockquote') {
+          addDefaultBlockquoteMargins(anc);
+        }
+      }
       final isInsideList = openAncestors.any((a) => a.localName == 'ul' || a.localName == 'ol') || tag == 'li';
-      final listIndent = isInsideList ? 24.0 : 0.0;
+      final listIndent = isInsideList ? PagedHtmlStyleContract.listLeftPadding : 0.0;
       final effectiveBlockWidth = math.max(100.0, availableWidth - lateralInsets - listIndent);
 
-      final verticalMargins = cssRules.isNotEmpty
-          ? CssRuleResolver.resolveVerticalMargins(targetElement, cssRules, baseFontSize: fontSize)
-          : (top: 0.0, bottom: 0.0, hasExplicitTop: false, hasExplicitBottom: false);
+      final verticalBox = CssRuleResolver.resolveVerticalBox(
+        targetElement,
+        cssRules,
+        baseFontSize: fontSize,
+      );
 
-      // Implementation Detail 1: Synchronize margins with .ferrous-prose
+      // Empty CSS-height spacers (like TXT <div style='height: 12px;'></div>) with no child nodes
+      // are collapsed to 0px by flutter_html, so skip them to maintain 1:1 height parity.
+      if (!hasImage &&
+          tag == 'div' &&
+          node.children.isEmpty &&
+          nodeText.trim().isEmpty &&
+          verticalBox.explicitHeight != null) {
+        runningCharOffset += textLen;
+        return;
+      }
+
       final isProse = targetElement.classes.contains('ferrous-prose');
-      final effectiveTopMargin = isAnonymous
+      final isTopZeroTag = const {'div', 'p', 'blockquote', 'section', 'article'}.contains(tag);
+      final effectiveTopMargin = (isAnonymous || isProse || isTopZeroTag)
           ? 0.0
-          : (isProse ? 0.0 : verticalMargins.top);
+          : verticalBox.marginTop;
       final effectiveBottomMargin = isAnonymous
           ? 0.0
           : (isProse
               ? paragraphSpacing
               : (tag == 'li'
-                  ? 4.0
-                  : (verticalMargins.hasExplicitBottom
-                      ? verticalMargins.bottom
-                      : ((tag == 'p' || tag == 'pre' || tag == 'ul' || tag == 'ol') ? paragraphSpacing : 0.0))));
+                  ? PagedHtmlStyleContract.listItemBottomMargin
+                  : (verticalBox.hasExplicitBottom
+                      ? verticalBox.marginBottom
+                      : ((tag == 'p' || tag == 'pre' || tag == 'ul' || tag == 'ol' || tag == 'blockquote' || isHeading)
+                          ? paragraphSpacing
+                          : 0.0))));
 
       double effectiveFontScale = 1.0;
       FontStyle? inheritedFontStyle;
@@ -590,7 +620,7 @@ class SafeScreenPaginator {
       String? inheritedTextAlign;
 
       for (final ancestor in openAncestors) {
-        final ancRule = cssRules.isNotEmpty ? CssRuleResolver.resolveRule(ancestor, cssRules) : null;
+        final ancRule = CssRuleResolver.resolveRule(ancestor, cssRules, baseFontSize: fontSize);
         if (ancRule != null) {
           if (ancRule.fontSizeScale != null) {
             effectiveFontScale *= ancRule.fontSizeScale!;
@@ -607,24 +637,31 @@ class SafeScreenPaginator {
         }
       }
 
-      final resolvedRule = cssRules.isNotEmpty ? CssRuleResolver.resolveRule(targetElement, cssRules) : null;
+      final resolvedRule = CssRuleResolver.resolveRule(targetElement, cssRules, baseFontSize: fontSize);
       if (resolvedRule?.fontSizeScale != null) {
         effectiveFontScale *= resolvedRule!.fontSizeScale!;
       }
       final cssFontScale = effectiveFontScale;
-      final bool isBold = (resolvedRule?.fontWeight ?? inheritedFontWeight) == FontWeight.bold ||
-          tag == 'b' ||
-          tag == 'strong' ||
-          targetElement.querySelector('b, strong') != null;
-      final bool isItalic = (resolvedRule?.fontStyle ?? inheritedFontStyle) == FontStyle.italic ||
-          tag == 'i' ||
-          tag == 'em' ||
-          (targetElement.children.isNotEmpty &&
-              targetElement.children.every((c) => c.localName == 'i' || c.localName == 'em'));
 
-      double resolveImageHeight(dom.Element el) {
-        final imgEl = el.localName?.toLowerCase() == 'img' ? el : el.querySelector('img');
-        if (imgEl == null) return (maxPageHeight * 0.72) + effectiveTopMargin + effectiveBottomMargin;
+      final rawTextAlign = resolvedRule?.textAlign ?? inheritedTextAlign;
+      final blockTextAlign = (rawTextAlign != null && rawTextAlign.isNotEmpty)
+          ? _parseTextAlign(rawTextAlign)
+          : textAlign;
+
+      final bool blockBold = (resolvedRule?.fontWeight ?? inheritedFontWeight) == FontWeight.bold;
+      final bool blockItalic = (resolvedRule?.fontStyle ?? inheritedFontStyle) == FontStyle.italic;
+
+      final double verticalChromePadding =
+          verticalBox.paddingTop + verticalBox.paddingBottom + verticalBox.borderTop + verticalBox.borderBottom;
+
+      double resolveImageBoxHeight(dom.Element el) {
+        final isStandaloneImg =
+            el.localName?.toLowerCase() == 'img' || el.localName?.toLowerCase() == 'image';
+        final imgChrome = isStandaloneImg ? PagedHtmlStyleContract.imageVerticalChrome : 16.0;
+        final imgEl = isStandaloneImg ? el : el.querySelector('img');
+        if (imgEl == null) {
+          return (maxPageHeight * 0.72) + imgChrome;
+        }
 
         final hAttr = double.tryParse(imgEl.attributes['height'] ?? '');
         final wAttr = double.tryParse(imgEl.attributes['width'] ?? '');
@@ -632,8 +669,8 @@ class SafeScreenPaginator {
           final scaledH = (wAttr != null && wAttr > 0 && wAttr > availableWidth)
               ? (hAttr * (availableWidth / wAttr))
               : hAttr;
-          final effectiveH = math.max(singleLineHeight, scaledH);
-          return effectiveH + effectiveTopMargin + effectiveBottomMargin;
+          final effectiveH = scaledH > 0 ? scaledH : singleLineHeight;
+          return effectiveH + imgChrome;
         }
 
         final src = imgEl.attributes['src'] ?? '';
@@ -648,135 +685,142 @@ class SafeScreenPaginator {
               if (imgWidth > 0 && imgHeight > 0) {
                 final scale = math.min(1.0, availableWidth / imgWidth);
                 final scaledH = imgHeight * scale;
-                final effectiveH = math.max(singleLineHeight, scaledH);
-                return effectiveH + effectiveTopMargin + effectiveBottomMargin;
+                final effectiveH = scaledH > 0 ? scaledH : singleLineHeight;
+                return effectiveH + imgChrome;
               }
             } catch (_) {}
           }
         }
-        return (maxPageHeight * 0.72) + effectiveTopMargin + effectiveBottomMargin;
+        return (maxPageHeight * 0.72) + imgChrome;
       }
 
-      final double blockHeight;
+      final blockBoldResolved = (isHeading || blockBold)
+          ? ReaderFontHelper.resolveBoldFont(fontFamily ?? '', fontWeight.value)
+          : null;
+      final effectiveScale = isHeading
+          ? ((cssRules.isNotEmpty && resolvedRule?.fontSizeScale != null)
+              ? resolvedRule!.fontSizeScale!
+              : ReaderTypographyMetrics.headingScale(tag))
+          : cssFontScale;
+
+      final blockStyle = isHeading
+          ? baseStyle.copyWith(
+              fontSize: fontSize * effectiveScale,
+              fontFamily: blockBoldResolved!.fontFamily,
+              fontFamilyFallback: blockBoldResolved.fontFamilyFallback,
+              fontWeight: blockBoldResolved.fontWeight,
+              fontStyle: blockItalic ? FontStyle.italic : FontStyle.normal,
+            )
+          : (tag == 'pre'
+              ? baseStyle.copyWith(
+                  fontFamily: 'monospace',
+                  fontFamilyFallback: const ['monospace'],
+                  fontSize: effectiveScale == 1.0 ? fontSize : fontSize * effectiveScale,
+                  fontWeight: blockBold ? blockBoldResolved!.fontWeight : fontWeight,
+                  fontStyle: blockItalic ? FontStyle.italic : FontStyle.normal,
+                )
+              : baseStyle.copyWith(
+                  fontSize: effectiveScale == 1.0 ? fontSize : fontSize * effectiveScale,
+                  fontFamily: blockBold ? blockBoldResolved!.fontFamily : baseStyle.fontFamily,
+                  fontFamilyFallback: blockBold
+                      ? blockBoldResolved!.fontFamilyFallback
+                      : baseStyle.fontFamilyFallback,
+                  fontWeight: blockBold ? blockBoldResolved!.fontWeight : fontWeight,
+                  fontStyle: blockItalic ? FontStyle.italic : FontStyle.normal,
+                ));
+
+      final bool hasIndent = !isAnonymous &&
+          !isHeading &&
+          tag != 'pre' &&
+          paragraphIndent &&
+          targetElement.querySelector('p-indent') != null;
+
+      final double blockBoxHeight;
       if (hasImage) {
-        blockHeight = resolveImageHeight(targetElement);
-      } else if (isHeading) {
-        final scale = (cssRules.isNotEmpty && resolvedRule?.fontSizeScale != null)
-            ? resolvedRule!.fontSizeScale!
-            : ReaderTypographyMetrics.headingScale(tag);
-        final topMargin = 0.0;
-        final bottomMargin = paragraphSpacing;
-        blockHeight = measureTextHeight(
-          nodeText,
-          fontScale: scale,
-          isIndent: false,
-          extraTopMargin: topMargin,
-          extraBottomMargin: bottomMargin,
-          isHeading: true,
-          layoutWidth: effectiveBlockWidth,
-        );
+        blockBoxHeight = resolveImageBoxHeight(targetElement) + verticalChromePadding;
+      } else if (tag == 'hr') {
+        blockBoxHeight = PagedHtmlStyleContract.hrBoxHeight;
+      } else if (nodeText.trim().isEmpty && verticalBox.explicitHeight != null) {
+        blockBoxHeight = verticalBox.explicitHeight! + verticalChromePadding;
       } else {
-        final bool hasIndent = !isAnonymous && paragraphIndent && targetElement.querySelector('p-indent') != null;
-        final brCount = targetElement.querySelectorAll('br').length;
-        final hasNbsp = targetElement.text.contains('\u00A0') || targetElement.innerHtml.contains('&nbsp;');
-        blockHeight = measureTextHeight(
-          nodeText,
-          fontScale: cssFontScale,
-          isIndent: hasIndent,
-          extraTopMargin: effectiveTopMargin,
-          extraBottomMargin: effectiveBottomMargin,
+        blockBoxHeight = measureBlockHeight(
+          targetElement,
+          blockStyle: blockStyle,
+          blockTextAlign: blockTextAlign,
+          applyIndent: hasIndent,
           isPre: tag == 'pre',
-          isHeading: false,
-          isBold: isBold,
-          isItalic: isItalic,
           layoutWidth: effectiveBlockWidth,
-          brCount: brCount,
-          hasNonBreakingSpace: hasNbsp,
+          extraTopPadding: verticalBox.paddingTop + verticalBox.borderTop,
+          extraBottomPadding: verticalBox.paddingBottom + verticalBox.borderBottom,
         );
       }
 
-      // Keep headings attached to at least 2 lines of text
+      // True CSS 2.2 vertical margin collapsing between previous block's bottom and this block's top
+      double gap = (currentContentBottom == 0.0)
+          ? 0.0
+          : math.max(pendingBottomMargin, effectiveTopMargin);
+
+      // Keep headings attached to at least 1 full line of following body text
       if (isHeading &&
-          currentHeight > 0 &&
-          (currentHeight + blockHeight + (fontSize * lineHeight * 2.0)) > maxPageHeight) {
+          currentContentBottom > 0.0 &&
+          (currentContentBottom + gap + blockBoxHeight + singleLineHeight) > maxPageHeight) {
         flushPage();
+        gap = 0.0;
       }
 
       // Standalone image handling
       if (hasImage) {
-        if (currentHeight > 0 && (currentHeight + blockHeight) > maxPageHeight) {
+        if (currentContentBottom > 0.0 && (currentContentBottom + gap + blockBoxHeight) > maxPageHeight) {
           flushPage();
+          gap = 0.0;
         }
         currentBuffer.write(node.outerHtml);
-        currentHeight += blockHeight;
+        currentContentBottom += gap + blockBoxHeight;
+        pendingBottomMargin = effectiveBottomMargin;
         runningCharOffset += textLen;
-        if (blockHeight >= maxPageHeight * 0.6) {
+        if (blockBoxHeight >= maxPageHeight * 0.6) {
           flushPage();
         }
         return;
       }
 
-      // If block fits on current page, append directly
-      if (currentHeight + blockHeight <= maxPageHeight) {
+      // If whole block fits on current page, append directly
+      if (currentContentBottom + gap + blockBoxHeight <= maxPageHeight) {
         currentBuffer.write(isAnonymous ? targetElement.innerHtml : targetElement.outerHtml);
-        currentHeight += blockHeight;
+        currentContentBottom += gap + blockBoxHeight;
+        pendingBottomMargin = effectiveBottomMargin;
         runningCharOffset += textLen;
         return;
       }
 
       // Multi-page paragraph/block splitting
-      final canSplit = (tag == 'p' || tag == 'blockquote' || tag == 'div' || tag == 'pre' || tag == 'li') && !hasImage;
+      final canSplit = (tag == 'p' || tag == 'blockquote' || tag == 'div' || tag == 'pre' || tag == 'li') &&
+          !hasImage &&
+          !(nodeText.trim().isEmpty && verticalBox.explicitHeight != null);
 
       if (canSplit) {
-        final double blockLineHeight = (fontSize * cssFontScale) * lineHeight;
-        final double minRemainingSpace = blockLineHeight * 2.0;
-        double remainingHeight = maxPageHeight - currentHeight;
+        final double blockLineHeight = (fontSize * effectiveScale) * lineHeight;
+        double remainingHeight = maxPageHeight - (currentContentBottom + gap);
 
-        // If remaining space on current page is too small (< 2 lines), start fresh on next page
-        if (currentHeight > 0 && remainingHeight < minRemainingSpace) {
+        // If not even 1 line + top padding fits in remaining space, flush page first
+        if (currentContentBottom > 0.0 &&
+            remainingHeight < blockLineHeight + verticalBox.paddingTop + verticalBox.borderTop) {
           flushPage();
+          gap = 0.0;
           remainingHeight = maxPageHeight;
-          if (blockHeight <= maxPageHeight) {
+          if (blockBoxHeight <= maxPageHeight) {
             currentBuffer.write(isAnonymous ? targetElement.innerHtml : targetElement.outerHtml);
-            currentHeight += blockHeight;
+            currentContentBottom += blockBoxHeight;
+            pendingBottomMargin = effectiveBottomMargin;
             runningCharOffset += textLen;
             return;
           }
         }
 
-        final rawTextAlign = resolvedRule?.textAlign ?? inheritedTextAlign;
-        final blockTextAlign = (rawTextAlign != null && rawTextAlign.isNotEmpty)
-            ? _parseTextAlign(rawTextAlign)
-            : textAlign;
-
-        final bool hasIndent = !isAnonymous && paragraphIndent && targetElement.querySelector('p-indent') != null;
-        final blockBoldResolved = isBold
-            ? ReaderFontHelper.resolveBoldFont(fontFamily ?? '', fontWeight.value)
-            : null;
-        final blockStyle = tag == 'pre'
-            ? baseStyle.copyWith(
-                fontFamily: 'monospace',
-                fontSize: cssFontScale == 1.0 ? fontSize : fontSize * cssFontScale,
-                fontWeight: isBold ? blockBoldResolved!.fontWeight : fontWeight,
-                fontStyle: isItalic ? FontStyle.italic : FontStyle.normal,
-              )
-            : baseStyle.copyWith(
-                fontSize: cssFontScale == 1.0 ? fontSize : fontSize * cssFontScale,
-                fontFamily: isBold ? blockBoldResolved!.fontFamily : baseStyle.fontFamily,
-                fontFamilyFallback: isBold
-                    ? blockBoldResolved!.fontFamilyFallback
-                    : baseStyle.fontFamilyFallback,
-                fontWeight: isBold ? blockBoldResolved!.fontWeight : fontWeight,
-                fontStyle: isItalic ? FontStyle.italic : FontStyle.normal,
-              );
-        final brCount = targetElement.querySelectorAll('br').length;
-        final hasNbsp = targetElement.text.contains('\u00A0') || targetElement.innerHtml.contains('&nbsp;');
-
         var splitParts = _splitBlockAcrossPages(
           node: targetElement,
           firstBudget: remainingHeight,
           maxPageHeight: maxPageHeight,
-          singleLineHeight: blockLineHeight,
           textStyle: blockStyle,
           textAlign: blockTextAlign,
           effectiveBlockWidth: effectiveBlockWidth,
@@ -784,30 +828,22 @@ class SafeScreenPaginator {
           indentWidth: indentWidth,
           indentPlaceholder: indentPlaceholder,
           primaryLang: primaryLang,
-          effectiveTopMargin: effectiveTopMargin,
-          effectiveBottomMargin: effectiveBottomMargin,
-          measureText: (txt, isIndent, {required bool isFirstPart, required bool isLastPart}) => measureTextHeight(
-            txt,
-            fontScale: cssFontScale,
-            isIndent: isIndent && hasIndent,
-            extraTopMargin: isFirstPart ? effectiveTopMargin : 0.0,
-            extraBottomMargin: isLastPart ? effectiveBottomMargin : 0.0,
-            isPre: tag == 'pre',
-            isHeading: false,
-            isBold: isBold,
-            isItalic: isItalic,
-            layoutWidth: effectiveBlockWidth,
-            brCount: brCount,
-            hasNonBreakingSpace: hasNbsp,
-          ),
+          fontFamily: fontFamily,
+          baseFontWeight: fontWeight,
+          hyphenation: hyphenation,
+          topChromeHeight: verticalBox.paddingTop + verticalBox.borderTop,
+          bottomChromeHeight: verticalBox.paddingBottom + verticalBox.borderBottom,
+          cssRules: cssRules,
           isPre: tag == 'pre',
         );
 
-        if (splitParts.isEmpty && currentHeight > 0) {
+        if (splitParts.isEmpty && currentContentBottom > 0.0) {
           flushPage();
-          if (blockHeight <= maxPageHeight) {
+          gap = 0.0;
+          if (blockBoxHeight <= maxPageHeight) {
             currentBuffer.write(isAnonymous ? targetElement.innerHtml : targetElement.outerHtml);
-            currentHeight += blockHeight;
+            currentContentBottom += blockBoxHeight;
+            pendingBottomMargin = effectiveBottomMargin;
             runningCharOffset += textLen;
             return;
           }
@@ -815,52 +851,46 @@ class SafeScreenPaginator {
             node: targetElement,
             firstBudget: maxPageHeight,
             maxPageHeight: maxPageHeight,
-            singleLineHeight: blockLineHeight,
             textStyle: blockStyle,
             textAlign: blockTextAlign,
             effectiveBlockWidth: effectiveBlockWidth,
-            hasIndent: paragraphIndent && !isAnonymous,
+            hasIndent: hasIndent,
             indentWidth: indentWidth,
             indentPlaceholder: indentPlaceholder,
             primaryLang: primaryLang,
-            effectiveTopMargin: effectiveTopMargin,
-            effectiveBottomMargin: effectiveBottomMargin,
-            measureText: (txt, isIndent, {required bool isFirstPart, required bool isLastPart}) => measureTextHeight(
-              txt,
-              fontScale: cssFontScale,
-              isIndent: isIndent && paragraphIndent && !isAnonymous,
-              extraTopMargin: isFirstPart ? effectiveTopMargin : 0.0,
-              extraBottomMargin: isLastPart ? effectiveBottomMargin : 0.0,
-              isPre: tag == 'pre',
-              isHeading: false,
-              isBold: isBold,
-              isItalic: isItalic,
-              layoutWidth: effectiveBlockWidth,
-              brCount: brCount,
-              hasNonBreakingSpace: hasNbsp,
-            ),
+            fontFamily: fontFamily,
+            baseFontWeight: fontWeight,
+            hyphenation: hyphenation,
+            topChromeHeight: verticalBox.paddingTop + verticalBox.borderTop,
+            bottomChromeHeight: verticalBox.paddingBottom + verticalBox.borderBottom,
+            cssRules: cssRules,
             isPre: tag == 'pre',
           );
         }
 
         for (int partIdx = 0; partIdx < splitParts.length; partIdx++) {
           final part = splitParts[partIdx];
-          if (partIdx > 0 || (currentHeight + part.height > maxPageHeight && currentHeight > 0)) {
+          final partGap = (partIdx == 0) ? gap : 0.0;
+          if (partIdx > 0 ||
+              (currentContentBottom > 0.0 && currentContentBottom + partGap + part.height > maxPageHeight)) {
             flushPage();
           }
+          final effectivePartGap = (currentContentBottom == 0.0) ? 0.0 : partGap;
           currentBuffer.write(part.html);
-          currentHeight += part.height;
+          currentContentBottom += effectivePartGap + part.height;
+          pendingBottomMargin = (partIdx == splitParts.length - 1) ? effectiveBottomMargin : 0.0;
           runningCharOffset += part.charLength;
         }
         return;
       }
 
       // Standard atomic block doesn't fit on current page -> flush and start new page
-      if (currentHeight > 0) {
+      if (currentContentBottom > 0.0) {
         flushPage();
       }
       currentBuffer.write(isAnonymous ? targetElement.innerHtml : targetElement.outerHtml);
-      currentHeight += blockHeight;
+      currentContentBottom += blockBoxHeight;
+      pendingBottomMargin = effectiveBottomMargin;
       runningCharOffset += textLen;
     }
 
@@ -900,13 +930,13 @@ class SafeScreenPaginator {
                 final lines = math.max(1, brCount + (hasNbsp ? 1 : 0));
                 double scale = 1.0;
                 for (final anc in openAncestors) {
-                  final ancRule = cssRules.isNotEmpty ? CssRuleResolver.resolveRule(anc, cssRules) : null;
+                  final ancRule = CssRuleResolver.resolveRule(anc, cssRules, baseFontSize: fontSize);
                   if (ancRule?.fontSizeScale != null) {
                     scale *= ancRule!.fontSizeScale!;
                   }
                 }
                 final addedH = lines * (fontSize * scale * lineHeight);
-                currentHeight += addedH;
+                currentContentBottom += addedH;
               }
             } else if (plainText.isNotEmpty &&
                 currentBuffer.isNotEmpty &&
@@ -939,10 +969,10 @@ class SafeScreenPaginator {
     processNodes(body.nodes);
     flushPage(isEndOfChapter: true);
 
-    // Prevent 1-page short chapters from splitting into a tiny page-2 tail
+    // Prevent 1-page short chapters from splitting into a tiny page-2 tail only if it genuinely fits
     if (pages.length == 2 && pageHeights.length == 2) {
-      final combinedHeight = pageHeights[0] + pageHeights[1];
-      if (combinedHeight <= availableHeight * 0.98) {
+      final combinedHeight = pageHeights[0] + paragraphSpacing + pageHeights[1];
+      if (combinedHeight <= maxPageHeight) {
         pages.clear();
         pages.add(
           PageSlice(
@@ -951,18 +981,23 @@ class SafeScreenPaginator {
             startCharOffset: 0,
             endCharOffset: chapterPlainText.length,
             pageIndex: 0,
+            estimatedHeight: combinedHeight,
           ),
         );
       }
     }
 
-    // Drop 90% blank footer pages with < 25 chars and no media, merging their content into the previous page
+    // Drop blank-ish footer pages with < 25 chars and no media ONLY when prevSlice has vertical room
     if (pages.length > 1) {
       final lastSlice = pages.last;
       final lastDoc = html_parser.parse(lastSlice.html);
       final lastText = DomTextUtils.extractPlainText(lastDoc.body).trim();
       final hasMedia = lastDoc.body?.querySelector('img, svg, table, canvas, image') != null;
-      if (!hasMedia && lastText.length < 25) {
+      final prevEst = pages[pages.length - 2].estimatedHeight ?? maxPageHeight;
+      final lastEst = lastSlice.estimatedHeight ?? singleLineHeight;
+      if (!hasMedia &&
+          lastText.length < 25 &&
+          (prevEst + paragraphSpacing + lastEst) <= maxPageHeight) {
         final prevSlice = pages[pages.length - 2];
         pages.removeLast();
         final lastBodyInner = lastDoc.body?.innerHtml ?? '';
@@ -975,6 +1010,7 @@ class SafeScreenPaginator {
           startCharOffset: prevSlice.startCharOffset,
           endCharOffset: lastSlice.endCharOffset,
           pageIndex: prevSlice.pageIndex,
+          estimatedHeight: prevEst + paragraphSpacing + lastEst,
         );
       }
     }
@@ -1198,7 +1234,6 @@ class SafeScreenPaginator {
     required dom.Element node,
     required double firstBudget,
     required double maxPageHeight,
-    required double singleLineHeight,
     required TextStyle textStyle,
     required TextAlign textAlign,
     required double effectiveBlockWidth,
@@ -1206,9 +1241,12 @@ class SafeScreenPaginator {
     required double indentWidth,
     required PlaceholderDimensions indentPlaceholder,
     required String primaryLang,
-    required double effectiveTopMargin,
-    required double effectiveBottomMargin,
-    required double Function(String, bool, {required bool isFirstPart, required bool isLastPart}) measureText,
+    required String? fontFamily,
+    required FontWeight baseFontWeight,
+    required bool hyphenation,
+    required double topChromeHeight,
+    required double bottomChromeHeight,
+    required Map<String, ResolvedCssRule> cssRules,
     bool isPre = false,
   }) {
     // Normalize text nodes first so DOM offsets and extractMeasurementText are 1:1
@@ -1217,22 +1255,20 @@ class SafeScreenPaginator {
     final rawText = extractMeasurementText(node, isPre: isPre);
     final totalBlockTextLen = DomTextUtils.extractPlainText(node).length;
     if (rawText.trim().isEmpty) {
+      // Match measureBlockHeight's empty path: <br> content occupies
+      // brCount + 1 lines, not a single line.
+      final brCount = node.querySelectorAll('br').length;
+      final lines = math.max(1, brCount > 0 ? brCount + 1 : 1);
       return [
         _BlockPart(
           html: node.outerHtml,
-          height: measureText(rawText, true, isFirstPart: true, isLastPart: true),
+          height: lines * textStyle.fontSize! * (textStyle.height ?? 1.4) + topChromeHeight + bottomChromeHeight,
           charLength: totalBlockTextLen,
         )
       ];
     }
 
     final tag = node.localName ?? 'p';
-    final attrs = _serializeAttributes(node, stripId: false);
-    final attrsNoIdOrClass = _serializeAttributes(node, stripId: true, stripClass: true);
-    final existingClass = node.attributes['class'];
-    final continuationClass = (existingClass != null && existingClass.trim().isNotEmpty)
-        ? '${existingClass.trim()} page-continuation'
-        : 'page-continuation';
 
     final textPainter = TextPainter(
       textDirection: TextDirection.ltr,
@@ -1252,63 +1288,26 @@ class SafeScreenPaginator {
         break;
       }
 
-      // 1. Check if all remaining text fits in currentBudget WITH bottom margin
-      final remainingHeight = measureText(remainingText, isFirstPart, isFirstPart: isFirstPart, isLastPart: true);
-      if (remainingHeight <= currentBudget) {
-        final partInnerHtml = (currentOffset == 0)
-            ? node.innerHtml
-            : sliceNodeInnerHtmlForRange(
-                node,
-                currentOffset,
-                rawText.length,
-                isPre: isPre,
-                rawTextLength: rawText.length,
-              );
-        final String partHtml = isFirstPart
-            ? '<$tag$attrs>$partInnerHtml</$tag>'
-            : '<$tag$attrsNoIdOrClass class="$continuationClass" style="text-indent: 0px !important; margin-top: 0px !important;">$partInnerHtml</$tag>';
-        parts.add(_BlockPart(
-          html: partHtml,
-          height: remainingHeight,
-          charLength: math.max(0, totalBlockTextLen - currentOffset),
-        ));
-        break;
-      }
-
-      // 2. Check if all remaining text fits WITHOUT bottom margin (Margin Collapse at Page Bottom)
-      final heightTextOnly = measureText(remainingText, isFirstPart, isFirstPart: isFirstPart, isLastPart: false);
-      if (heightTextOnly <= currentBudget) {
-        final partInnerHtml = (currentOffset == 0)
-            ? node.innerHtml
-            : sliceNodeInnerHtmlForRange(
-                node,
-                currentOffset,
-                rawText.length,
-                isPre: isPre,
-                rawTextLength: rawText.length,
-              );
-        final String partHtml = isFirstPart
-            ? '<$tag$attrs style="margin-bottom: 0px !important;">$partInnerHtml</$tag>'
-            : '<$tag$attrsNoIdOrClass class="$continuationClass" style="text-indent: 0px !important; margin-top: 0px !important; margin-bottom: 0px !important;">$partInnerHtml</$tag>';
-        parts.add(_BlockPart(
-          html: partHtml,
-          height: heightTextOnly,
-          charLength: math.max(0, totalBlockTextLen - currentOffset),
-        ));
-        break;
-      }
-
-      // 3. Layout remaining text with TextPainter to find how many full lines fit
       final bool applyIndentThisPart = isFirstPart && hasIndent && !isPre;
+      final double chromeTop = isFirstPart ? topChromeHeight : 0.0;
+      final spanResult = _buildBlockInlineSpans(
+        node,
+        baseStyle: textStyle,
+        fontFamily: fontFamily,
+        baseFontWeight: baseFontWeight,
+        isPre: isPre,
+        applyIndent: applyIndentThisPart,
+        indentWidth: indentWidth,
+        hyphenation: hyphenation,
+        cssRules: cssRules,
+        startOffset: currentOffset,
+      );
+
       textPainter.text = TextSpan(
         style: textStyle,
-        children: [
-          if (applyIndentThisPart)
-            WidgetSpan(child: SizedBox(width: indentWidth, height: 1.0)),
-          TextSpan(text: remainingText),
-        ],
+        children: spanResult.spans,
       );
-      if (applyIndentThisPart) {
+      if (spanResult.hasLeadingIndentSpan) {
         textPainter.setPlaceholderDimensions([indentPlaceholder]);
       } else {
         textPainter.setPlaceholderDimensions(const []);
@@ -1318,14 +1317,40 @@ class SafeScreenPaginator {
 
       if (lineMetrics.isEmpty) break;
 
-      final topMarginDeduction = isFirstPart ? effectiveTopMargin : 0.0;
-      final usableLineBudget = currentBudget - topMarginDeduction;
+      final fullContentHeight = chromeTop + textPainter.height + bottomChromeHeight;
+      if (fullContentHeight <= currentBudget) {
+        final partInnerHtml = (currentOffset == 0)
+            ? node.innerHtml
+            : sliceNodeInnerHtmlForRange(
+                node,
+                currentOffset,
+                rawText.length,
+                isPre: isPre,
+                rawTextLength: rawText.length,
+              );
+        final String mergedAttrs = isFirstPart
+            ? _mergeElementAttrs(node, stripId: false)
+            : _mergeElementAttrs(
+                node,
+                stripId: true,
+                extraClasses: const ['page-continuation'],
+                extraStyle: 'text-indent: 0px !important; margin-top: 0px !important;',
+              );
+        parts.add(_BlockPart(
+          html: '<$tag$mergedAttrs>$partInnerHtml</$tag>',
+          height: fullContentHeight,
+          charLength: math.max(0, totalBlockTextLen - currentOffset),
+        ));
+        break;
+      }
 
+      // Line-exact cutoff: count every full line that strictly fits within usableLineBudget
+      final usableLineBudget = currentBudget - chromeTop;
       int fittingLines = 0;
       double accumHeight = 0.0;
       for (int i = 0; i < lineMetrics.length; i++) {
         final lh = lineMetrics[i].height;
-        if (accumHeight + lh <= usableLineBudget + 0.5) {
+        if (accumHeight + lh <= usableLineBudget) {
           accumHeight += lh;
           fittingLines++;
         } else {
@@ -1340,16 +1365,8 @@ class SafeScreenPaginator {
         fittingLines = 1; // Force at least 1 line to make progress at top of page
       }
 
-      // 4. Orphan & Widow Protection: pull back WHOLE LINES, never words!
-      final remainingLines = lineMetrics.length - fittingLines;
-      if (remainingLines == 1 && lineMetrics.length > 2) {
-        if (fittingLines >= 2) {
-          fittingLines--;
-        } else if (isFirstPart && currentBudget < maxPageHeight) {
-          return const []; // Signal to flush page
-        }
-      }
-
+      // If all lines fit without bottomChromeHeight (e.g. bottom padding), we still emit all lines
+      // and flush before any next block.
       final lastLineIdx = fittingLines - 1;
       final lm = lineMetrics[lastLineIdx];
       double lineY = 0.0;
@@ -1363,11 +1380,17 @@ class SafeScreenPaginator {
       final startRange = textPainter.getLineBoundary(posStart);
       final endRange = textPainter.getLineBoundary(posEnd);
 
-      int splitLength = endRange.end;
-      if (splitLength <= 0) splitLength = remainingText.length;
-      if (splitLength > remainingText.length) splitLength = remainingText.length;
+      // startRange.end is the authoritative end of this line; the posEnd
+      // boundary can jump to the next line on downstream affinity at
+      // (effectiveBlockWidth - 1.0, lineY), so take the min.
+      final lineEndOffset = math.min(startRange.end, endRange.end);
 
-      final lineStartInRemaining = startRange.start.clamp(0, splitLength);
+      // Account for leading WidgetSpan (\uFFFC at UTF-16 index 0) when mapping back to remainingText
+      final int indentOffset = spanResult.hasLeadingIndentSpan ? 1 : 0;
+      int splitLength = (lineEndOffset - indentOffset).clamp(0, remainingText.length);
+      if (splitLength <= 0) splitLength = remainingText.length;
+
+      final lineStartInRemaining = (startRange.start - indentOffset).clamp(0, splitLength);
 
       // Verify that candidate slice does not split an unhyphenated word
       if (splitLength < remainingText.length && splitLength > lineStartInRemaining) {
@@ -1376,31 +1399,37 @@ class SafeScreenPaginator {
         final isWordChar = RegExp(r'[\w\u00C0-\u024F]');
         if (isWordChar.hasMatch(prevChar) && isWordChar.hasMatch(nextChar)) {
           // Mid-word cut! Retreat to start of word unless the word exceeds the entire line
-          final wb = textPainter.getWordBoundary(TextPosition(offset: splitLength - 1));
-          if (wb.start > lineStartInRemaining) {
-            splitLength = wb.start;
+          final wb = textPainter.getWordBoundary(TextPosition(offset: splitLength + indentOffset - 1));
+          final wordStartInRemaining = wb.start - indentOffset;
+          if (wordStartInRemaining > lineStartInRemaining) {
+            splitLength = wordStartInRemaining;
           }
         }
       }
 
-      // Defensively verify with a layout probe of candidateSlice that it does NOT wrap an extra line
+      // Defensively verify with a layout probe of the actual sliced InlineSpan tree that it does NOT wrap an extra line
       while (splitLength > lineStartInRemaining) {
-        final candidateSlice = remainingText.substring(0, splitLength);
+        final verifySpans = _buildBlockInlineSpans(
+          node,
+          baseStyle: textStyle,
+          fontFamily: fontFamily,
+          baseFontWeight: baseFontWeight,
+          isPre: isPre,
+          applyIndent: applyIndentThisPart,
+          indentWidth: indentWidth,
+          hyphenation: hyphenation,
+          cssRules: cssRules,
+          startOffset: currentOffset,
+          endOffset: currentOffset + splitLength,
+        );
         final tpVerify = TextPainter(
           textDirection: TextDirection.ltr,
           textAlign: textAlign,
           textScaler: TextScaler.noScaling,
           locale: Locale(primaryLang),
+          text: TextSpan(style: textStyle, children: verifySpans.spans),
         );
-        tpVerify.text = TextSpan(
-          style: textStyle,
-          children: [
-            if (applyIndentThisPart)
-              WidgetSpan(child: SizedBox(width: indentWidth, height: 1.0)),
-            TextSpan(text: candidateSlice),
-          ],
-        );
-        if (applyIndentThisPart) {
+        if (verifySpans.hasLeadingIndentSpan) {
           tpVerify.setPlaceholderDimensions([indentPlaceholder]);
         }
         tpVerify.layout(maxWidth: effectiveBlockWidth);
@@ -1408,30 +1437,69 @@ class SafeScreenPaginator {
           break; // Confirmed: fits within allocated line count
         }
         // Exceeded fittingLines: retreat to previous word boundary
-        final wb = textPainter.getWordBoundary(TextPosition(offset: splitLength - 1));
-        if (wb.start < splitLength && wb.start > lineStartInRemaining) {
-          splitLength = wb.start;
+        final wb = textPainter.getWordBoundary(TextPosition(offset: splitLength + indentOffset - 1));
+        final wordStartInRemaining = wb.start - indentOffset;
+        if (wordStartInRemaining < splitLength && wordStartInRemaining > lineStartInRemaining) {
+          splitLength = wordStartInRemaining;
         } else {
           splitLength--;
         }
       }
 
-      // 5. Expand final split line to 100% width when justified
+      // Expand final split line to 100% width when justified, verifying it never wraps to 2 lines
       double? neededWs;
       if (textAlign == TextAlign.justify && splitLength < remainingText.length) {
         final lineStr = remainingText.substring(lineStartInRemaining, splitLength).trim();
-        final tpSingle = TextPainter(
-          textDirection: TextDirection.ltr,
-          textAlign: TextAlign.left,
-        );
-        tpSingle.text = TextSpan(text: lineStr, style: textStyle);
-        tpSingle.layout(maxWidth: effectiveBlockWidth);
-        final unexpandedWidth = tpSingle.width;
-        final delta = effectiveBlockWidth - unexpandedWidth;
         final spaceCount = ' '.allMatches(lineStr).length;
-        if (spaceCount > 0 && delta > 2.0) {
-          final safeDelta = delta - 2.0;
-          neededWs = (safeDelta / spaceCount).clamp(0.0, 30.0);
+        if (spaceCount > 0) {
+          final bool lineHasIndent = applyIndentThisPart && fittingLines == 1;
+          final tailSpans = _buildBlockInlineSpans(
+            node,
+            baseStyle: textStyle,
+            fontFamily: fontFamily,
+            baseFontWeight: baseFontWeight,
+            isPre: isPre,
+            applyIndent: lineHasIndent,
+            indentWidth: indentWidth,
+            hyphenation: hyphenation,
+            cssRules: cssRules,
+            startOffset: currentOffset + lineStartInRemaining,
+            endOffset: currentOffset + splitLength,
+          );
+          final tpSingle = TextPainter(
+            textDirection: TextDirection.ltr,
+            textAlign: TextAlign.left,
+            textScaler: TextScaler.noScaling,
+            locale: Locale(primaryLang),
+            text: TextSpan(style: textStyle, children: tailSpans.spans),
+          );
+          if (tailSpans.hasLeadingIndentSpan) {
+            tpSingle.setPlaceholderDimensions([indentPlaceholder]);
+          }
+          tpSingle.layout(maxWidth: effectiveBlockWidth);
+          final delta = effectiveBlockWidth - tpSingle.width;
+          if (delta > 2.0) {
+            double candidateWs = ((delta - 2.0) / spaceCount).clamp(0.0, 30.0);
+            for (int attempt = 0; attempt < 4; attempt++) {
+              final expandedStyle = textStyle.copyWith(wordSpacing: candidateWs);
+              final tpExpanded = TextPainter(
+                textDirection: TextDirection.ltr,
+                textAlign: TextAlign.left,
+                textScaler: TextScaler.noScaling,
+                locale: Locale(primaryLang),
+                text: TextSpan(style: expandedStyle, children: tailSpans.spans),
+              );
+              if (tailSpans.hasLeadingIndentSpan) {
+                tpExpanded.setPlaceholderDimensions([indentPlaceholder]);
+              }
+              tpExpanded.layout(maxWidth: effectiveBlockWidth);
+              if (tpExpanded.computeLineMetrics().length <= 1) {
+                neededWs = candidateWs;
+                break;
+              }
+              candidateWs *= 0.80;
+            }
+          }
         }
       }
 
@@ -1452,7 +1520,8 @@ class SafeScreenPaginator {
           isPre: isPre,
           rawTextLength: rawText.length,
         );
-        partInnerHtml = '$headSlice<page-split-tail data-word-spacing="${neededWs.toStringAsFixed(2)}">$tailSlice</page-split-tail>';
+        partInnerHtml =
+            '$headSlice<page-split-tail data-word-spacing="${neededWs.toStringAsFixed(2)}">$tailSlice</page-split-tail>';
       } else if (neededWs != null && neededWs > 0) {
         final tailSlice = sliceNodeInnerHtmlForRange(
           node,
@@ -1461,7 +1530,8 @@ class SafeScreenPaginator {
           isPre: isPre,
           rawTextLength: rawText.length,
         );
-        partInnerHtml = '<page-split-tail data-word-spacing="${neededWs.toStringAsFixed(2)}">$tailSlice</page-split-tail>';
+        partInnerHtml =
+            '<page-split-tail data-word-spacing="${neededWs.toStringAsFixed(2)}">$tailSlice</page-split-tail>';
       } else {
         partInnerHtml = sliceNodeInnerHtmlForRange(
           node,
@@ -1472,20 +1542,23 @@ class SafeScreenPaginator {
         );
       }
 
-      final String partHtml;
-      final attrsNoClass = _serializeAttributes(node, stripId: false, stripClass: true);
-      final combinedClass = (existingClass != null && existingClass.trim().isNotEmpty)
-          ? '${existingClass.trim()} ferrous-prose-split-tail'
-          : 'ferrous-prose-split-tail';
+      final String mergedAttrs = isFirstPart
+          ? _mergeElementAttrs(
+              node,
+              stripId: false,
+              extraClasses: const ['ferrous-prose-split-tail'],
+              extraStyle: 'margin-bottom: 0px !important;',
+            )
+          : _mergeElementAttrs(
+              node,
+              stripId: true,
+              extraClasses: const ['page-continuation', 'ferrous-prose-split-tail'],
+              extraStyle:
+                  'text-indent: 0px !important; margin-top: 0px !important; margin-bottom: 0px !important;',
+            );
+      final String partHtml = '<$tag$mergedAttrs>$partInnerHtml</$tag>';
 
-      if (isFirstPart) {
-        partHtml = '<$tag$attrsNoClass class="$combinedClass" style="margin-bottom: 0px !important;">$partInnerHtml</$tag>';
-      } else {
-        partHtml =
-            '<$tag$attrsNoIdOrClass class="$continuationClass ferrous-prose-split-tail" style="text-indent: 0px !important; margin-top: 0px !important; margin-bottom: 0px !important;">$partInnerHtml</$tag>';
-      }
-
-      double chunkHeight = topMarginDeduction;
+      double chunkHeight = chromeTop;
       for (int i = 0; i < fittingLines; i++) {
         chunkHeight += lineMetrics[i].height;
       }
@@ -1501,15 +1574,240 @@ class SafeScreenPaginator {
       currentBudget = maxPageHeight;
     }
 
-    return parts.isNotEmpty
-        ? parts
-        : [
-            _BlockPart(
-              html: node.outerHtml,
-              height: measureText(rawText, true, isFirstPart: true, isLastPart: true),
-              charLength: totalBlockTextLen,
-            ),
-          ];
+    if (parts.isNotEmpty) return parts;
+    final fallbackBrCount = node.querySelectorAll('br').length;
+    final fallbackLines = math.max(1, fallbackBrCount > 0 ? fallbackBrCount + 1 : 1);
+    return [
+      _BlockPart(
+        html: node.outerHtml,
+        height: fallbackLines * textStyle.fontSize! * (textStyle.height ?? 1.4) + topChromeHeight + bottomChromeHeight,
+        charLength: totalBlockTextLen,
+      ),
+    ];
+  }
+
+  /// Builds a true recursive [InlineSpan] tree from a normalized DOM block element
+  /// so TextPainter measurement matches flutter_html's Text.rich output for mixed
+  /// bold, italic, monospace code, sub/sup/small/big, `<br>`, and `<p-indent>` spans.
+  static ({List<InlineSpan> spans, bool hasLeadingIndentSpan}) _buildBlockInlineSpans(
+    dom.Element element, {
+    required TextStyle baseStyle,
+    required String? fontFamily,
+    required FontWeight baseFontWeight,
+    required bool isPre,
+    required bool applyIndent,
+    required double indentWidth,
+    required bool hyphenation,
+    required Map<String, ResolvedCssRule> cssRules,
+    int startOffset = 0,
+    int? endOffset,
+  }) {
+    final spans = <InlineSpan>[];
+    bool hasLeadingIndentSpan = false;
+    int cursor = 0;
+    final int effectiveEnd = endOffset ?? (1 << 30);
+
+    void walk(dom.Node node, TextStyle currentStyle) {
+      if (cursor >= effectiveEnd) return;
+
+      if (node is dom.Text) {
+        final txt = node.text;
+        if (txt.isEmpty) return;
+        final nodeStart = cursor;
+        final nodeEnd = cursor + txt.length;
+        cursor = nodeEnd;
+
+        if (nodeEnd <= startOffset || nodeStart >= effectiveEnd) return;
+        final localStart = (startOffset - nodeStart).clamp(0, txt.length);
+        final localEnd = (effectiveEnd - nodeStart).clamp(localStart, txt.length);
+        if (localEnd > localStart) {
+          spans.add(TextSpan(
+            text: txt.substring(localStart, localEnd),
+            style: currentStyle,
+          ));
+        }
+        return;
+      }
+
+      if (node is dom.Element) {
+        final tag = node.localName?.toLowerCase() ?? '';
+        if (tag == 'p-indent' || tag == 'indent') {
+          if (applyIndent && !hasLeadingIndentSpan && spans.isEmpty && cursor >= startOffset) {
+            spans.add(WidgetSpan(child: SizedBox(width: indentWidth, height: 1.0)));
+            hasLeadingIndentSpan = true;
+          }
+          return;
+        }
+        if (tag == 'br') {
+          final nodeStart = cursor;
+          cursor += 1;
+          if (nodeStart >= startOffset && nodeStart < effectiveEnd) {
+            spans.add(TextSpan(text: '\n', style: currentStyle));
+          }
+          return;
+        }
+        if (tag == 'img' || tag == 'image' || tag == 'hr' || tag == 'svg') {
+          return;
+        }
+
+        var nextStyle = currentStyle;
+        final baseSize = currentStyle.fontSize ?? 14.0;
+        if (tag == 'b' || tag == 'strong') {
+          final boldResolved = ReaderFontHelper.resolveBoldFont(
+            fontFamily ?? '',
+            baseFontWeight.value,
+          );
+          nextStyle = nextStyle.copyWith(
+            fontFamily: boldResolved.fontFamily,
+            fontFamilyFallback: boldResolved.fontFamilyFallback,
+            fontWeight: boldResolved.fontWeight,
+          );
+        } else if (tag == 'i' || tag == 'em' || tag == 'cite' || tag == 'address' || tag == 'var') {
+          nextStyle = nextStyle.copyWith(fontStyle: FontStyle.italic);
+        } else if (tag == 'code' || tag == 'tt' || tag == 'kbd' || tag == 'samp') {
+          nextStyle = nextStyle.copyWith(
+            fontFamily: 'monospace',
+            fontFamilyFallback: const ['monospace'],
+          );
+        } else if (tag == 'small') {
+          nextStyle = nextStyle.copyWith(fontSize: baseSize * 0.83);
+        } else if (tag == 'sub' || tag == 'sup') {
+          nextStyle = nextStyle.copyWith(fontSize: baseSize * 0.75);
+        } else if (tag == 'big') {
+          nextStyle = nextStyle.copyWith(fontSize: baseSize * 1.2);
+        }
+
+        final inlineRule = CssRuleResolver.resolveRule(node, cssRules, baseFontSize: baseSize);
+        if (inlineRule != null) {
+          if (inlineRule.fontWeight == FontWeight.bold) {
+            final boldResolved = ReaderFontHelper.resolveBoldFont(
+              fontFamily ?? '',
+              baseFontWeight.value,
+            );
+            nextStyle = nextStyle.copyWith(
+              fontFamily: boldResolved.fontFamily,
+              fontFamilyFallback: boldResolved.fontFamilyFallback,
+              fontWeight: boldResolved.fontWeight,
+            );
+          }
+          if (inlineRule.fontStyle != null) {
+            nextStyle = nextStyle.copyWith(fontStyle: inlineRule.fontStyle);
+          }
+          if (inlineRule.fontSizeScale != null) {
+            nextStyle = nextStyle.copyWith(fontSize: baseSize * inlineRule.fontSizeScale!);
+          }
+        }
+
+        for (final child in node.nodes) {
+          walk(child, nextStyle);
+        }
+      }
+    }
+
+    for (final child in element.nodes) {
+      walk(child, baseStyle);
+    }
+
+    return (spans: spans, hasLeadingIndentSpan: hasLeadingIndentSpan);
+  }
+
+  /// Stamps `ferrous-page-last-block` and `margin-bottom: 0px !important;` on the
+  /// final block element of a flushed page slice so flutter_html renders zero
+  /// trailing paragraphSpacing at the bottom edge.
+  static void _stampLastBlockMarginZero(dom.Element container) {
+    // Containers that can enclose the trailing leaf block; their own bottom
+    // margins collapse with the leaf's in flutter_html, so every element on
+    // the trailing path (not just the leaf) needs margin-bottom: 0.
+    const containerTags = {
+      'article', 'section', 'main', 'div', 'aside', 'header', 'footer',
+      'blockquote', 'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'figure', 'figcaption',
+    };
+
+    final chain = <dom.Element>[];
+    dom.Element current = container;
+    while (true) {
+      dom.Element? next;
+      String? nextTag;
+      for (final child in current.children.reversed) {
+        final tag = child.localName?.toLowerCase() ?? '';
+        if (_blockTags.contains(tag)) {
+          next = child;
+          nextTag = tag;
+          break;
+        }
+      }
+      if (next == null) break;
+      chain.add(next);
+      if (!containerTags.contains(nextTag)) break;
+      current = next;
+    }
+
+    for (final el in chain) {
+      el.classes.add('ferrous-page-last-block');
+      final existingStyle = (el.attributes['style'] ?? '').trim();
+      if (existingStyle.contains('margin-bottom: 0px')) continue;
+      if (existingStyle.isEmpty) {
+        el.attributes['style'] = 'margin-bottom: 0px !important;';
+      } else {
+        final sep = existingStyle.endsWith(';') ? ' ' : '; ';
+        el.attributes['style'] = '$existingStyle${sep}margin-bottom: 0px !important;';
+      }
+    }
+  }
+
+  /// Serializes an element's attributes while cleanly merging [extraClasses] and [extraStyle]
+  /// into a single `class="..."` and single `style="..."` attribute (never emitting duplicates).
+  static String _mergeElementAttrs(
+    dom.Element el, {
+    bool stripId = false,
+    List<String> extraClasses = const [],
+    String? extraStyle,
+  }) {
+    final parts = <String>[];
+    String existingClass = '';
+    String existingStyle = '';
+
+    el.attributes.forEach((key, value) {
+      final k = key.toString().toLowerCase();
+      if (stripId && k == 'id') return;
+      if (k == 'class') {
+        existingClass = value;
+        return;
+      }
+      if (k == 'style') {
+        existingStyle = value;
+        return;
+      }
+      final escapedVal = const HtmlEscape(HtmlEscapeMode.attribute).convert(value);
+      parts.add('$key="$escapedVal"');
+    });
+
+    final classTokens = <String>{
+      ...existingClass.trim().split(RegExp(r'\s+')).where((s) => s.isNotEmpty),
+      ...extraClasses.where((s) => s.isNotEmpty),
+    };
+    if (classTokens.isNotEmpty) {
+      final escapedCls = const HtmlEscape(HtmlEscapeMode.attribute).convert(classTokens.join(' '));
+      parts.add('class="$escapedCls"');
+    }
+
+    final cleanExistingStyle = existingStyle.trim();
+    final cleanExtraStyle = (extraStyle ?? '').trim();
+    if (cleanExistingStyle.isNotEmpty || cleanExtraStyle.isNotEmpty) {
+      final String combinedStyle;
+      if (cleanExistingStyle.isEmpty) {
+        combinedStyle = cleanExtraStyle;
+      } else if (cleanExtraStyle.isEmpty) {
+        combinedStyle = cleanExistingStyle;
+      } else {
+        final sep = cleanExistingStyle.endsWith(';') ? ' ' : '; ';
+        combinedStyle = '$cleanExistingStyle$sep$cleanExtraStyle';
+      }
+      final escapedStyle = const HtmlEscape(HtmlEscapeMode.attribute).convert(combinedStyle);
+      parts.add('style="$escapedStyle"');
+    }
+
+    return parts.isEmpty ? '' : ' ${parts.join(' ')}';
   }
 
   /// Slices child DOM tree matching the exact character range [startOffset, endOffset),
