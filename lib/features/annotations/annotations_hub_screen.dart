@@ -4,10 +4,13 @@ import 'package:provider/provider.dart';
 import 'package:ferrous/core/constants/app_constants.dart';
 import 'package:ferrous/core/models/annotation.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/models/book_format.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
+import 'package:ferrous/features/annotations/annotation_detail_sheet.dart';
 import 'package:ferrous/features/annotations/annotation_dialog.dart';
 import 'package:ferrous/features/library/widgets/book_cover.dart';
+import 'package:ferrous/features/reader/models/annotation_preview_jump.dart';
 import 'package:ferrous/features/reader/reader_screen.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 
@@ -238,15 +241,13 @@ class _AnnotationsHubScreenState extends State<AnnotationsHubScreen> {
 
     return InkWell(
       onTap: () {
-        // Navigate to book at the exact chapter/section of this annotation
-        final targetBook = book.copyWith(
-          sectionIndex: annotation.chapterIndex,
-          currentPage: annotation.chapterIndex,
-        );
-        Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (context) => ReaderScreen(book: targetBook),
-          ),
+        showAnnotationDetailSheet(
+          context,
+          annotation,
+          book: book,
+          onPeekInBook: _supportsSafeJump(book)
+              ? () => _openAnnotationSafeJump(context, book, annotation)
+              : null,
         );
       },
       child: Padding(
@@ -379,6 +380,40 @@ class _AnnotationsHubScreenState extends State<AnnotationsHubScreen> {
     );
   }
 
+  bool _supportsSafeJump(Book book) {
+    final format = BookFormat.fromString(book.format);
+    return format == BookFormat.epub ||
+        format == BookFormat.mobi ||
+        format == BookFormat.azw ||
+        format == BookFormat.azw3 ||
+        format == BookFormat.txt;
+  }
+
+  void _openAnnotationSafeJump(BuildContext context, Book book, Annotation annotation) {
+    final latestBook = context.read<BookRepository>().getBook(book.id) ?? book;
+    final targetChapter = annotation.chapterIndex >= 0 ? annotation.chapterIndex : 0;
+    final targetBook = latestBook.copyWith(
+      sectionIndex: targetChapter,
+      currentPage: targetChapter,
+      scrollPosition: 0.0,
+      lastReadingSentenceStart: annotation.startOffset,
+      lastReadingSentenceEnd: annotation.endOffset,
+    );
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (context) => ReaderScreen(
+          book: targetBook,
+          previewJump: AnnotationPreviewJump(
+            savedSectionIndex: latestBook.sectionIndex,
+            targetChapterIndex: targetChapter,
+            targetOffset: annotation.startOffset,
+            targetText: annotation.selectedText,
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _handleEdit(Annotation annotation) async {
     final result = await showDialog<Map<String, dynamic>>(
       context: context,
@@ -392,9 +427,11 @@ class _AnnotationsHubScreenState extends State<AnnotationsHubScreen> {
     if (result != null && mounted) {
       final updatedNote = (result['note'] as String?)?.trim();
       final updatedColor = result['color'] as int? ?? annotation.color;
+      final isClearingNote = updatedNote == null || updatedNote.isEmpty;
 
       final updated = annotation.copyWith(
-        note: updatedNote != null && updatedNote.isNotEmpty ? updatedNote : null,
+        note: isClearingNote ? null : updatedNote,
+        clearNote: isClearingNote,
         color: updatedColor,
       );
 

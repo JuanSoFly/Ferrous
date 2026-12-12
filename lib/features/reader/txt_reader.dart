@@ -5,8 +5,10 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:uuid/uuid.dart';
 import 'package:ferrous/core/models/annotation.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/utils/annotation_offset_resolver.dart';
 import 'package:ferrous/core/utils/reader_font_helper.dart';
 import 'package:ferrous/core/utils/safe_screen_paginator.dart';
+import 'package:ferrous/features/reader/models/annotation_preview_jump.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
 import 'package:ferrous/data/services/tts_service.dart';
@@ -33,11 +35,13 @@ import 'package:ferrous/features/settings/app_themes.dart';
 class TxtReaderScreen extends StatefulWidget {
   final Book book;
   final BookRepository repository;
+  final AnnotationPreviewJump? previewJump;
 
   const TxtReaderScreen({
     super.key,
     required this.book,
     required this.repository,
+    this.previewJump,
   });
 
   @override
@@ -80,6 +84,7 @@ class _TxtReaderScreenState extends State<TxtReaderScreen> with WidgetsBindingOb
     _chapterController = TxtChapterController(
       book: widget.book,
       repository: widget.repository,
+      previewJump: widget.previewJump,
     )..init();
 
     _chapterController.addListener(_onChapterControllerChanged);
@@ -560,11 +565,17 @@ class _TxtReaderScreenState extends State<TxtReaderScreen> with WidgetsBindingOb
       final color = result['color'] as int? ?? 0xFFFFF176;
 
       final plainText = _chapterController.currentPlainText;
-      final cleanSelected = selectedText.replaceAll(RegExp(r'[\u00AD\u2010]|&shy;'), '');
-      int start = plainText.indexOf(cleanSelected);
-      if (start == -1) start = plainText.indexOf(selectedText);
-      int end = start != -1 ? start + cleanSelected.length : cleanSelected.length;
-      if (start == -1) start = 0;
+      final hint = _chapterController.activePageStartCharOffset >= 0
+          ? _chapterController.activePageStartCharOffset
+          : _chapterController.lastReadingSentenceStart;
+      final resolved = resolveAnnotationOffset(
+        plainText,
+        -1,
+        selectedText,
+        searchHintOffset: hint >= 0 ? hint : null,
+      );
+      final start = resolved.start;
+      final end = resolved.end;
 
       final annotation = Annotation(
         id: const Uuid().v4(),

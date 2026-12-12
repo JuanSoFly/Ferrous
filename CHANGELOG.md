@@ -1,3 +1,13 @@
+## [1.4.7-alpha.2] - 2026-12-13
+
+### Added
+- **Annotation offset resolution (`AnnotationOffsetResolver`).** Added a utility to resolve annotation text offsets accurately across reflowable content.
+- **Annotation preview jump (`AnnotationPreviewJump`).** Added a model and reader navigation support to jump directly to annotation previews in `ReaderScreen`, `EpubReader`, `MobiReader`, and `TxtReader`.
+
+### Changed
+- **Refactored `AnnotationDetailSheet` and `AnnotationsHubScreen`.** Updated the annotation detail sheet UI/logic and hub screen interactions, along with `Annotation` model adjustments.
+- **Updated EPUB, MOBI, and TXT chapter controllers.** Integrated annotation jump/offset handling across `EpubChapterController`, `MobiChapterController`, and `TxtChapterController`.
+
 ## [1.4.7-alpha.1] - 2026-12-13
 
 ### Added

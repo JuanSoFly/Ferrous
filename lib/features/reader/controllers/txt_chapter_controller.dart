@@ -4,7 +4,9 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/utils/annotation_offset_resolver.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
+import 'package:ferrous/features/reader/models/annotation_preview_jump.dart';
 import 'package:ferrous/data/services/book_file_resolver.dart';
 import 'package:ferrous/core/utils/performance.dart';
 import 'package:ferrous/core/utils/sentence_utils.dart';
@@ -82,12 +84,15 @@ class _DecodeStage1Result {
 class TxtChapterController extends ChangeNotifier {
   final Book book;
   final BookRepository repository;
+  final AnnotationPreviewJump? previewJump;
 
   TxtChapterController({
     required this.book,
     required this.repository,
+    this.previewJump,
   }) : _scrollController = ScrollController(
-         initialScrollOffset: (book.readingMode == ReadingMode.verticalContinuous &&
+         initialScrollOffset: (previewJump == null &&
+                 book.readingMode == ReadingMode.verticalContinuous &&
                  book.scrollPosition.isFinite &&
                  book.scrollPosition > 0)
              ? book.scrollPosition
@@ -313,6 +318,22 @@ class TxtChapterController extends ChangeNotifier {
           _sentenceSpans = activeArtifact.sentenceSpans;
         } else {
           _currentContent = rawChapters[_currentChapterIndex].htmlContent;
+        }
+
+        if (previewJump != null &&
+            previewJump!.targetText.isNotEmpty &&
+            _currentPlainText.isNotEmpty) {
+          final resolved = resolveAnnotationOffset(
+            _currentPlainText,
+            previewJump!.targetOffset,
+            previewJump!.targetText,
+          );
+          _lastReadingSentenceStart = resolved.start;
+          _lastReadingSentenceEnd = resolved.end;
+          _lastScrollPosition = 0.0;
+          book.lastReadingSentenceStart = resolved.start;
+          book.lastReadingSentenceEnd = resolved.end;
+          book.scrollPosition = 0.0;
         }
 
         final anchor = _readingAnchorOffset();

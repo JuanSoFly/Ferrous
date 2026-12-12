@@ -6,7 +6,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:epubx/epubx.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/utils/annotation_offset_resolver.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
+import 'package:ferrous/features/reader/models/annotation_preview_jump.dart';
 import 'package:ferrous/data/services/book_file_resolver.dart';
 import 'package:ferrous/features/reader/epub_fallback_parser.dart';
 import 'package:ferrous/core/utils/performance.dart';
@@ -67,12 +69,15 @@ class _EpubParseParams {
 class EpubChapterController extends ChangeNotifier {
   final Book book;
   final BookRepository repository;
+  final AnnotationPreviewJump? previewJump;
 
   EpubChapterController({
     required this.book,
     required this.repository,
+    this.previewJump,
   }) : _scrollController = ScrollController(
-         initialScrollOffset: (book.readingMode == ReadingMode.verticalContinuous &&
+         initialScrollOffset: (previewJump == null &&
+                 book.readingMode == ReadingMode.verticalContinuous &&
                  book.scrollPosition.isFinite &&
                  book.scrollPosition > 0)
              ? book.scrollPosition
@@ -281,6 +286,20 @@ class EpubChapterController extends ChangeNotifier {
         _currentContent = parsedBook.contents[safeIndex];
         _currentPlainText = parsedBook.plainTexts[safeIndex];
         _sentenceSpans = parsedBook.sentenceSpans[safeIndex];
+
+        if (previewJump != null && previewJump!.targetText.isNotEmpty) {
+          final resolved = resolveAnnotationOffset(
+            _currentPlainText,
+            previewJump!.targetOffset,
+            previewJump!.targetText,
+          );
+          _lastReadingSentenceStart = resolved.start;
+          _lastReadingSentenceEnd = resolved.end;
+          _lastScrollPosition = 0.0;
+          book.lastReadingSentenceStart = resolved.start;
+          book.lastReadingSentenceEnd = resolved.end;
+          book.scrollPosition = 0.0;
+        }
 
         // Safe bounds checking on reading sentence offsets (Guardrail 5)
         final textLen = _currentPlainText.length;
