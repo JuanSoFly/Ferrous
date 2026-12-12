@@ -6,6 +6,8 @@ import 'package:ferrous/core/models/annotation.dart';
 import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/core/utils/reader_font_helper.dart';
 import 'package:ferrous/core/utils/safe_screen_paginator.dart';
+import 'package:ferrous/core/utils/paged_layout_contract.dart';
+import 'package:ferrous/features/reader/widgets/page_overflow_guard.dart';
 import 'package:ferrous/data/models/reader_theme_config.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
@@ -58,6 +60,8 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
   Size? _lastMeasuredSize;
   String? _lastFontKey;
   Timer? _prePaginateTimer;
+  final Map<String, double> _overflowAdjustments = {};
+  final Map<String, int> _overflowPassCount = {};
   Timer? _prePaginatePrevTimer;
   String? _lastPrePaginateSignature;
 
@@ -159,6 +163,15 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
     }
   }
 
+  Size _getFallbackSize() {
+    if (_lastMeasuredSize != null) return _lastMeasuredSize!;
+    final size = MediaQuery.sizeOf(context);
+    final padding = MediaQuery.paddingOf(context);
+    final width = (size.width - padding.left - padding.right).clamp(50.0, size.width);
+    final height = (size.height - padding.top - padding.bottom).clamp(50.0, size.height);
+    return Size(width, height);
+  }
+
   void _onTtsControllerChanged() {
     if (!mounted || _isSwappingChapter || _isPageAnimating) return;
     if (widget.ttsController.speakingChapterIndex != _currentChapter) return;
@@ -171,10 +184,10 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
     final themeRepo = context.read<ReaderThemeRepository>();
     final annotations = context.read<AnnotationRepository>().getAnnotationsForBook(widget.chapterController.book.id);
 
-    final size = _lastMeasuredSize ?? MediaQuery.sizeOf(context);
-    final horizontalMargin = themeRepo.config.pageMargins ? 16.0 : 0.0;
-    final availWidth = (size.width - 32.0 - (horizontalMargin * 2)).clamp(100.0, double.infinity);
-    final availHeight = (size.height - 32.0).clamp(100.0, double.infinity);
+    final size = _getFallbackSize();
+    final metrics = PagedViewportMetrics.computeFromSize(size, themeRepo.config);
+    final availWidth = metrics.availableWidth;
+    final availHeight = metrics.availableHeight;
 
     final slices = _getPagedSlices(_currentChapter, availWidth, availHeight, themeRepo.config, annotations);
     for (int i = 0; i < slices.length; i++) {
@@ -207,10 +220,10 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
       final themeRepo = context.read<ReaderThemeRepository>();
       final annotations = context.read<AnnotationRepository>().getAnnotationsForBook(widget.chapterController.book.id);
 
-      final size = _lastMeasuredSize ?? MediaQuery.sizeOf(context);
-      final horizontalMargin = themeRepo.config.pageMargins ? 16.0 : 0.0;
-      final availWidth = (size.width - 32.0 - (horizontalMargin * 2)).clamp(100.0, double.infinity);
-      final availHeight = (size.height - 32.0).clamp(100.0, double.infinity);
+      final size = _getFallbackSize();
+      final metrics = PagedViewportMetrics.computeFromSize(size, themeRepo.config);
+      final availWidth = metrics.availableWidth;
+      final availHeight = metrics.availableHeight;
 
       final slices = _getPagedSlices(_currentChapter, availWidth, availHeight, themeRepo.config, annotations);
       if (slices.isEmpty) return;
@@ -242,6 +255,27 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
     });
   }
 
+  String _chapterLayoutSignature(
+    int chapterIndex,
+    double width,
+    double height,
+    ReaderThemeConfig config,
+  ) =>
+      '$chapterIndex:${width.toStringAsFixed(1)}x${height.toStringAsFixed(1)}:'
+      '${config.fontSize.toStringAsFixed(1)}:${config.lineHeight.toStringAsFixed(2)}:'
+      '${config.paragraphSpacing.toStringAsFixed(1)}:${config.fontFamily}:${config.fontWeight}:'
+      '${config.textAlign}:${config.paragraphIndent}:${config.hyphenation}';
+
+  int _findSliceForOffset(List<PageSlice> slices, int offset) {
+    if (slices.isEmpty || offset <= 0) return 0;
+    for (int i = 0; i < slices.length; i++) {
+      if (offset >= slices[i].startCharOffset && offset < slices[i].endCharOffset) {
+        return i;
+      }
+    }
+    return slices.length - 1;
+  }
+
   List<PageSlice> _getPagedSlices(
     int chapterIndex,
     double availWidth,
@@ -252,6 +286,10 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
     if (chapterIndex < 0 || chapterIndex >= widget.chapterController.allChapterContents.length) {
       return const [];
     }
+
+    final sig = _chapterLayoutSignature(chapterIndex, availWidth, availHeight, themeConfig);
+    final adj = _overflowAdjustments[sig] ?? 0.0;
+    final effectiveHeight = (availHeight - adj).clamp(50.0, availHeight);
 
     final html = widget.chapterController.allChapterContents[chapterIndex];
     final plainText = (chapterIndex < widget.chapterController.allChapterPlainTexts.length)
@@ -280,7 +318,7 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
       chapterHtml: html,
       chapterPlainText: plainText,
       availableWidth: availWidth,
-      availableHeight: availHeight,
+      availableHeight: effectiveHeight,
       fontSize: themeConfig.fontSize,
       lineHeight: themeConfig.lineHeight,
       paragraphSpacing: themeConfig.paragraphSpacing,
@@ -314,10 +352,10 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
     final themeRepo = context.read<ReaderThemeRepository>();
     final annotations = context.read<AnnotationRepository>().getAnnotationsForBook(widget.chapterController.book.id);
 
-    final actualConstraints = constraints ?? BoxConstraints.tight(_lastMeasuredSize ?? Size.zero);
-    final horizontalMargin = themeRepo.config.pageMargins ? 16.0 : 0.0;
-    final availWidth = (actualConstraints.maxWidth - 32.0 - (horizontalMargin * 2)).clamp(100.0, double.infinity);
-    final availHeight = (actualConstraints.maxHeight - 32.0).clamp(100.0, double.infinity);
+    final actualConstraints = constraints ?? BoxConstraints.tight(_getFallbackSize());
+    final metrics = PagedViewportMetrics.compute(actualConstraints, themeRepo.config);
+    final availWidth = metrics.availableWidth;
+    final availHeight = metrics.availableHeight;
 
     final newSlices = _getPagedSlices(targetChapter, availWidth, availHeight, themeRepo.config, annotations);
     final hasLeading = targetChapter > 0;
@@ -445,10 +483,20 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
     BuildContext context,
     int chapterIndex,
     PageSlice? slice,
-    int totalSlots,
-  ) {
+    int totalSlots, {
+    required PagedViewportMetrics metrics,
+    required ReaderThemeConfig themeConfig,
+    required List<Annotation> annotations,
+  }) {
     if (slice == null) return const SizedBox.shrink();
     final sliceIdx = slice.pageIndex;
+    final sig = _chapterLayoutSignature(
+      chapterIndex,
+      metrics.availableWidth,
+      metrics.availableHeight,
+      themeConfig,
+    );
+    final currentAdj = _overflowAdjustments[sig] ?? 0.0;
 
     return SelectionArea(
       key: widget.selectionController.keyForPage(chapterIndex, sliceIdx),
@@ -488,18 +536,82 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
               minHeight: 0.0,
               maxHeight: double.infinity,
               child: Padding(
-                padding: const EdgeInsets.only(
-                  left: 16.0,
-                  right: 16.0,
-                  top: 16.0,
-                  bottom: 16.0,
-                ),
-                child: TxtContentViewer(
-                  chapterIndex: chapterIndex,
-                  htmlContent: slice.html,
-                  chapterController: widget.chapterController,
-                  ttsController: widget.ttsController,
-                  pageSlice: slice,
+                padding: metrics.outerPadding,
+                child: PageOverflowGuard(
+                  maxAllowedHeight: metrics.availableHeight,
+                  sliceKey:
+                      '$chapterIndex:${slice.pageIndex}:${slice.startCharOffset}:${slice.endCharOffset}:${metrics.availableHeight.toStringAsFixed(1)}:$currentAdj',
+                  onOverflow: (actualHeight, overflowPx) {
+                    final passes = _overflowPassCount[sig] ?? 0;
+                    if (passes >= 2) return;
+                    final nextAdj = (currentAdj + overflowPx + 4.0)
+                        .clamp(0.0, metrics.availableHeight * 0.25);
+                    if (nextAdj <= currentAdj + 0.5) return;
+                    final currentSlices = _getPagedSlices(
+                      _currentChapter,
+                      metrics.availableWidth,
+                      metrics.availableHeight,
+                      themeConfig,
+                      annotations,
+                    );
+                    final leadingOffset = _currentChapter > 0 ? 1 : 0;
+                    final anchorOffset = currentSlices.isEmpty
+                        ? slice.startCharOffset
+                        : currentSlices[
+                                (_activeSlot - leadingOffset)
+                                    .clamp(0, currentSlices.length - 1)]
+                            .startCharOffset;
+                    _overflowAdjustments[sig] = nextAdj;
+                    _overflowPassCount[sig] = passes + 1;
+                    if (!mounted) return;
+                    int? syncSlot;
+                    setState(() {
+                      if (chapterIndex == _currentChapter) {
+                        final updatedSlices = _getPagedSlices(
+                          _currentChapter,
+                          metrics.availableWidth,
+                          metrics.availableHeight,
+                          themeConfig,
+                          annotations,
+                        );
+                        final newIdx = _findSliceForOffset(updatedSlices, anchorOffset);
+                        final newSlot = leadingOffset + newIdx;
+                        if (newSlot != _activeSlot && updatedSlices.isNotEmpty) {
+                          syncSlot = newSlot;
+                        }
+                        _activeSlot = newSlot;
+                      }
+                    });
+                    final targetSlot = syncSlot;
+                    if (targetSlot != null) {
+                      final useRealisticCurl =
+                          widget.readingMode != ReadingMode.vertical && themeConfig.pageFlip;
+                      if (!useRealisticCurl) {
+                        if (_viewPageController.hasClients) {
+                          final expectedChapter = _currentChapter;
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (!mounted ||
+                                _isSwappingChapter ||
+                                _currentChapter != expectedChapter ||
+                                _activeSlot != targetSlot ||
+                                !_viewPageController.hasClients) {
+                              return;
+                            }
+                            _viewPageController.jumpToPage(targetSlot);
+                          });
+                        } else {
+                          _replaceViewPageController(targetSlot);
+                        }
+                      }
+                    }
+                  },
+                  child: TxtContentViewer(
+                    chapterIndex: chapterIndex,
+                    htmlContent: slice.html,
+                    chapterController: widget.chapterController,
+                    ttsController: widget.ttsController,
+                    pageSlice: slice,
+                  ),
                 ),
               ),
             ),
@@ -521,10 +633,10 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
     final annotationRepo = context.read<AnnotationRepository>();
     final annotations = annotationRepo.getAnnotationsForBook(widget.chapterController.book.id);
 
-    final innerConstraints = constraints ?? BoxConstraints.tight(_lastMeasuredSize ?? Size.zero);
-    final horizontalMargin = themeRepo.config.pageMargins ? 16.0 : 0.0;
-    final availWidth = (innerConstraints.maxWidth - 32.0 - (horizontalMargin * 2)).clamp(100.0, double.infinity);
-    final availHeight = (innerConstraints.maxHeight - 32.0).clamp(100.0, double.infinity);
+    final innerConstraints = constraints ?? BoxConstraints.tight(_getFallbackSize());
+    final metrics = PagedViewportMetrics.compute(innerConstraints, themeRepo.config);
+    final availWidth = metrics.availableWidth;
+    final availHeight = metrics.availableHeight;
 
     final slices = _getPagedSlices(
       _currentChapter,
@@ -652,12 +764,15 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
     final annotationRepo = context.watch<AnnotationRepository>();
     final annotations = annotationRepo.getAnnotationsForBook(widget.chapterController.book.id);
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        _lastMeasuredSize = Size(constraints.maxWidth, constraints.maxHeight);
-        final horizontalMargin = themeConfig.pageMargins ? 16.0 : 0.0;
-        final availWidth = (constraints.maxWidth - 32.0 - (horizontalMargin * 2)).clamp(100.0, double.infinity);
-        final availHeight = (constraints.maxHeight - 32.0).clamp(100.0, double.infinity);
+    return SafeArea(
+      top: true,
+      bottom: true,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          _lastMeasuredSize = Size(constraints.maxWidth, constraints.maxHeight);
+          final metrics = PagedViewportMetrics.compute(constraints, themeConfig);
+          final availWidth = metrics.availableWidth;
+          final availHeight = metrics.availableHeight;
 
         final slices = _getPagedSlices(_currentChapter, availWidth, availHeight, themeConfig, annotations);
         final totalChapters = widget.chapterController.chapters?.length ?? 1;
@@ -709,16 +824,40 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
               if (hasLeading && slot == 0) {
                 final prevSlices = _getPagedSlices(_currentChapter - 1, availWidth, availHeight, themeConfig, annotations);
                 final prevSlice = prevSlices.isNotEmpty ? prevSlices.last : null;
-                return _buildPageItem(context, _currentChapter - 1, prevSlice, totalSlots);
+                return _buildPageItem(
+                  context,
+                  _currentChapter - 1,
+                  prevSlice,
+                  totalSlots,
+                  metrics: metrics,
+                  themeConfig: themeConfig,
+                  annotations: annotations,
+                );
               }
               if (hasTrailing && slot == trailingSlot) {
                 final nextSlices = _getPagedSlices(_currentChapter + 1, availWidth, availHeight, themeConfig, annotations);
                 final nextSlice = nextSlices.isNotEmpty ? nextSlices.first : null;
-                return _buildPageItem(context, _currentChapter + 1, nextSlice, totalSlots);
+                return _buildPageItem(
+                  context,
+                  _currentChapter + 1,
+                  nextSlice,
+                  totalSlots,
+                  metrics: metrics,
+                  themeConfig: themeConfig,
+                  annotations: annotations,
+                );
               }
               final sliceIdx = slot - leadingOffset;
               final slice = (sliceIdx >= 0 && sliceIdx < slices.length) ? slices[sliceIdx] : null;
-              return _buildPageItem(context, _currentChapter, slice, totalSlots);
+              return _buildPageItem(
+                context,
+                _currentChapter,
+                slice,
+                totalSlots,
+                metrics: metrics,
+                themeConfig: themeConfig,
+                annotations: annotations,
+              );
             },
           );
         }
@@ -763,20 +902,45 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
               if (hasLeading && slot == 0) {
                 final prevSlices = _getPagedSlices(_currentChapter - 1, availWidth, availHeight, themeConfig, annotations);
                 final prevSlice = prevSlices.isNotEmpty ? prevSlices.last : null;
-                return _buildPageItem(context, _currentChapter - 1, prevSlice, totalSlots);
+                return _buildPageItem(
+                  context,
+                  _currentChapter - 1,
+                  prevSlice,
+                  totalSlots,
+                  metrics: metrics,
+                  themeConfig: themeConfig,
+                  annotations: annotations,
+                );
               }
               if (hasTrailing && slot == trailingSlot) {
                 final nextSlices = _getPagedSlices(_currentChapter + 1, availWidth, availHeight, themeConfig, annotations);
                 final nextSlice = nextSlices.isNotEmpty ? nextSlices.first : null;
-                return _buildPageItem(context, _currentChapter + 1, nextSlice, totalSlots);
+                return _buildPageItem(
+                  context,
+                  _currentChapter + 1,
+                  nextSlice,
+                  totalSlots,
+                  metrics: metrics,
+                  themeConfig: themeConfig,
+                  annotations: annotations,
+                );
               }
               final sliceIdx = slot - leadingOffset;
               final slice = (sliceIdx >= 0 && sliceIdx < slices.length) ? slices[sliceIdx] : null;
-              return _buildPageItem(context, _currentChapter, slice, totalSlots);
+              return _buildPageItem(
+                context,
+                _currentChapter,
+                slice,
+                totalSlots,
+                metrics: metrics,
+                themeConfig: themeConfig,
+                annotations: annotations,
+              );
             },
           ),
         );
       },
+    ),
     );
   }
 }

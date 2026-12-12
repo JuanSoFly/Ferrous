@@ -15,12 +15,12 @@ import 'package:ferrous/features/reader/annotation_highlight_helper.dart';
 import 'package:ferrous/features/reader/controllers/txt_chapter_controller.dart';
 import 'package:ferrous/features/reader/controllers/txt_tts_controller.dart';
 import 'package:ferrous/core/utils/safe_screen_paginator.dart';
+import 'package:ferrous/core/utils/paged_layout_contract.dart';
 import 'package:ferrous/features/reader/hyphenation_helper.dart';
 import 'package:ferrous/features/reader/tts_highlight_extension.dart';
 import 'package:ferrous/data/models/tts_highlight_style.dart';
 import 'package:ferrous/data/services/tts_service.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
-import 'package:html/dom.dart' as dom;
 
 class TxtContentViewer extends StatefulWidget {
   final int chapterIndex;
@@ -77,27 +77,35 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
   String _formatChunk(
     String rawChunk,
     int chunkIndex, {
-    required bool hyphenation,
-    required bool paragraphIndent,
+    required ReaderThemeConfig themeConfig,
     required List<Annotation> annotations,
   }) {
     if (widget.pageSlice != null) {
-      return widget.pageSlice!.html;
+      return PagedHtmlStyleContract.applyPagedStyles(
+        widget.pageSlice!.html,
+        usePublisherStyles: false,
+        paragraphSpacing: themeConfig.paragraphSpacing,
+        textAlign: themeConfig.textAlign,
+        fontSize: themeConfig.fontSize,
+        lineHeight: themeConfig.lineHeight,
+        fontFamily: themeConfig.fontFamily,
+      );
     }
 
     final bookId = widget.chapterController.book.id;
     final annotationSig = annotations.isEmpty
         ? '0'
         : annotations.map((a) => '${a.id}:${a.color}').join(',');
-    final key = '$bookId:${widget.chapterIndex}:$chunkIndex:$hyphenation:$paragraphIndent:$annotationSig';
+    final key =
+        '$bookId:${widget.chapterIndex}:$chunkIndex:${themeConfig.hyphenation}:${themeConfig.paragraphIndent}:$annotationSig';
 
     final cached = _chunkCache[key];
     if (cached != null) return cached;
 
     final processed = _formatContinuousChunkHtml(
       rawChunk,
-      hyphenation: hyphenation,
-      paragraphIndent: paragraphIndent,
+      hyphenation: themeConfig.hyphenation,
+      paragraphIndent: themeConfig.paragraphIndent,
       annotations: annotations,
     );
 
@@ -132,8 +140,7 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
       final formatted = _formatChunk(
         baseChunks[i],
         i,
-        hyphenation: themeConfig.hyphenation,
-        paragraphIndent: themeConfig.paragraphIndent,
+        themeConfig: themeConfig,
         annotations: annotations,
       );
       displayChunks.add(formatted);
@@ -161,21 +168,6 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
       themeConfig.fontWeight,
     );
 
-    TextAlign parseTextAlign(String align) {
-      switch (align) {
-        case 'left':
-          return TextAlign.left;
-        case 'right':
-          return TextAlign.right;
-        case 'center':
-          return TextAlign.center;
-        case 'justify':
-          return TextAlign.justify;
-        default:
-          return TextAlign.justify;
-      }
-    }
-
     final textureInfo = BookTextures.getById(themeConfig.paperTexture);
     AppTheme? currentTheme;
     try {
@@ -184,9 +176,6 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
     final isEInk = currentTheme == AppTheme.eInk;
 
     final isPaged = widget.pageSlice != null;
-    final blockMargin = isPaged
-        ? Margins.only(top: 0.0, bottom: themeConfig.paragraphSpacing)
-        : Margins.only(bottom: themeConfig.paragraphSpacing);
 
     final effectiveTextColor = isEInk
         ? const Color(0xFF1A1A18)
@@ -229,61 +218,18 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
                       key: ValueKey('txt-html-chunk-${widget.chapterIndex}-$i'),
                       data: chunks[i],
                       extensions: extensions,
-                      style: {
-                        "html": Style(
-                          padding: HtmlPaddings.zero,
-                          margin: Margins.zero,
-                        ),
-                        "body": Style(
-                          fontSize: FontSize(themeConfig.fontSize),
-                          lineHeight: LineHeight(themeConfig.lineHeight),
-                          fontFamily: fontData.fontFamily,
-                          fontFamilyFallback: fontData.fontFamilyFallback,
-                          fontWeight: fontData.fontWeight,
-                          textAlign: parseTextAlign(themeConfig.textAlign),
-                          letterSpacing: themeConfig.wordSpacing,
-                          color: effectiveTextColor,
-                          padding: HtmlPaddings.zero,
-                          margin: Margins.zero,
-                        ),
-                        "b": Style(
-                          fontFamily: boldFontData.fontFamily,
-                          fontFamilyFallback: boldFontData.fontFamilyFallback,
-                          fontWeight: boldFontData.fontWeight,
-                        ),
-                        "strong": Style(
-                          fontFamily: boldFontData.fontFamily,
-                          fontFamilyFallback: boldFontData.fontFamilyFallback,
-                          fontWeight: boldFontData.fontWeight,
-                        ),
-                        "a": Style(
-                          color: isEInk ? const Color(0xFF1A1A18) : Theme.of(context).colorScheme.primary,
-                        ),
-                        "tts-highlight": Style(
-                          backgroundColor: Colors.transparent,
-                          margin: Margins.zero,
-                          padding: HtmlPaddings.zero,
-                        ),
-                        "p": Style(
-                          margin: blockMargin,
-                          textAlign: parseTextAlign(themeConfig.textAlign),
-                          color: effectiveTextColor,
-                          backgroundColor: isEInk ? Colors.transparent : null,
-                        ),
-                        "div": Style(
-                          margin: isPaged ? Margins.zero : blockMargin,
-                          padding: HtmlPaddings.zero,
-                          textAlign: parseTextAlign(themeConfig.textAlign),
-                          color: effectiveTextColor,
-                          backgroundColor: isEInk ? Colors.transparent : null,
-                        ),
-                        "section": Style(margin: Margins.zero, padding: HtmlPaddings.zero),
-                        "article": Style(margin: Margins.zero, padding: HtmlPaddings.zero),
-                        "main": Style(margin: Margins.zero, padding: HtmlPaddings.zero),
-                        "span": Style(
-                          color: effectiveTextColor,
-                        ),
-                      },
+                      style: PagedHtmlStyleContract.buildHtmlStyleMap(
+                        themeConfig: themeConfig,
+                        fontData: fontData,
+                        boldFontData: boldFontData,
+                        effectiveTextColor: effectiveTextColor,
+                        linkColor: isEInk
+                            ? const Color(0xFF1A1A18)
+                            : Theme.of(context).colorScheme.primary,
+                        isEInk: isEInk,
+                        isPaged: isPaged,
+                        forcePlainParagraphMargin: true,
+                      ),
                     ),
                   ),
                 ),
@@ -331,38 +277,11 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
           final effectiveStyle = style.copyWith(
             wordSpacing: extraWs > 0 ? extraWs : null,
           );
-          if (ctx.node.nodes.isEmpty ||
-              (ctx.node.nodes.length == 1 && ctx.node.nodes.first is dom.Text)) {
-            return TextSpan(
-              text: ctx.node.text ?? '',
-              style: effectiveStyle,
-            );
-          }
-          final children = <InlineSpan>[];
-          for (final n in ctx.node.nodes) {
-            if (n is dom.Text) {
-              children.add(TextSpan(text: n.data, style: effectiveStyle));
-            } else if (n is dom.Element) {
-              final isItalic = n.localName == 'i' || n.localName == 'em';
-              final isBold = n.localName == 'b' || n.localName == 'strong';
-              final boldFont = isBold
-                  ? ReaderFontHelper.resolveBoldFont(
-                      themeConfig.fontFamily,
-                      themeConfig.fontWeight,
-                    )
-                  : null;
-              children.add(TextSpan(
-                text: n.text,
-                style: effectiveStyle.copyWith(
-                  fontStyle: isItalic ? FontStyle.italic : null,
-                  fontFamily: boldFont?.fontFamily,
-                  fontFamilyFallback: boldFont?.fontFamilyFallback,
-                  fontWeight: boldFont?.fontWeight,
-                ),
-              ));
-            }
-          }
-          return TextSpan(children: children, style: effectiveStyle);
+          return PagedHtmlStyleContract.buildPageSplitTailInlineSpan(
+            ctx.node,
+            effectiveStyle,
+            themeConfig,
+          );
         },
       ),
       TtsHighlightExtension.build(
@@ -534,6 +453,15 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
               chapterRawStart: highlightStart,
               chapterRawEnd: highlightEnd,
             );
+            sliceHtml = PagedHtmlStyleContract.applyPagedStyles(
+              sliceHtml,
+              usePublisherStyles: false,
+              paragraphSpacing: themeConfig.paragraphSpacing,
+              textAlign: themeConfig.textAlign,
+              fontSize: themeConfig.fontSize,
+              lineHeight: themeConfig.lineHeight,
+              fontFamily: themeConfig.fontFamily,
+            );
             WidgetsBinding.instance.addPostFrameCallback((_) {
               widget.ttsController.maybeEnsureHighlightVisible();
             });
@@ -588,8 +516,7 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
             ttsChunks.add(_formatChunk(
               baseChunks[i],
               i,
-              hyphenation: themeConfig.hyphenation,
-              paragraphIndent: themeConfig.paragraphIndent,
+              themeConfig: themeConfig,
               annotations: chapterAnnotations,
             ));
           }

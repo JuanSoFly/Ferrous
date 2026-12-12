@@ -17,15 +17,14 @@ import 'package:ferrous/features/annotations/annotation_detail_sheet.dart';
 import 'package:ferrous/features/reader/annotation_highlight_helper.dart';
 import 'package:ferrous/features/reader/controllers/epub_chapter_controller.dart';
 import 'package:ferrous/features/reader/controllers/epub_tts_controller.dart';
-import 'package:ferrous/core/utils/reader_typography_metrics.dart';
 import 'package:ferrous/core/utils/safe_screen_paginator.dart';
 import 'package:ferrous/features/reader/hyphenation_helper.dart';
 import 'package:ferrous/features/reader/tts_highlight_extension.dart';
 import 'package:ferrous/data/models/tts_highlight_style.dart';
 import 'package:ferrous/core/utils/css_rule_resolver.dart';
+import 'package:ferrous/core/utils/paged_layout_contract.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
-import 'package:html/dom.dart' as dom;
 
 class EpubContentViewer extends StatefulWidget {
   final int chapterIndex;
@@ -34,6 +33,7 @@ class EpubContentViewer extends StatefulWidget {
   final EpubTtsController ttsController;
   final PageSlice? pageSlice;
   final bool useChunkKeys;
+  final double? availablePageHeight;
 
   const EpubContentViewer({
     super.key,
@@ -43,6 +43,7 @@ class EpubContentViewer extends StatefulWidget {
     required this.ttsController,
     this.pageSlice,
     this.useChunkKeys = false,
+    this.availablePageHeight,
   });
 
   /// Applies dynamic publisher styles, normalizing relative em/% font sizes
@@ -86,143 +87,16 @@ class _EpubContentViewerState extends State<EpubContentViewer> {
     double? fontSize,
     double? lineHeight,
     String? fontFamily,
-  }) {
-    final cleanHtml = html
-        .replaceAllMapped(
-          RegExp(r'(<body\b[^>]*>)\s+', caseSensitive: false),
-          (m) => m[1]!,
-        )
-        .replaceAllMapped(
-          RegExp(r'\s+(</body>)', caseSensitive: false),
-          (m) => m[1]!,
-        )
-        .replaceAllMapped(
-          RegExp(
-            r'(</(?:p|div|h[1-6]|blockquote|li|ul|ol|table|tr|td|th)>)\s+(<(?:p|div|h[1-6]|blockquote|li|ul|ol|table|tr|td|th))',
-            caseSensitive: false,
-          ),
-          (m) => '${m[1]}${m[2]}',
-        );
-    final spacingPx = paragraphSpacing.toStringAsFixed(1);
-    final alignRule = (textAlign != null && textAlign.isNotEmpty)
-        ? 'text-align: $textAlign !important;'
-        : '';
-    final proseRule = '''
-html, body {
-  margin: 0px !important;
-  padding: 0px !important;
-}
-article, section, main {
-  margin: 0px !important;
-  padding: 0px !important;
-}
-ul, ol {
-  margin-top: 0px !important;
-  margin-bottom: ${spacingPx}px !important;
-  padding-left: 24px !important;
-}
-li {
-  margin-top: 0px !important;
-  margin-bottom: 4px !important;
-  padding: 0px !important;
-}
-.ferrous-prose {
-  margin-top: 0px !important;
-  margin-bottom: ${spacingPx}px !important;
-  $alignRule
-}
-.page-continuation {
-  text-indent: 0px !important;
-  margin-top: 0px !important;
-}
-.ferrous-prose-split-tail {
-  margin-bottom: 0px !important;
-}
-pre {
-  margin-top: 0px !important;
-  margin-bottom: ${spacingPx}px !important;
-  padding: 0px !important;
-  font-family: monospace;
-}
-code {
-  font-family: monospace;
-}
-h1, h2, h3, h4, h5, h6 {
-  margin-top: 0px !important;
-  margin-bottom: ${spacingPx}px !important;
-}
-''';
-    final baseRule = 'p { margin-top: 0px; margin-bottom: ${spacingPx}px; }\n$proseRule';
-    final publisherBaseRule = '''
-$baseRule
-div, p, blockquote, section, article {
-  margin-top: 0px !important;
-}
-''';
-    final stylePattern = RegExp(
-      r'<style\b[^>]*\bid=["\x27]epub-publisher-styles["\x27][^>]*>([\s\S]*?)<\/style>',
-      caseSensitive: false,
-    );
-
-    if (!cleanHtml.contains('id="epub-publisher-styles"') && !cleanHtml.contains("id='epub-publisher-styles'")) {
-      final injected = '<style type="text/css" id="epub-publisher-styles">$baseRule</style>';
-      if (cleanHtml.contains('</head>')) {
-        return cleanHtml.replaceFirst('</head>', '$injected</head>');
-      }
-      return '$injected$cleanHtml';
-    }
-
-    return cleanHtml.replaceFirstMapped(stylePattern, (m) {
-      if (!usePublisherStyles) {
-        return '<style type="text/css" id="epub-publisher-styles">$baseRule</style>';
-      }
-      var existingStyles = m.group(1) ?? '';
-      // Strip font-family from body and line-height so the user's selected reader font and line-height (passed via Style) are respected
-      existingStyles = existingStyles.replaceAllMapped(
-        RegExp(r'(body\s*\{[^}]*?)font-family\s*:\s*[^;]+;', caseSensitive: false),
-        (match) => match.group(1)!,
-      ).replaceAll(
-        RegExp(r'line-height\s*:\s*[^;]+;', caseSensitive: false),
-        '',
+  }) =>
+      PagedHtmlStyleContract.applyPagedStyles(
+        html,
+        usePublisherStyles: usePublisherStyles,
+        paragraphSpacing: paragraphSpacing,
+        textAlign: textAlign,
+        fontSize: fontSize,
+        lineHeight: lineHeight,
+        fontFamily: fontFamily,
       );
-      if (fontSize != null && fontSize > 0) {
-        existingStyles = existingStyles
-            .replaceAllMapped(
-              RegExp(r'font-size\s*:\s*([0-9.]+)\s*em\b', caseSensitive: false),
-              (match) {
-                final emVal = double.tryParse(match.group(1)!) ?? 1.0;
-                final pxVal = (emVal * fontSize).toStringAsFixed(2);
-                return 'font-size: ${pxVal}px';
-              },
-            )
-            .replaceAllMapped(
-              RegExp(r'font-size\s*:\s*([0-9.]+)\s*rem\b', caseSensitive: false),
-              (match) {
-                final remVal = double.tryParse(match.group(1)!) ?? 1.0;
-                final pxVal = (remVal * fontSize).toStringAsFixed(2);
-                return 'font-size: ${pxVal}px';
-              },
-            )
-            .replaceAllMapped(
-              RegExp(r'font-size\s*:\s*([0-9.]+)\s*%\b', caseSensitive: false),
-              (match) {
-                final pctVal = double.tryParse(match.group(1)!) ?? 100.0;
-                final pxVal = (pctVal / 100.0 * fontSize).toStringAsFixed(2);
-                return 'font-size: ${pxVal}px';
-              },
-            )
-            .replaceAllMapped(
-              RegExp(r'font-size\s*:\s*([0-9.]+)\s*pt\b', caseSensitive: false),
-              (match) {
-                final ptVal = double.tryParse(match.group(1)!) ?? 12.0;
-                final pxVal = ((ptVal * 1.333 / 16.0) * fontSize).clamp(fontSize * 0.70, fontSize * 2.0).toStringAsFixed(2);
-                return 'font-size: ${pxVal}px';
-              },
-            );
-      }
-      return '<style type="text/css" id="epub-publisher-styles">$existingStyles\n$publisherBaseRule</style>';
-    });
-  }
 
   static String _formatPageSliceHtml(
     String sliceHtml, {
@@ -420,21 +294,6 @@ div, p, blockquote, section, article {
       themeConfig.fontWeight,
     );
 
-    TextAlign parseTextAlign(String align) {
-      switch (align) {
-        case 'left':
-          return TextAlign.left;
-        case 'right':
-          return TextAlign.right;
-        case 'center':
-          return TextAlign.center;
-        case 'justify':
-          return TextAlign.justify;
-        default:
-          return TextAlign.justify;
-      }
-    }
-
     final textureInfo = BookTextures.getById(themeConfig.paperTexture);
     AppTheme? currentTheme;
     try {
@@ -443,9 +302,6 @@ div, p, blockquote, section, article {
     final isEInk = currentTheme == AppTheme.eInk;
 
     final isPaged = widget.pageSlice != null;
-    final pagedOnlyMargin = isPaged
-        ? Margins.only(top: 0.0, bottom: themeConfig.paragraphSpacing)
-        : null;
 
     final effectiveTextColor = isEInk
         ? const Color(0xFF1A1A18)
@@ -503,164 +359,17 @@ div, p, blockquote, section, article {
                     widget.chapterController.navigateToHref(trimmed);
                   }
                 },
-                style: {
-                  "html": Style(
-                    padding: HtmlPaddings.zero,
-                    margin: Margins.zero,
-                  ),
-                  "body": Style(
-                    fontSize: FontSize(themeConfig.fontSize),
-                    lineHeight: LineHeight(themeConfig.lineHeight),
-                    fontFamily: fontData.fontFamily,
-                    fontFamilyFallback: fontData.fontFamilyFallback,
-                    fontWeight: fontData.fontWeight,
-                    textAlign: parseTextAlign(themeConfig.textAlign),
-                    letterSpacing: themeConfig.wordSpacing,
-                    color: effectiveTextColor,
-                    padding: HtmlPaddings.zero,
-                    margin: Margins.zero,
-                  ),
-                  "b": Style(
-                    fontFamily: boldFontData.fontFamily,
-                    fontFamilyFallback: boldFontData.fontFamilyFallback,
-                    fontWeight: boldFontData.fontWeight,
-                  ),
-                  "strong": Style(
-                    fontFamily: boldFontData.fontFamily,
-                    fontFamilyFallback: boldFontData.fontFamilyFallback,
-                    fontWeight: boldFontData.fontWeight,
-                  ),
-          "a": Style(
-            color: isEInk ? const Color(0xFF1A1A18) : Theme.of(context).colorScheme.primary,
-          ),
-          "tts-highlight": Style(
-            backgroundColor: Colors.transparent,
-            margin: Margins.zero,
-            padding: HtmlPaddings.zero,
-          ),
-          "p": Style(
-            margin: null,
-            textAlign: null,
-            color: effectiveTextColor,
-            backgroundColor: isEInk ? Colors.transparent : null,
-          ),
-          "div": Style(
-            margin: null,
-            padding: HtmlPaddings.zero,
-            textAlign: null,
-            color: effectiveTextColor,
-            backgroundColor: isEInk ? Colors.transparent : null,
-          ),
-          "section": Style(margin: Margins.zero, padding: HtmlPaddings.zero),
-          "article": Style(margin: Margins.zero, padding: HtmlPaddings.zero),
-          "main": Style(margin: Margins.zero, padding: HtmlPaddings.zero),
-          "span": Style(
-            color: effectiveTextColor,
-            backgroundColor: isEInk ? Colors.transparent : null,
-          ),
-          "h1": Style(
-            fontSize: FontSize(themeConfig.fontSize * ReaderTypographyMetrics.headingScale('h1')),
-            fontFamily: boldFontData.fontFamily,
-            fontFamilyFallback: boldFontData.fontFamilyFallback,
-            fontWeight: boldFontData.fontWeight,
-            margin: pagedOnlyMargin,
-            textAlign: null,
-            color: effectiveTextColor,
-            backgroundColor: isEInk ? Colors.transparent : null,
-          ),
-          "h2": Style(
-            fontSize: FontSize(themeConfig.fontSize * ReaderTypographyMetrics.headingScale('h2')),
-            fontFamily: boldFontData.fontFamily,
-            fontFamilyFallback: boldFontData.fontFamilyFallback,
-            fontWeight: boldFontData.fontWeight,
-            margin: pagedOnlyMargin,
-            textAlign: null,
-            color: effectiveTextColor,
-            backgroundColor: isEInk ? Colors.transparent : null,
-          ),
-          "h3": Style(
-            fontSize: FontSize(themeConfig.fontSize * ReaderTypographyMetrics.headingScale('h3')),
-            fontFamily: boldFontData.fontFamily,
-            fontFamilyFallback: boldFontData.fontFamilyFallback,
-            fontWeight: boldFontData.fontWeight,
-            margin: pagedOnlyMargin,
-            textAlign: null,
-            color: effectiveTextColor,
-            backgroundColor: isEInk ? Colors.transparent : null,
-          ),
-          "h4": Style(
-            fontSize: FontSize(themeConfig.fontSize * ReaderTypographyMetrics.headingScale('h4')),
-            fontFamily: boldFontData.fontFamily,
-            fontFamilyFallback: boldFontData.fontFamilyFallback,
-            fontWeight: boldFontData.fontWeight,
-            margin: pagedOnlyMargin,
-            textAlign: null,
-            color: effectiveTextColor,
-            backgroundColor: isEInk ? Colors.transparent : null,
-          ),
-          "h5": Style(
-            fontSize: FontSize(themeConfig.fontSize * ReaderTypographyMetrics.headingScale('h5')),
-            fontFamily: boldFontData.fontFamily,
-            fontFamilyFallback: boldFontData.fontFamilyFallback,
-            fontWeight: boldFontData.fontWeight,
-            margin: pagedOnlyMargin,
-            textAlign: null,
-            color: effectiveTextColor,
-            backgroundColor: isEInk ? Colors.transparent : null,
-          ),
-          "h6": Style(
-            fontSize: FontSize(themeConfig.fontSize * ReaderTypographyMetrics.headingScale('h6')),
-            fontFamily: boldFontData.fontFamily,
-            fontFamilyFallback: boldFontData.fontFamilyFallback,
-            fontWeight: boldFontData.fontWeight,
-            margin: pagedOnlyMargin,
-            textAlign: null,
-            color: effectiveTextColor,
-            backgroundColor: isEInk ? Colors.transparent : null,
-          ),
-          "blockquote": Style(margin: null, color: effectiveTextColor, backgroundColor: isEInk ? Colors.transparent : null),
-          "pre": Style(
-            fontFamily: "monospace",
-            fontFamilyFallback: const ["monospace"],
-            fontSize: FontSize(themeConfig.fontSize),
-            lineHeight: LineHeight(themeConfig.lineHeight),
-            margin: pagedOnlyMargin,
-            padding: HtmlPaddings.zero,
-            color: effectiveTextColor,
-            backgroundColor: isEInk ? Colors.transparent : null,
-          ),
-          "ul": Style(margin: pagedOnlyMargin, padding: HtmlPaddings.only(left: 24.0)),
-          "ol": Style(margin: pagedOnlyMargin, padding: HtmlPaddings.only(left: 24.0)),
-          "li": Style(
-            margin: Margins.only(bottom: 4.0),
-            color: effectiveTextColor,
-            backgroundColor: isEInk ? Colors.transparent : null,
-          ),
-          "img": Style(
-            width: Width(100, Unit.percent),
-            height: Height.auto(),
-            display: Display.block,
-            margin: Margins.only(bottom: 24.0),
-          ),
-          "image": Style(
-            width: Width(100, Unit.percent),
-            height: Height.auto(),
-            display: Display.block,
-            margin: Margins.only(bottom: 24.0),
-          ),
-          "svg": Style(
-            width: Width(100, Unit.percent),
-            height: Height.auto(),
-            display: Display.block,
-            margin: Margins.only(bottom: 24.0),
-          ),
-          "figure": Style(
-            margin: Margins.zero,
-            padding: HtmlPaddings.zero,
-            display: Display.block,
-            textAlign: TextAlign.center,
-          ),
-                },
+                style: PagedHtmlStyleContract.buildHtmlStyleMap(
+                  themeConfig: themeConfig,
+                  fontData: fontData,
+                  boldFontData: boldFontData,
+                  effectiveTextColor: effectiveTextColor,
+                  linkColor: isEInk
+                      ? const Color(0xFF1A1A18)
+                      : Theme.of(context).colorScheme.primary,
+                  isEInk: isEInk,
+                  isPaged: isPaged,
+                ),
               ),
             ),
           ),
@@ -726,7 +435,10 @@ div, p, blockquote, section, article {
     final mediaQuery = MediaQuery.of(context);
     final screenWidth = mediaQuery.size.width;
     final screenHeight = mediaQuery.size.height;
-    final maxHeight = screenHeight * 0.92;
+    final maxHeight = (widget.pageSlice != null && widget.availablePageHeight != null)
+        ? (widget.availablePageHeight! - PagedHtmlStyleContract.imageVerticalChrome)
+            .clamp(50.0, widget.availablePageHeight!)
+        : screenHeight * 0.92;
 
     return Center(
       child: Padding(
@@ -849,38 +561,11 @@ div, p, blockquote, section, article {
           final effectiveStyle = style.copyWith(
             wordSpacing: extraWs > 0 ? extraWs : null,
           );
-          if (ctx.node.nodes.isEmpty ||
-              (ctx.node.nodes.length == 1 && ctx.node.nodes.first is dom.Text)) {
-            return TextSpan(
-              text: ctx.node.text ?? '',
-              style: effectiveStyle,
-            );
-          }
-          final children = <InlineSpan>[];
-          for (final n in ctx.node.nodes) {
-            if (n is dom.Text) {
-              children.add(TextSpan(text: n.data, style: effectiveStyle));
-            } else if (n is dom.Element) {
-              final isItalic = n.localName == 'i' || n.localName == 'em';
-              final isBold = n.localName == 'b' || n.localName == 'strong';
-              final boldFont = isBold
-                  ? ReaderFontHelper.resolveBoldFont(
-                      themeConfig.fontFamily,
-                      themeConfig.fontWeight,
-                    )
-                  : null;
-              children.add(TextSpan(
-                text: n.text,
-                style: effectiveStyle.copyWith(
-                  fontStyle: isItalic ? FontStyle.italic : null,
-                  fontFamily: boldFont?.fontFamily,
-                  fontFamilyFallback: boldFont?.fontFamilyFallback,
-                  fontWeight: boldFont?.fontWeight,
-                ),
-              ));
-            }
-          }
-          return TextSpan(children: children, style: effectiveStyle);
+          return PagedHtmlStyleContract.buildPageSplitTailInlineSpan(
+            ctx.node,
+            effectiveStyle,
+            themeConfig,
+          );
         },
       ),
       TtsHighlightExtension.build(
