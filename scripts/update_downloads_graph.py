@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
 """
-Ferrous Reader — Automated Release Downloads Graph Generator
-Fetches live download counts from GitHub Releases API and updates assets/downloads-graph.svg
-in alignment with the Kindle Carta 1300 E-Ink Mode & Tactile Textures specification.
+Ferrous Reader — Release Downloads Chart Generator
+Fetches GitHub release download counts and writes a clean Kindle-inspired SVG
+chart to assets/downloads-graph.svg.
 """
 
+from collections import defaultdict
 import gzip
+from html import escape
 import json
+import math
 import os
+from pathlib import Path
+import re
 import ssl
 import sys
 import urllib.error
 import urllib.request
-from pathlib import Path
 
 REPO = os.environ.get("GITHUB_REPOSITORY", "JuanSoFly/Ferrous")
 API_URL = f"https://api.github.com/repos/{REPO}/releases"
+MAX_SERIES = 7
+SEMVER_MINOR_RE = re.compile(r"^v?(\d+)\.(\d+)")
+
 
 def fetch_releases():
     token = os.environ.get("GITHUB_TOKEN")
@@ -26,8 +33,7 @@ def fetch_releases():
     }
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    
-    # SSL context with fallback for local environments lacking root certificates
+
     try:
         ctx = ssl.create_default_context()
     except Exception:
@@ -40,14 +46,14 @@ def fetch_releases():
     while True:
         url = f"{API_URL}?per_page={per_page}&page={page}"
         req = urllib.request.Request(url, headers=headers)
-        
+
         try:
             try:
-                resp = urllib.request.urlopen(req, context=ctx)
+                resp = urllib.request.urlopen(req, context=ctx, timeout=20)
             except (ssl.SSLError, urllib.error.URLError):
                 ctx = ssl._create_unverified_context()
-                resp = urllib.request.urlopen(req, context=ctx)
-            
+                resp = urllib.request.urlopen(req, context=ctx, timeout=20)
+
             with resp:
                 raw = resp.read()
                 if resp.info().get("Content-Encoding") == "gzip":
@@ -57,9 +63,9 @@ def fetch_releases():
             print(f"Error fetching releases page {page}: {e}", file=sys.stderr)
             raise
 
-        if not isinstance(data, list) or len(data) == 0:
+        if not isinstance(data, list) or not data:
             break
-        
+
         all_releases.extend(data)
         if len(data) < per_page:
             break
@@ -67,371 +73,427 @@ def fetch_releases():
 
     return all_releases
 
+
 def compute_milestones(releases):
-    def get_dl(r):
-        return sum(a.get("download_count", 0) for a in r.get("assets", []))
-    
-    # Identify the true latest stable release (not a prerelease or draft)
+    def get_dl(release):
+        return sum(a.get("download_count", 0) for a in release.get("assets", []))
+
+    # Identify the latest published stable release (non-prerelease, non-draft)
     latest_stable_tag = None
-    for r in releases:
-        if not r.get("prerelease") and not r.get("draft"):
-            latest_stable_tag = r.get("tag_name")
+    for release in releases:
+        if not release.get("prerelease") and not release.get("draft"):
+            latest_stable_tag = release.get("tag_name")
             break
-    
+
     if not latest_stable_tag:
-        latest_stable_tag = releases[0].get("tag_name", "v1.4.0").split("-")[0] if releases else "v1.4.0"
+        latest_stable_tag = (
+            releases[0].get("tag_name", "v1.0.0").split("-")[0]
+            if releases
+            else "v1.0.0"
+        )
 
-    # Milestone groups: v1.0.0, v1.1.0, v1.2.x, v1.3.x, and v1.4.x (current stable series)
-    milestones = {
-        "v1.0.0": 0,
-        "v1.1.0": 0,
-        "v1.2.x": 0,
-        "v1.3.x": 0,
-        "v1.4.x": 0,
-    }
-
-    # Determine major.minor prefix of the current active milestone (e.g. "v1.4")
-    active_prefix = "v1.4"
-    if latest_stable_tag.startswith("v"):
-        parts = latest_stable_tag.split(".")
-        if len(parts) >= 2:
-            active_prefix = f"{parts[0]}.{parts[1]}"
-
-    for r in releases:
-        tag = r.get("tag_name", "")
-        dl = get_dl(r)
-        if tag.startswith("v1.0"):
-            milestones["v1.0.0"] += dl
-        elif tag.startswith("v1.1"):
-            milestones["v1.1.0"] += dl
-        elif tag.startswith("v1.2"):
-            milestones["v1.2.x"] += dl
-        elif tag.startswith("v1.3"):
-            milestones["v1.3.x"] += dl
-        elif tag.startswith(active_prefix) or tag.startswith("v1.4"):
-            milestones["v1.4.x"] += dl
+    # Dynamically group downloads by (major, minor) series
+    series_totals = defaultdict(int)
+    for release in releases:
+        tag = release.get("tag_name", "")
+        dl = get_dl(release)
+        match = SEMVER_MINOR_RE.match(tag)
+        if match:
+            key = (int(match.group(1)), int(match.group(2)))
         else:
-            milestones["v1.4.x"] += dl
+            key = (0, 0)
+        series_totals[key] += dl
 
-    d1 = milestones["v1.0.0"]
-    d2 = milestones["v1.1.0"]
-    d3 = milestones["v1.2.x"]
-    d4 = milestones["v1.3.x"]
-    d5 = milestones["v1.4.x"]
+    sorted_keys = sorted(series_totals.keys())
+    if not sorted_keys:
+        return {
+            "total": 0,
+            "latest_tag": latest_stable_tag,
+            "points": [
+                {
+                    "label": latest_stable_tag,
+                    "delta": 0,
+                    "prior": 0,
+                    "cumulative": 0,
+                    "is_latest": True,
+                }
+            ],
+        }
 
-    c1 = d1
-    c2 = c1 + d2
-    c3 = c2 + d3
-    c4 = c3 + d4
-    c5 = c4 + d5
-    total = c5
+    # Keep the most recent MAX_SERIES minor versions; roll older ones into prior base
+    prior_overflow = 0
+    if len(sorted_keys) > MAX_SERIES:
+        for old_key in sorted_keys[:-MAX_SERIES]:
+            prior_overflow += series_totals[old_key]
+        sorted_keys = sorted_keys[-MAX_SERIES:]
+
+    points = []
+    running = prior_overflow
+    for idx, (major, minor) in enumerate(sorted_keys):
+        is_latest = idx == len(sorted_keys) - 1
+        delta = series_totals[(major, minor)]
+        prior = running
+        running += delta
+        label = latest_stable_tag if is_latest else f"v{major}.{minor}"
+        points.append(
+            {
+                "label": label,
+                "delta": delta,
+                "prior": prior,
+                "cumulative": running,
+                "is_latest": is_latest,
+            }
+        )
 
     return {
-        "total": total,
+        "total": running,
         "latest_tag": latest_stable_tag,
-        "deltas": [d1, d2, d3, d4, d5],
-        "cumulatives": [c1, c2, c3, c4, c5]
+        "points": points,
     }
+
+
+def nice_axis_max(total, intervals=4):
+    """Return a clean human-readable Y-axis upper bound with headroom."""
+    target = max(total * 1.14, 40)
+    raw_step = target / intervals
+    magnitude = 10 ** math.floor(math.log10(raw_step))
+    normalized = raw_step / magnitude
+
+    for mult in (1, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10):
+        if normalized <= mult:
+            step = mult * magnitude
+            break
+    else:
+        step = 10 * magnitude
+
+    step_int = max(1, int(round(step)))
+    return step_int * intervals, step_int
+
+
+def build_rounded_top_bar_path(x, y, w, h, r=6):
+    """SVG path for a rectangle with rounded top corners and a crisp flat base."""
+    if h <= 0:
+        return ""
+    r = min(r, w / 2, h)
+    bottom = y + h
+    return (
+        f"M {x:.1f} {bottom:.1f} "
+        f"L {x:.1f} {y + r:.1f} "
+        f"Q {x:.1f} {y:.1f} {x + r:.1f} {y:.1f} "
+        f"L {x + w - r:.1f} {y:.1f} "
+        f"Q {x + w:.1f} {y:.1f} {x + w:.1f} {y + r:.1f} "
+        f"L {x + w:.1f} {bottom:.1f} Z"
+    )
+
 
 def generate_svg(data):
     total = data["total"]
-    c = data["cumulatives"]
-    d = data["deltas"]
     latest_tag = data["latest_tag"]
+    points = data["points"]
+    count = len(points)
 
-    # Maximum scale (at least 600, or rounded up to next 100)
-    max_scale = max(600, ((total + 99) // 100) * 100)
+    # Layout metrics (800 x 340 card)
+    width = 800
+    height = 340
+    plot_left = 74.0
+    plot_right = 764.0
+    plot_top = 108.0
+    plot_bottom = 268.0
+    plot_height = plot_bottom - plot_top
+
+    intervals = 4
+    max_scale, step = nice_axis_max(total, intervals=intervals)
+
     def to_y(val):
-        return round(285 - (val / float(max_scale)) * 180, 1)
+        return round(plot_bottom - (val / float(max_scale)) * plot_height, 1)
 
-    y1, y2, y3, y4, y5 = [to_y(val) for val in c]
-    
-    # Grid lines
-    g_150 = to_y(max_scale * 0.25)
-    g_300 = to_y(max_scale * 0.50)
-    g_450 = to_y(max_scale * 0.75)
-    g_600 = to_y(max_scale)
+    # Column geometry
+    slot = (plot_right - plot_left) / max(count, 1)
+    bar_w = round(min(54.0, slot * 0.42), 1)
+    coords = []
+    for i, pt in enumerate(points):
+        cx = round(plot_left + slot * (i + 0.5), 1)
+        cy = to_y(pt["cumulative"])
+        prior_y = to_y(pt["prior"])
+        coords.append(
+            {
+                **pt,
+                "cx": cx,
+                "cy": cy,
+                "prior_y": prior_y,
+                "bar_x": round(cx - bar_w / 2, 1),
+            }
+        )
 
-    lbl_150 = int(max_scale * 0.25)
-    lbl_300 = int(max_scale * 0.50)
-    lbl_450 = int(max_scale * 0.75)
-    lbl_600 = int(max_scale)
+    # Smooth horizontal-tangent cubic Bezier curve
+    curve_parts = [f"M {coords[0]['cx']:.1f} {coords[0]['cy']:.1f}"]
+    for prev, curr in zip(coords, coords[1:]):
+        mid_x = round((prev["cx"] + curr["cx"]) / 2, 1)
+        curve_parts.append(
+            f"C {mid_x:.1f} {prev['cy']:.1f}, {mid_x:.1f} {curr['cy']:.1f}, "
+            f"{curr['cx']:.1f} {curr['cy']:.1f}"
+        )
+    curve_d = " ".join(curve_parts)
+    area_d = (
+        f"M {coords[0]['cx']:.1f} {plot_bottom:.1f} "
+        f"L {coords[0]['cx']:.1f} {coords[0]['cy']:.1f} "
+        + " ".join(curve_parts[1:])
+        + f" L {coords[-1]['cx']:.1f} {plot_bottom:.1f} Z"
+    )
 
-    # Heights for stacked columns
-    h1 = round(285 - y1, 1)
-    h2 = round(285 - y2, 1)
-    h3 = round(285 - y3, 1)
-    h4 = round(285 - y4, 1)
-    h5 = round(285 - y5, 1)
+    # Gridlines & Y-axis labels
+    grid_lines = []
+    for i in range(1, intervals + 1):
+        val = step * i
+        gy = to_y(val)
+        grid_lines.append(
+            f'    <line x1="{plot_left:.0f}" y1="{gy:.1f}" x2="{plot_right:.0f}" y2="{gy:.1f}" class="grid-line" />\n'
+            f'    <text x="{plot_left - 12:.0f}" y="{gy + 3.5:.1f}" text-anchor="end" class="axis-label">{val:,}</text>'
+        )
+    grid_svg = "\n".join(grid_lines)
 
-    h2_prior = round(285 - y1, 1)
-    h2_delta = round(y1 - y2, 1)
+    # Clip paths & stacked columns
+    clip_defs = []
+    column_groups = []
+    for i, item in enumerate(coords):
+        bx = item["bar_x"]
+        cy = item["cy"]
+        prior_y = item["prior_y"]
+        total_h = round(plot_bottom - cy, 1)
+        prior_h = round(plot_bottom - prior_y, 1)
+        delta_h = round(prior_y - cy, 1)
 
-    h3_prior = round(285 - y2, 1)
-    h3_delta = round(y2 - y3, 1)
+        if total_h <= 0:
+            continue
 
-    h4_prior = round(285 - y3, 1)
-    h4_delta = round(y3 - y4, 1)
+        clip_id = f"bar-clip-{i}"
+        clip_path = build_rounded_top_bar_path(bx, cy, bar_w, total_h, r=6)
+        clip_defs.append(
+            f'    <clipPath id="{clip_id}">\n'
+            f'      <path d="{clip_path}" />\n'
+            f"    </clipPath>"
+        )
 
-    h5_prior = round(285 - y4, 1)
-    h5_delta = round(y4 - y5, 1)
+        delta_fill = "#1C1B18" if item["is_latest"] else "#C4BEB2"
+        rects = []
+        if prior_h > 0:
+            rects.append(
+                f'      <rect x="{bx:.1f}" y="{prior_y:.1f}" width="{bar_w:.1f}" height="{prior_h:.1f}" fill="#E6E2D8" />'
+            )
+        if delta_h > 0:
+            rects.append(
+                f'      <rect x="{bx:.1f}" y="{cy:.1f}" width="{bar_w:.1f}" height="{delta_h:.1f}" fill="{delta_fill}" />'
+            )
+            if not item["is_latest"]:
+                rects.append(
+                    f'      <rect x="{bx:.1f}" y="{cy:.1f}" width="{bar_w:.1f}" height="{delta_h:.1f}" fill="url(#ink-stipple)" />'
+                )
+        if prior_h > 2 and delta_h > 2:
+            rects.append(
+                f'      <line x1="{bx:.1f}" y1="{prior_y:.1f}" x2="{bx + bar_w:.1f}" y2="{prior_y:.1f}" stroke="#F7F5F0" stroke-width="1.5" />'
+            )
 
-    tag_y = round(y5 - 38, 1)
+        column_groups.append(
+            f'    <g clip-path="url(#{clip_id})">\n'
+            + "\n".join(rects)
+            + "\n    </g>"
+        )
 
-    svg_content = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 380" width="100%" height="100%" role="img" aria-labelledby="chart-title chart-desc">
-  <title id="chart-title">Ferrous Reader — Release Trajectory ({total}+ Cumulative Downloads)</title>
-  <desc id="chart-desc">Kindle Carta 1300 E-Ink styled halftone chart showing cumulative GitHub release downloads across versions v1.0.0 ({c[0]}), v1.1.0 ({c[1]}), v1.2.x ({c[2]}), v1.3.x ({c[3]}), and {latest_tag} Stable ({total}+).</desc>
+    clips_svg = "\n".join(clip_defs)
+    columns_svg = "\n".join(column_groups)
+
+    # Data point markers, value labels, and X-axis labels
+    node_elements = []
+    for item in coords:
+        cx = item["cx"]
+        cy = item["cy"]
+        label = escape(item["label"])
+        cum_str = f"{item['cumulative']:,}"
+        delta_str = f"+{item['delta']:,}"
+
+        if item["is_latest"]:
+            marker = (
+                f'    <circle cx="{cx:.1f}" cy="{cy:.1f}" r="5" fill="#181715" stroke="#F7F5F0" stroke-width="2.5" />'
+            )
+            val_cls = "value-label value-label-latest"
+            ver_cls = "version-label version-label-latest"
+            delta_cls = "delta-label delta-label-latest"
+        else:
+            marker = (
+                f'    <circle cx="{cx:.1f}" cy="{cy:.1f}" r="4" fill="#F7F5F0" stroke="#181715" stroke-width="2" />'
+            )
+            val_cls = "value-label"
+            ver_cls = "version-label"
+            delta_cls = "delta-label"
+
+        node_elements.append(
+            f"{marker}\n"
+            f'    <text x="{cx:.1f}" y="{cy - 12.5:.1f}" text-anchor="middle" class="{val_cls}">{cum_str}</text>\n'
+            f'    <text x="{cx:.1f}" y="291" text-anchor="middle" class="{ver_cls}">{label}</text>\n'
+            f'    <text x="{cx:.1f}" y="308" text-anchor="middle" class="{delta_cls}">{delta_str}</text>'
+        )
+    nodes_svg = "\n".join(node_elements)
+
+    # Latest version pill sizing (right-aligned at x = 764)
+    safe_tag = escape(latest_tag)
+    pill_w = max(62, int(len(latest_tag) * 7.6 + 26))
+    pill_x = int(plot_right - pill_w)
+
+    desc_summary = ", ".join(f"{p['label']} ({p['cumulative']:,})" for p in points)
+
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="100%" height="100%" role="img" aria-labelledby="chart-title chart-desc">
+  <title id="chart-title">Ferrous Reader Downloads ({total:,} total)</title>
+  <desc id="chart-desc">Cumulative GitHub release downloads for Ferrous Reader: {escape(desc_summary)}.</desc>
 
   <defs>
-    <!-- Physical Halftone Dot Scrims (Kindle Carta 1300 E-Ink Specification) -->
-    <pattern id="halftone-dense" width="4" height="4" patternUnits="userSpaceOnUse">
-      <circle cx="2" cy="2" r="0.95" fill="#1A1A18" fill-opacity="0.22" />
+    <linearGradient id="area-fade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#181715" stop-opacity="0.065" />
+      <stop offset="100%" stop-color="#181715" stop-opacity="0" />
+    </linearGradient>
+
+    <pattern id="ink-stipple" width="4" height="4" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="0.55" fill="#181715" fill-opacity="0.16" />
     </pattern>
 
-    <pattern id="halftone-light" width="5" height="5" patternUnits="userSpaceOnUse">
-      <circle cx="2.5" cy="2.5" r="0.8" fill="#1A1A18" fill-opacity="0.14" />
-    </pattern>
-
-    <!-- Carry-over Base Volume (Lighter Halftone) -->
-    <pattern id="halftone-base" width="4.5" height="4.5" patternUnits="userSpaceOnUse">
-      <circle cx="2.25" cy="2.25" r="0.75" fill="#1A1A18" fill-opacity="0.15" />
-    </pattern>
-
-    <!-- Per-Milestone Delta Cap (Denser Halftone) -->
-    <pattern id="halftone-delta" width="3.5" height="3.5" patternUnits="userSpaceOnUse">
-      <circle cx="1.75" cy="1.75" r="1.0" fill="#1A1A18" fill-opacity="0.34" />
-    </pattern>
-
-    <pattern id="halftone-column-active" width="3.5" height="3.5" patternUnits="userSpaceOnUse">
-      <circle cx="1.75" cy="1.75" r="1.1" fill="#1A1A18" fill-opacity="0.44" />
-    </pattern>
-
-    <!-- Fine Laid Paper Wire Ribs (Tactile Linen / Archival Book Paper) -->
-    <pattern id="laid-ribs" width="40" height="5.5" patternUnits="userSpaceOnUse">
-      <line x1="0" y1="5" x2="40" y2="5" stroke="#9E9A90" stroke-width="0.5" stroke-opacity="0.22" />
-    </pattern>
-
-    <!-- Deckle Fiber Micro-Noise (0.04 Opacity Fractal Grain) -->
-    <filter id="carta-grain" x="0%" y="0%" width="100%" height="100%">
-      <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="4" result="noise" />
-      <feColorMatrix type="matrix" values="0 0 0 0 0.102  0 0 0 0 0.102  0 0 0 0 0.094  0 0 0 0.04 0" result="coloredNoise" />
-      <feComposite operator="over" in="coloredNoise" in2="SourceGraphic" />
-    </filter>
+{clips_svg}
   </defs>
 
   <style>
-    .eink-bg {{ fill: #EAE6DF; }}
-    .eink-surface-secondary {{ fill: #E0DCD3; }}
-    .carbon-ink {{ fill: #1A1A18; }}
-    .secondary-ink {{ fill: #3D3C38; }}
-    .hairline-ink {{ stroke: #9E9A90; }}
-    .leader-line {{ stroke: #C2BEB4; }}
-    
-    .serif-title {{ font-family: "Iowan Old Style", "Palatino Linotype", "Georgia", "Times New Roman", serif; font-size: 16px; font-weight: 700; letter-spacing: 0.5px; fill: #1A1A18; }}
-    .serif-subtitle {{ font-family: "Iowan Old Style", "Palatino Linotype", "Georgia", "Times New Roman", serif; font-size: 12px; font-style: italic; fill: #3D3C38; }}
-    .category-eyebrow {{ font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 9.5px; font-weight: 700; letter-spacing: 1.5px; fill: #3D3C38; text-transform: uppercase; }}
-    
-    .ledger-num {{ font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 11.5px; font-weight: 700; }}
-    .axis-num {{ font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 10px; font-weight: 600; fill: #4A4945; }}
-    .legend-label {{ font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 9px; font-weight: 600; fill: #3D3C38; letter-spacing: 0.5px; }}
-    .version-title {{ font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; font-weight: 700; fill: #1A1A18; }}
-    .milestone-desc {{ font-family: "Iowan Old Style", "Georgia", "Times New Roman", serif; font-size: 10.5px; font-style: italic; fill: #3D3C38; }}
-    .delta-badge {{ font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 9.5px; font-weight: 600; fill: #1A1A18; }}
-    .colophon-text {{ font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 9px; font-weight: 600; letter-spacing: 1.2px; fill: #4A4945; text-transform: uppercase; }}
+    .card-bg {{ fill: #F7F5F0; stroke: #E2DDD3; stroke-width: 1; }}
+    .grid-line {{ stroke: #E7E3DA; stroke-width: 1; }}
+    .baseline {{ stroke: #CFCAC0; stroke-width: 1.2; }}
+
+    .brand-title {{
+      font-family: "Iowan Old Style", "Georgia", "Cambria", serif;
+      font-size: 13.5px;
+      font-weight: 600;
+      fill: #6E6A62;
+    }}
+    .hero-num {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      fill: #181715;
+      font-variant-numeric: tabular-nums;
+    }}
+    .hero-unit {{
+      font-size: 14px;
+      font-weight: 400;
+      letter-spacing: 0;
+      fill: #7A766E;
+    }}
+    .pill-text {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      fill: #F7F5F0;
+    }}
+    .legend-text {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 11px;
+      font-weight: 500;
+      fill: #6E6A62;
+    }}
+    .axis-label {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 11px;
+      font-weight: 500;
+      fill: #8A857C;
+      font-variant-numeric: tabular-nums;
+    }}
+    .value-label {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 11.5px;
+      font-weight: 600;
+      fill: #4A4843;
+      font-variant-numeric: tabular-nums;
+      paint-order: stroke;
+      stroke: #F7F5F0;
+      stroke-width: 4px;
+      stroke-linejoin: round;
+    }}
+    .value-label-latest {{
+      font-size: 12.5px;
+      font-weight: 700;
+      fill: #181715;
+    }}
+    .version-label {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 12px;
+      font-weight: 600;
+      fill: #3E3C37;
+    }}
+    .version-label-latest {{
+      font-weight: 700;
+      fill: #181715;
+    }}
+    .delta-label {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 10.5px;
+      font-weight: 500;
+      fill: #8A857C;
+      font-variant-numeric: tabular-nums;
+    }}
+    .delta-label-latest {{
+      font-weight: 600;
+      fill: #181715;
+    }}
   </style>
 
-  <!-- 1. Primary Kindle Carta 1300 Paper Surface + Dark-Mode Safe Outer Bezel -->
-  <rect width="800" height="380" rx="4" fill="#EAE6DF" />
-  <rect x="2" y="2" width="796" height="376" rx="3" class="eink-bg" stroke="#1A1A18" stroke-width="2" filter="url(#carta-grain)" />
+  <!-- Card Surface -->
+  <rect x="0.5" y="0.5" width="{width - 1}" height="{height - 1}" rx="16" class="card-bg" />
 
-  <!-- 2. Tactile Book Laid Ribs Layer -->
-  <rect x="2" y="2" width="796" height="376" rx="3" fill="url(#laid-ribs)" />
+  <!-- Header -->
+  <g>
+    <text x="36" y="42" class="brand-title">Ferrous Reader</text>
+    <text x="36" y="73" class="hero-num">{total:,} <tspan class="hero-unit">downloads</tspan></text>
 
-  <!-- 3. Inner Architectural Hairline Rule (1px #9E9A90) -->
-  <rect x="8" y="8" width="784" height="364" rx="2" fill="none" stroke="#9E9A90" stroke-width="1" />
-
-  <!-- ==================== HEADER SECTION ==================== -->
-  <g transform="translate(24, 22)">
-    <!-- Eyebrow Tag -->
-    <text x="0" y="11" class="category-eyebrow">Kindle Carta 1300 E-Ink Mode • Halftone Ledger</text>
-    
-    <!-- Title & Subtitle -->
-    <text x="0" y="30" class="serif-title">FERROUS READER — RELEASE TRAJECTORY</text>
-    <text x="0" y="45" class="serif-subtitle">Cumulative package distribution &amp; milestone velocity across GitHub releases</text>
-
-    <!-- Total Downloads Inverted Stamp -->
-    <g transform="translate(500, 6)">
-      <rect x="0" y="0" width="132" height="30" rx="1.5" fill="#1A1A18" />
-      <rect x="2" y="2" width="128" height="26" rx="1" fill="none" stroke="#EAE6DF" stroke-width="0.8" />
-      <text x="66" y="19" text-anchor="middle" class="ledger-num" fill="#EAE6DF">{total} DOWNLOADS</text>
+    <!-- Active Release Pill -->
+    <g transform="translate({pill_x}, 29)">
+      <rect x="0" y="0" width="{pill_w}" height="24" rx="12" fill="#181715" />
+      <text x="{pill_w / 2:.1f}" y="16" text-anchor="middle" class="pill-text">{safe_tag}</text>
     </g>
 
-    <!-- Active Release Carta Stamp -->
-    <g transform="translate(642, 6)">
-      <rect x="0" y="0" width="114" height="30" rx="1.5" fill="#E0DCD3" stroke="#1A1A18" stroke-width="1.5" />
-      <rect x="0" y="0" width="114" height="30" rx="1.5" fill="url(#halftone-light)" />
-      <text x="57" y="19" text-anchor="middle" class="ledger-num" fill="#1A1A18">{latest_tag} STABLE</text>
+    <!-- Minimal Legend (right-aligned to plot_right=764) -->
+    <g transform="translate(0, 71)">
+      <rect x="652" y="-8" width="9" height="9" rx="2.5" fill="#1C1B18" />
+      <text x="666" y="0" class="legend-text">New</text>
+
+      <rect x="706" y="-8" width="9" height="9" rx="2.5" fill="#E6E2D8" stroke="#D5D0C5" stroke-width="0.75" />
+      <text x="764" y="0" text-anchor="end" class="legend-text">Previous</text>
     </g>
   </g>
 
-  <!-- Letterpress Double Divider Rule -->
-  <line x1="20" y1="78" x2="780" y2="78" stroke="#1A1A18" stroke-width="1.5" />
-  <line x1="20" y1="81" x2="780" y2="81" stroke="#9E9A90" stroke-width="0.8" />
-
-  <!-- ==================== INLINE KEY / LEGEND ==================== -->
-  <g transform="translate(68, 94)">
-    <rect x="0" y="-7" width="12" height="8" fill="#D5D0C5" stroke="#1A1A18" stroke-width="0.8" />
-    <rect x="0" y="-7" width="12" height="8" fill="url(#halftone-delta)" />
-    <text x="17" y="0" class="legend-label">RELEASE SURGE [+DELTA]</text>
-
-    <rect x="168" y="-7" width="12" height="8" fill="#E0DCD3" stroke="#1A1A18" stroke-width="0.8" />
-    <rect x="168" y="-7" width="12" height="8" fill="url(#halftone-base)" />
-    <text x="185" y="0" class="legend-label">PRIOR CUMULATIVE BASE</text>
-  </g>
-
-  <!-- ==================== GRAPH PLOT AREA ==================== -->
-  <!-- Y-Axis Grid Lines & Numbers (Scale: 0 to {max_scale}, Baseline y=285, Top y=105) -->
+  <!-- Y-Axis Grid -->
   <g>
-    <!-- {lbl_600} -->
-    <line x1="68" y1="{g_600}" x2="755" y2="{g_600}" class="leader-line" stroke-dasharray="2, 3" stroke-width="1" />
-    <text x="58" y="{g_600 + 4}" text-anchor="end" class="axis-num">{lbl_600}</text>
-
-    <!-- {lbl_450} -->
-    <line x1="68" y1="{g_450}" x2="755" y2="{g_450}" class="leader-line" stroke-dasharray="2, 3" stroke-width="1" />
-    <text x="58" y="{g_450 + 4}" text-anchor="end" class="axis-num">{lbl_450}</text>
-
-    <!-- {lbl_300} -->
-    <line x1="68" y1="{g_300}" x2="755" y2="{g_300}" class="leader-line" stroke-dasharray="2, 3" stroke-width="1" />
-    <text x="58" y="{g_300 + 4}" text-anchor="end" class="axis-num">{lbl_300}</text>
-
-    <!-- {lbl_150} -->
-    <line x1="68" y1="{g_150}" x2="755" y2="{g_150}" class="leader-line" stroke-dasharray="2, 3" stroke-width="1" />
-    <text x="58" y="{g_150 + 4}" text-anchor="end" class="axis-num">{lbl_150}</text>
+{grid_svg}
+    <text x="{plot_left - 12:.0f}" y="{plot_bottom + 3.5:.1f}" text-anchor="end" class="axis-label">0</text>
   </g>
 
-  <!-- Shaded Halftone Scrim Under Curve (Rendered behind columns for clean contrast) -->
-  <path d="M 145 285
-           L 145 {y1}
-           C 215 {y1}, 215 {y2}, 285 {y2}
-           C 355 {y2}, 355 {y3}, 425 {y3}
-           C 495 {y3}, 495 {y4}, 565 {y4}
-           C 635 {y4}, 635 {y5}, 705 {y5}
-           L 705 285 Z"
-        fill="url(#halftone-dense)" />
+  <!-- Subtle Area Wash -->
+  <path d="{area_d}" fill="url(#area-fade)" />
 
-  <!-- ==================== STACKED HALFTONE COLUMNS ==================== -->
-  <!-- v1.0.0 (Total={c[0]}, Delta=+{d[0]}, y={y1}, h={h1}) -->
+  <!-- Stacked Columns -->
   <g>
-    <rect x="116" y="{y1}" width="58" height="{h1}" fill="#D5D0C5" stroke="#1A1A18" stroke-width="1" />
-    <rect x="116" y="{y1}" width="58" height="{h1}" fill="url(#halftone-delta)" />
+{columns_svg}
   </g>
 
-  <!-- v1.1.0 (Total={c[1]}, Prior={c[0]} [h={h2_prior}], Delta=+{d[1]} [h={h2_delta}], y={y2}) -->
+  <!-- Baseline -->
+  <line x1="{plot_left:.0f}" y1="{plot_bottom:.1f}" x2="{plot_right:.0f}" y2="{plot_bottom:.1f}" class="baseline" />
+
+  <!-- Trend Curve -->
+  <path d="{curve_d}" fill="none" stroke="#F7F5F0" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="{curve_d}" fill="none" stroke="#181715" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Data Points & Labels -->
   <g>
-    <rect x="256" y="{y2}" width="58" height="{h2}" fill="#E0DCD3" stroke="#1A1A18" stroke-width="1" />
-    <rect x="256" y="{y1}" width="58" height="{h2_prior}" fill="url(#halftone-base)" />
-    <rect x="256" y="{y2}" width="58" height="{h2_delta}" fill="#D5D0C5" stroke="#1A1A18" stroke-width="1" />
-    <rect x="256" y="{y2}" width="58" height="{h2_delta}" fill="url(#halftone-delta)" />
+{nodes_svg}
   </g>
-
-  <!-- v1.2.x (Total={c[2]}, Prior={c[1]} [h={h3_prior}], Delta=+{d[2]} [h={h3_delta}], y={y3}) -->
-  <g>
-    <rect x="396" y="{y3}" width="58" height="{h3}" fill="#E0DCD3" stroke="#1A1A18" stroke-width="1" />
-    <rect x="396" y="{y2}" width="58" height="{h3_prior}" fill="url(#halftone-base)" />
-    <rect x="396" y="{y3}" width="58" height="{h3_delta}" fill="#D5D0C5" stroke="#1A1A18" stroke-width="1" />
-    <rect x="396" y="{y3}" width="58" height="{h3_delta}" fill="url(#halftone-delta)" />
-  </g>
-
-  <!-- v1.3.x (Total={c[3]}, Prior={c[2]} [h={h4_prior}], Delta=+{d[3]} [h={h4_delta}], y={y4}) -->
-  <g>
-    <rect x="536" y="{y4}" width="58" height="{h4}" fill="#E0DCD3" stroke="#1A1A18" stroke-width="1" />
-    <rect x="536" y="{y3}" width="58" height="{h4_prior}" fill="url(#halftone-base)" />
-    <rect x="536" y="{y4}" width="58" height="{h4_delta}" fill="#D5D0C5" stroke="#1A1A18" stroke-width="1" />
-    <rect x="536" y="{y4}" width="58" height="{h4_delta}" fill="url(#halftone-delta)" />
-  </g>
-
-  <!-- {latest_tag} (Active Stable Column: Total={c[4]}, Prior={c[3]} [h={h5_prior}], Delta=+{d[4]} [h={h5_delta}], y={y5}) -->
-  <g>
-    <rect x="676" y="{y5}" width="58" height="{h5}" fill="#E0DCD3" stroke="#1A1A18" stroke-width="1.8" />
-    <rect x="676" y="{y4}" width="58" height="{h5_prior}" fill="url(#halftone-base)" />
-    <rect x="676" y="{y5}" width="58" height="{h5_delta}" fill="#D5D0C5" stroke="#1A1A18" stroke-width="1" />
-    <rect x="676" y="{y5}" width="58" height="{h5_delta}" fill="url(#halftone-column-active)" />
-    <!-- Top solid carbon cap for latest delta (+{d[4]}) -->
-    <rect x="676" y="{y5}" width="58" height="3.5" fill="#1A1A18" />
-  </g>
-
-  <!-- 0 Baseline (Solid Carbon Rule placed over bar bottoms for crisp alignment) -->
-  <line x1="68" y1="285" x2="755" y2="285" stroke="#1A1A18" stroke-width="1.8" />
-  <text x="58" y="289" text-anchor="end" class="axis-num">0</text>
-
-  <!-- ==================== MAIN TRAJECTORY CURVE ==================== -->
-  <!-- Paper halo behind curve so line reads clearly across bar edges -->
-  <path d="M 145 {y1}
-           C 215 {y1}, 215 {y2}, 285 {y2}
-           C 355 {y2}, 355 {y3}, 425 {y3}
-           C 495 {y3}, 495 {y4}, 565 {y4}
-           C 635 {y4}, 635 {y5}, 705 {y5}"
-        fill="none" stroke="#EAE6DF" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" />
-
-  <!-- Solid Carbon Ink Trajectory Rule (Monotone Cubic Bezier) -->
-  <path d="M 145 {y1}
-           C 215 {y1}, 215 {y2}, 285 {y2}
-           C 355 {y2}, 355 {y3}, 425 {y3}
-           C 495 {y3}, 495 {y4}, 565 {y4}
-           C 635 {y4}, 635 {y5}, 705 {y5}"
-        fill="none" stroke="#1A1A18" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
-
-  <!-- ==================== MILESTONE NODES & LABELS ==================== -->
-  <!-- v1.0.0 -->
-  <circle cx="145" cy="{y1}" r="5" fill="#EAE6DF" stroke="#1A1A18" stroke-width="2" />
-  <text x="145" y="{y1 - 13}" text-anchor="middle" class="ledger-num" fill="#1A1A18">{c[0]}</text>
-  <text x="145" y="303" text-anchor="middle" class="version-title">v1.0.0</text>
-  <text x="145" y="316" text-anchor="middle" class="milestone-desc">Launch</text>
-  <text x="145" y="329" text-anchor="middle" class="delta-badge">[+{d[0]}]</text>
-
-  <!-- v1.1.0 -->
-  <circle cx="285" cy="{y2}" r="5" fill="#EAE6DF" stroke="#1A1A18" stroke-width="2" />
-  <text x="285" y="{y2 - 13}" text-anchor="middle" class="ledger-num" fill="#1A1A18">{c[1]}</text>
-  <text x="285" y="303" text-anchor="middle" class="version-title">v1.1.0</text>
-  <text x="285" y="316" text-anchor="middle" class="milestone-desc">PDFium &amp; TTS</text>
-  <text x="285" y="329" text-anchor="middle" class="delta-badge">[+{d[1]}]</text>
-
-  <!-- v1.2.x -->
-  <circle cx="425" cy="{y3}" r="5" fill="#EAE6DF" stroke="#1A1A18" stroke-width="2" />
-  <text x="425" y="{y3 - 13}" text-anchor="middle" class="ledger-num" fill="#1A1A18">{c[2]}</text>
-  <text x="425" y="303" text-anchor="middle" class="version-title">v1.2.x</text>
-  <text x="425" y="316" text-anchor="middle" class="milestone-desc">Library &amp; E-Ink</text>
-  <text x="425" y="329" text-anchor="middle" class="delta-badge">[+{d[2]}]</text>
-
-  <!-- v1.3.x -->
-  <circle cx="565" cy="{y4}" r="5" fill="#EAE6DF" stroke="#1A1A18" stroke-width="2" />
-  <text x="565" y="{y4 - 13}" text-anchor="middle" class="ledger-num" fill="#1A1A18">{c[3]}</text>
-  <text x="565" y="303" text-anchor="middle" class="version-title">v1.3.x</text>
-  <text x="565" y="316" text-anchor="middle" class="milestone-desc">DOM &amp; CBR</text>
-  <text x="565" y="329" text-anchor="middle" class="delta-badge">[+{d[3]}]</text>
-
-  <!-- v1.4.0 (Active Stable Highlight Marker) -->
-  <circle cx="705" cy="{y5}" r="10.5" fill="#EAE6DF" fill-opacity="0.7" stroke="#1A1A18" stroke-width="1.2" stroke-dasharray="2, 2" />
-  <circle cx="705" cy="{y5}" r="5.5" fill="#1A1A18" />
-  
-  <!-- Inverted Callout Tag for Current Milestone -->
-  <g transform="translate(675, {tag_y})">
-    <rect x="0" y="0" width="60" height="20" rx="1.5" fill="#1A1A18" />
-    <polygon points="26,20 34,20 30,24" fill="#1A1A18" />
-    <text x="30" y="14" text-anchor="middle" class="ledger-num" fill="#EAE6DF">{total}+</text>
-  </g>
-  <text x="705" y="303" text-anchor="middle" class="version-title">{latest_tag}</text>
-  <text x="705" y="316" text-anchor="middle" class="milestone-desc">Safe Paging</text>
-  <text x="705" y="329" text-anchor="middle" class="delta-badge">★ [+{d[4]}] Stable</text>
-
-  <!-- ==================== FOOTER COLOPHON ==================== -->
-  <line x1="20" y1="346" x2="780" y2="346" stroke="#9E9A90" stroke-width="0.8" />
-  <text x="400" y="364" text-anchor="middle" class="colophon-text">
-    Kindle Carta 1300 E-Paper Specification • Zero-Telemetry Offline Persistence • GitHub.com/JuanSoFly/Ferrous
-  </text>
 </svg>
 """
-    return svg_content
+
 
 def main():
     repo_root = Path(__file__).resolve().parent.parent
@@ -445,11 +507,13 @@ def main():
         sys.exit(1)
 
     data = compute_milestones(releases)
-    print(f"Calculated metrics: Total={data['total']}, Latest Tag={data['latest_tag']}, Deltas={data['deltas']}")
+    summary = ", ".join(f"{p['label']}=+{p['delta']}" for p in data["points"])
+    print(f"Calculated metrics: Total={data['total']}, Latest={data['latest_tag']} ({summary})")
 
     new_svg = generate_svg(data)
     target_svg.write_text(new_svg, encoding="utf-8")
     print(f"Updated {target_svg} successfully.")
+
 
 if __name__ == "__main__":
     main()

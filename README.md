@@ -5,7 +5,7 @@
 <h1 align="center">Ferrous Reader</h1>
 
 <p align="center">
-  <strong>A high-performance offline document and book reader for Android, built with Flutter and Rust.</strong>
+  <strong>A fast, offline book and document reader for Android, built with Flutter and Rust.</strong>
 </p>
 
 <p align="center">
@@ -56,7 +56,7 @@
   </a>
 </p>
 
-Precompiled Android packages (APKs) are available on the [GitHub Releases](https://github.com/JuanSoFly/Ferrous/releases/latest) page, or install directly with automated updates via [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/JuanSoFly/Ferrous):
+Download precompiled Android APKs from [GitHub Releases](https://github.com/JuanSoFly/Ferrous/releases/latest), or install with automatic updates via [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/JuanSoFly/Ferrous):
 
 | Architecture | Target Devices | Release Asset Pattern | Download |
 | :--- | :--- | :--- | :--- |
@@ -65,108 +65,136 @@ Precompiled Android packages (APKs) are available on the [GitHub Releases](https
 | **`x86_64`** | Android emulators & ChromeOS | `ferrous-v*-x86_64.apk` | [**Latest x86_64 APK**](https://github.com/JuanSoFly/Ferrous/releases/latest) |
 
 > [!TIP]
-> If you are unsure which build your phone requires, choose **`arm64-v8a`**, which works on virtually all modern Android devices.
+> Not sure which build to pick? Choose **`arm64-v8a`**—it works on almost all modern Android phones.
 
 > [!NOTE]
-> **Verifying Release Integrity:**
-> Every GitHub Release includes an official `SHA256SUMS.txt` manifest as well as individual `.sha256` checksum files. You can verify that your downloaded package matches the official build using:
+> **Verify downloads:** Every release includes `SHA256SUMS.txt` and `.sha256` checksum files:
 > ```bash
-> # Verify integrity with the checksum manifest
 > sha256sum -c SHA256SUMS.txt
 >
-> # Or verify build provenance with the GitHub CLI (Sigstore attestation)
-> gh attestation verify ferrous-v1.4.4-arm64-v8a.apk --repo JuanSoFly/Ferrous
+> # Or verify build provenance via GitHub CLI
+> gh attestation verify ferrous-v1.4.7-arm64-v8a.apk --repo JuanSoFly/Ferrous
 > ```
-> *(F-Droid packaging metadata is also tracked in [`fdroid/com.juansofly.ferrous.yml`](fdroid/com.juansofly.ferrous.yml) for repository inclusion).*
+> *(F-Droid metadata is tracked in [`fdroid/com.juansofly.ferrous.yml`](fdroid/com.juansofly.ferrous.yml)).*
 
 ---
 
 ## Overview
 
-Ferrous Reader is an open-source, offline-first mobile reading application designed for speed, minimal resource consumption, and granular typography control. By combining a reactive **Flutter** front-end (`package:ferrous`) with a high-throughput **Rust** engine (`crate:rust_lib_ferrous`) via `flutter_rust_bridge` (v2), Ferrous offloads computationally intensive workloads—such as PDFium rendering, full-storage indexing, archive decompression, and sentence tokenization—to background native threads, keeping UI animations and page interactions fluid at 120Hz.
+Ferrous Reader is an open-source, offline-first reader for Android built for speed and clean typography. It pairs a **Flutter** UI with a **Rust** engine via `flutter_rust_bridge`, running heavy work—PDF rendering, storage scanning, archive extraction, and text processing—on background native threads for smooth 120Hz reading.
 
 > [!NOTE]
-> Ferrous is fully offline. It operates with zero telemetry, zero analytics, and persists all library metadata, reading locations, themes, and annotations locally on the device using Hive.
+> Ferrous is 100% offline with zero telemetry or analytics. Your library, progress, themes, and notes stay locally on your device.
 
 ---
 
 ## App Walkthrough
 
-Experience Ferrous Reader's tactile 120Hz interface, native typography engine, and seamless offline library management:
-
-| 01. Offline Library & Carousel | 02. Reflowable EPUB Typography | 03. Realistic 3D Page Turn |
-| :---: | :---: | :---: |
-| <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="220" alt="Offline Library" /> | <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="220" alt="EPUB Typography" /> | <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/3.png" width="220" alt="3D Page Turn" /> |
-| **Instant Library Indexing**<br/>Parallel Rust `walkdir` storage scan, "Continue Reading" shelf, and format filtering. | **Native Non-WebView Engine**<br/>Reflowable text in native Flutter widgets with custom margins and book textures. | **120 FPS Physics Curl**<br/>Hardware-accelerated page curls with dynamic lighting and ambient shadow simulation. |
-
-| 04. Rich In-Text Annotations | 05. Annotations Hub | 06. Synchronized Text-to-Speech | 07. Custom Collections |
-| :---: | :---: | :---: | :---: |
-| <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="200" alt="Annotations" /> | <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/5.png" width="200" alt="Annotations Hub" /> | <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/6.png" width="200" alt="Synchronized TTS" /> | <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/7.png" width="200" alt="Collections" /> |
-| **5-Color Highlighter**<br/>Yellow, coral, green, blue, and purple highlighting with instant note attachments. | **Centralized Notes Store**<br/>Global review hub organizing all quotes, notes, and chapter bookmarks locally. | **Non-Blocking TTS**<br/>Sentence lock tracking with floating audio controls running on native worker threads. | **Android SAF Storage**<br/>Scoped storage compliant directory mapping and custom reading shelf organization. |
+<table>
+  <thead>
+    <tr>
+      <th width="25%" align="center">Library</th>
+      <th width="25%" align="center">Filter &amp; Sort</th>
+      <th width="25%" align="center">Collections</th>
+      <th width="25%" align="center">Reading</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="25%" align="center" valign="top"><img src="assets/screenshots/library.png" width="195" alt="Library" /></td>
+      <td width="25%" align="center" valign="top"><img src="assets/screenshots/organize-settings.png" width="195" alt="Filter and Sort" /></td>
+      <td width="25%" align="center" valign="top"><img src="assets/screenshots/collections.png" width="195" alt="Collections" /></td>
+      <td width="25%" align="center" valign="top"><img src="assets/screenshots/reading.png" width="195" alt="Reading" /></td>
+    </tr>
+    <tr>
+      <td width="25%" align="center" valign="top">Multi-theme shelves for books &amp; comics with progress badges.</td>
+      <td width="25%" align="center" valign="top">Filter by 9 formats or unread, sort, and switch grid or list views.</td>
+      <td width="25%" align="center" valign="top">Group books into custom shelves with counts and quick access.</td>
+      <td width="25%" align="center" valign="top">3D page turns, chapter drawer, and paged or scroll modes.</td>
+    </tr>
+    <tr>
+      <th width="25%" align="center">Typography</th>
+      <th width="25%" align="center">Themes &amp; Paper</th>
+      <th width="25%" align="center">Annotations</th>
+      <th width="25%" align="center">Text-to-Speech</th>
+    </tr>
+    <tr>
+      <td width="25%" align="center" valign="top"><img src="assets/screenshots/book-tweaks.png" width="195" alt="Typography" /></td>
+      <td width="25%" align="center" valign="top"><img src="assets/screenshots/themes.png" width="195" alt="Themes and Paper" /></td>
+      <td width="25%" align="center" valign="top"><img src="assets/screenshots/annotation.png" width="195" alt="Annotations" /></td>
+      <td width="25%" align="center" valign="top"><img src="assets/screenshots/text-to-speech.png" width="195" alt="Text-to-Speech" /></td>
+    </tr>
+    <tr>
+      <td width="25%" align="center" valign="top">Tune fonts, weight, spacing, alignment, margins &amp; hyphenation.</td>
+      <td width="25%" align="center" valign="top">8 color palettes paired with 9 realistic paper textures.</td>
+      <td width="25%" align="center" valign="top">5-color or E-Ink highlights &amp; notes grouped by book.</td>
+      <td width="25%" align="center" valign="top">Tap any word to listen with speed, styles &amp; auto-advance.</td>
+    </tr>
+  </tbody>
+</table>
 
 ---
 
 ## Key Features
 
-- **Screen-Fitted Paging Engine**: `SafeScreenPaginator` partitions reflowable EPUB, MOBI/AZW, and TXT chapters into viewport-fitted `PageSlice` units using paragraph budgeting and dynamic text measurement. `EpubPagedViewer`, `MobiPagedViewer`, and `TxtPagedViewer` use pure screen-sized `PageView.builder` widgets for both horizontal and vertical reading modes, with seamless chapter boundary swapping.
-- **Precision Typography & Offset Resolution**: Stateless `TextOffsetResolver` and centralized `ReaderTypographyMetrics` guarantee mathematical parity between layout measurement and rendering, mapping screen taps directly to exact character offsets for instant bookmarks, notes, and sentence-synchronized Text-to-Speech (TTS).
-- **Tactile Paper Textures & Book Crease**: 8 authentic paper textures (Japanese Washi, Vintage Parchment, Fine Laid Linen, Deckle Rag Folio, Heavy Kraft, Slate Ledger, Obsidian Velvet, Natural Paper) paired with realistic 3D book spine crease shadow simulation.
-- **Realistic 3D Page Turn & Curl**: Realistic physics curl (`RealisticPageTurn` and `AppleBooksPageCurl`) with hardware-accelerated shaders, ambient shadow simulation, and dynamic lighting.
-- **Split View / Dual Reader Screen**: Side-by-side reading (`SplitReaderScreen`) for comparing two books or studying dual documents with an adjustable split divider and quick document swap.
-- **Kindle Carta 1300 E-Ink Mode**: High-contrast monochrome theme with physical halftone scrims (GPU `ImageShader`), mechanical slider controls, and 0ms instant page transitions.
-- **Hardware-Accelerated PDF Engine**: Powered by Google PDFium via `pdfium-render`, generating thread-safe native texture bitmaps directly for continuous scrolling, rapid page flipping, and automatic whitespace detection.
-- **Native Comic & Manga Reader**: Direct Rust JPEG decoding (`jpeg-decoder`) with zero-cost chunk conversions, streaming ZIP/RAR (`unrar-rs`) extraction with pure-Rust crypto, interactive scrubber, and adaptive edge-color letterboxing.
-- **Synchronized Text-to-Speech (TTS)**: Multi-threaded text segmentation with sentence-lock tracking, 3 customizable highlight styles (`softPill`, `underline`, `classicClean`), adjustable speech rate and pitch, and non-blocking background workers.
-- **Instant Dictionary Lookup**: Built-in word definitions via the Free Dictionary API directly from the reader text selection toolbar.
-- **Blazing Fast File Indexing**: Scans device storage and Android Scoped Storage (SAF) trees in seconds via parallel directory traversal in Rust (`walkdir`).
-- **Privacy-First Offline Architecture**: Zero telemetry, zero analytics, private local Hive database persistence, and built-in diagnostic logging with clipboard export for frictionless bug reporting.
+- **Screen-Fitted Paging**: Fits EPUB, MOBI/AZW, and TXT chapters cleanly to your screen in horizontal or vertical paged modes, plus continuous scroll.
+- **Typography & Paper Themes**: Customizable fonts, spacing, and margins with 8 color palettes, 9 realistic paper textures, and subtle book spine shading.
+- **3D Page Turn**: Smooth page-curl animations alongside slide and instant page transitions.
+- **Split View**: Read two books or documents side by side with an adjustable divider and quick swap.
+- **E-Ink Mode**: High-contrast monochrome reading theme with instant page turns.
+- **Fast PDF Engine**: Powered by Google PDFium for crisp rendering, quick page flipping, text selection, and automatic margin cropping.
+- **Comic & Manga Reader**: Direct CBZ, CBR, ZIP, and RAR support with smooth zooming and adaptive edge colors.
+- **Text-to-Speech (TTS)**: Sentence-synced narration with customizable highlight styles, speed, and pitch.
+- **Instant Dictionary**: Look up word definitions directly from the text selection menu.
+- **Fast Local Scanning**: Indexes books across device folders and Android storage trees in seconds.
+- **Private & Offline**: Zero telemetry, zero analytics, local Hive storage, and built-in diagnostic log export.
 
 ---
 
 ## Spatial Dimensions
 
-Ferrous introduces **Spatial Dimensions**—5 distinct structural and aesthetic archetypes that transform navigation, layout density, and interface geometry across the entire application:
+Switch between 5 built-in interface layouts that adapt navigation and library presentation:
 
-| Dimension | Navigation Style | Library Presentation | Design Characteristics |
+| Dimension | Navigation | Library View | Style |
 | :--- | :--- | :--- | :--- |
-| **Modernist** | Bottom Glassmorphic Bar | Staggered Masonry Grid | Contemporary fluid design with soft rounded cards and standard navigation. |
-| **Floating Island** | Detached Capsule Dock | Bento Showcase & Hero | Translucent floating pill dock, organic squircles, and magazine-style bento cards. |
-| **Cyber Terminal** | Top Command HUD | Monospace Telemetry | Sharp industrial geometry, monospace data chips, ASCII meters, and open bottom view. |
-| **Athenaeum** | Classical Ribbon Navigation | Embossed Index Spines | Library card catalog layout with authentic leather spine textures and Roman markers. |
-| **Compact Slate** | Micro Dock | Zero-Shadow List | Flat, ultra-dense single-row list designed for distraction-free reading and fast browsing. |
+| **Modernist** | Bottom Glass Bar | Masonry Grid | Soft rounded cards with familiar bottom navigation. |
+| **Floating Island** | Floating Pill Dock | Bento Cards | Detached translucent dock with magazine-style cards. |
+| **Cyber Terminal** | Top Command Bar | Compact Data View | Crisp geometric layout with monospace accents. |
+| **Athenaeum** | Top Ribbon | Book Spine Catalog | Classic library catalog feel with index markers. |
+| **Compact Slate** | Micro Dock | Dense List | Flat, minimal list built for quick browsing. |
 
 ---
 
 ## Supported Formats
 
-| Format | Parsing Engine | Rendering Pipeline | TTS Support | Capabilities |
+| Format | Parser | Renderer | TTS | Highlights |
 | :--- | :--- | :--- | :---: | :--- |
-| **PDF** (`.pdf`) | Rust (`pdfium-render`) | Native texture bitmaps | Yes | Fast page flipping, text selection, TTS extraction, continuous scroll, whitespace detection |
-| **EPUB** (`.epub`) | Dart (`epubx`) + Rust cover extractor | Native Flutter widgets (`SafeScreenPaginator`, `flutter_html`) | Yes | Screen-fitted paged reading, custom typography, dynamic hyphenation, CSS themes |
-| **MOBI / AZW / AZW3** (`.mobi`, `.azw`, `.azw3`) | Rust PalmDOC/PDB engine (`rust_lib_ferrous`) | Native Flutter widgets (`SafeScreenPaginator`, `flutter_html`) | Yes | Chapter navigation, embedded images, metadata extraction, paged & continuous modes |
-| **Comic & Manga Archives** (`.cbz`, `.cbr`, `.zip`, `.rar`) | Rust (`zip`, `unrar-rs`, `jpeg-decoder`) | Canvas image stream | No | Streaming archive extraction, direct Rust JPEG decoding, pinch-to-zoom, adaptive edge colors |
-| **Plain Text** (`.txt`) | Rust (`txt`) | Rich HTML & layout widgets | Yes | Auto encoding detection (`chardetng`, `encoding_rs`), formatted indentation, lists |
-| **Word Documents** (`.docx`) | Rust (`docx-rs`) | Structured HTML widgets | Yes | Document flow, paragraph formatting, and styled table layouts |
+| **PDF** (`.pdf`) | Rust (`pdfium-render`) | Native bitmaps | Yes | Fast page flipping, text selection, continuous scroll, auto margin trim |
+| **EPUB** (`.epub`) | Dart (`epubx`) + Rust covers | Native Flutter widgets | Yes | Paged & scroll reading, custom typography, hyphenation, CSS themes |
+| **MOBI / AZW / AZW3** (`.mobi`, `.azw`, `.azw3`) | Rust PalmDOC/PDB | Native Flutter widgets | Yes | Chapters, embedded images, metadata, paged & scroll modes |
+| **Comics & Manga** (`.cbz`, `.cbr`, `.zip`, `.rar`) | Rust (`zip`, `unrar-rs`, `jpeg-decoder`) | Canvas image stream | No | Streaming archive loading, direct JPEG decoding, pinch-to-zoom |
+| **Plain Text** (`.txt`) | Rust (`chardetng`, `encoding_rs`) | Native layout widgets | Yes | Automatic encoding detection, clean paragraph formatting |
+| **Word** (`.docx`) | Rust (`docx-rs`) | Native layout widgets | Yes | Paragraph styling and formatted tables |
 
 ---
 
 ## Architecture
 
-Ferrous utilizes a hybrid boundary model where Flutter handles UI composition, state presentation, and gestures, while Rust manages high-throughput, latency-critical operations.
+Flutter handles UI, layout, and gestures, while Rust runs compute-heavy file and rendering tasks on background threads.
 
 ```mermaid
 flowchart LR
-    UI["Flutter Frontend<br/>(package:ferrous / UI Isolate)"]
-    FFI["flutter_rust_bridge v2<br/>(FFI Transport)"]
-    RUST["Rust Native Engine<br/>(crate:rust_lib_ferrous / tokio)"]
+    UI["Flutter Frontend<br/>(UI Isolate)"]
+    FFI["flutter_rust_bridge v2<br/>(FFI)"]
+    RUST["Rust Engine<br/>(tokio)"]
 
-    PDF["PDFium Engine<br/>(PDF Rendering)"]
+    PDF["PDFium<br/>(PDF Rendering)"]
     SCAN["walkdir<br/>(Storage Scanner)"]
-    PARSERS["Format Decoders<br/>(PalmDOC, CBZ, CBR, DOCX, TXT)"]
+    PARSERS["Format Decoders<br/>(MOBI, CBZ, CBR, DOCX, TXT)"]
     TTS["TTS Pipeline<br/>(Text Segmentation)"]
 
     UI <===>|"Type-Safe FFI"| FFI
-    FFI <===>|"Async Worker Tasks"| RUST
+    FFI <===>|"Async Workers"| RUST
 
     RUST --> PDF
     RUST --> SCAN
@@ -176,35 +204,26 @@ flowchart LR
 
 ### Separation of Concerns
 
-- **Flutter (Frontend)**:
-  - Material 3 user interface with dynamic theme switching and 5 spatial layout dimensions.
-  - Screen-fitted paged reader and continuous scroll modes backed by `SafeScreenPaginator`.
-  - Hive NoSQL database for instant bookmarking, reading progress tracking, and collection management.
-  - Text selection toolbar with annotation highlighting, notes, and instant dictionary lookups.
-- **Rust (Backend)**:
-  - Multi-threaded, non-blocking I/O operations powered by `tokio`.
-  - PDFium binding management with safe, asynchronous document loading and page caching.
-  - Direct JPEG decoding and zero-copy archive decompression (`zip`, `unrar-rs` with pure-Rust crypto).
-  - Text segmentation and tokenization for sentence-level TTS highlighting across reflowable formats.
-  - Automated character encoding detection (`chardetng` and `encoding_rs`) for plain text files.
+- **Flutter (Frontend)**: Material 3 UI, 5 layout dimensions, paged and continuous readers, local Hive storage, annotations, and dictionary lookup.
+- **Rust (Backend)**: Async I/O with `tokio`, PDFium rendering and caching, streaming ZIP/RAR and JPEG decoding, TTS sentence segmentation, and text encoding detection.
 
 ---
 
 ## Technical Specifications
 
-| Component | Technology | Role & Details |
+| Component | Technology | Details |
 | :--- | :--- | :--- |
-| **Target OS** | Android 7.0+ (API Level 24+) | Compile SDK 36; supports `arm64-v8a`, `armeabi-v7a`, `x86_64` |
-| **Frontend Framework** | Flutter 3.44+ (Dart SDK ^3.5.4) | `package:ferrous`: Material 3 UI, custom renderers, gesture recognizers |
-| **Backend Engine** | Rust 1.80+ (2021 Edition) | `crate:rust_lib_ferrous`: High-performance compute engine and file I/O |
-| **FFI Layer** | `flutter_rust_bridge` 2.11.1 | Auto-generated, type-safe foreign function interface |
-| **PDF Renderer** | Google PDFium (`pdfium-render` 0.8.37) | Native C++ rendering via dynamic binary loading (`libpdfium.so`) |
-| **Comic & Archive Engine** | `zip` 2.2, `unrar-rs` 0.15.0, `jpeg-decoder` 0.3 | Zero-copy streaming decompression with pure-Rust crypto and direct JPEG decoding |
-| **Text Processing** | `chardetng`, `encoding_rs`, `hyphenatorx` | Auto encoding detection and multilingual hyphenation dictionary |
-| **Binary Optimization** | Fat LTO (`lto = "fat"`), strip symbols, panic=abort | Aggressive dead-code elimination, minimized APK binary footprint |
-| **Database** | Hive (`hive_flutter` 1.1.0) | Fast, lightweight embedded key-value document store |
-| **Concurrency** | `tokio` (Rust) | Multi-worker thread pool executing off the UI isolate |
-| **File Access** | Android SAF + Rust `walkdir` | Scoped storage compliance (`androidx.documentfile`) with rapid recursive traversal |
+| **Target OS** | Android 7.0+ (API 24+) | Compile SDK 36; `arm64-v8a`, `armeabi-v7a`, `x86_64` |
+| **Frontend** | Flutter 3.44+ (Dart ^3.5.4) | Material 3 UI, custom readers, gesture handling |
+| **Backend** | Rust 1.80+ (2021 Edition) | Native file parsing, indexing, and rendering |
+| **FFI** | `flutter_rust_bridge` 2.11.1 | Type-safe Dart–Rust bindings |
+| **PDF Engine** | Google PDFium (`pdfium-render` 0.8.37) | Dynamic native library (`libpdfium.so`) |
+| **Archives** | `zip` 2.2, `unrar-rs` 0.15.0, `jpeg-decoder` 0.3 | Streaming extraction and direct JPEG decoding |
+| **Text** | `chardetng`, `encoding_rs`, `hyphenatorx` | Encoding detection and multilingual hyphenation |
+| **Build Profile** | Fat LTO, stripped symbols, `panic = "abort"` | Smaller release APK footprint |
+| **Storage** | Hive (`hive_flutter` 1.1.0) | Local embedded key-value store |
+| **Concurrency** | `tokio` | Multi-threaded background workers |
+| **File Access** | Android SAF + Rust `walkdir` | Scoped storage support with fast directory scans |
 
 ---
 
@@ -302,9 +321,9 @@ flutter build apk --split-per-abi --release --obfuscate --split-debug-info=build
 ```
 
 Outputs are generated in `build/app/outputs/flutter-apk/`:
-- `ferrous-v1.4.4-arm64-v8a.apk` (modern 64-bit devices)
-- `ferrous-v1.4.4-armeabi-v7a.apk` (legacy 32-bit devices)
-- `ferrous-v1.4.4-x86_64.apk` (emulators & ChromeOS)
+- `ferrous-v1.4.7-arm64-v8a.apk` (modern 64-bit devices)
+- `ferrous-v1.4.7-armeabi-v7a.apk` (legacy 32-bit devices)
+- `ferrous-v1.4.7-x86_64.apk` (emulators & ChromeOS)
 
 ### Android App Bundle (AAB)
 
@@ -367,16 +386,16 @@ flutter_rust_bridge_codegen generate
 
 ### Diagnostic Logging & Issue Reporting
 
-If you encounter unexpected errors or format parsing issues:
+If you hit an unexpected error or file parsing issue:
 
-1. Open **Settings > Diagnostic Logs** inside the app to inspect the runtime trace.
-2. Select **Feedback / Report Issue** to copy the sanitized diagnostic stack directly to your clipboard.
-3. Paste the diagnostic trace into the [GitHub Issues](https://github.com/JuanSoFly/Ferrous/issues) report template for expedited triage.
+1. Open **Settings > Diagnostic Logs** in the app to view the logs.
+2. Tap **Feedback / Report Issue** to copy the diagnostic log to your clipboard.
+3. Paste it into a [GitHub Issue](https://github.com/JuanSoFly/Ferrous/issues).
 
 ---
 
 <p align="center">
   <a href="https://github.com/JuanSoFly/Ferrous/releases">
-    <img src="assets/downloads-graph.svg" alt="Ferrous Reader Release Download Trends" width="760" />
+    <img src="assets/downloads-graph.svg" alt="Ferrous Reader Downloads" width="760" />
   </a>
 </p>
