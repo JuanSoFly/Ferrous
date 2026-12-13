@@ -1,3 +1,12 @@
+## [1.4.7-alpha.3] - 2026-12-13
+
+### Added
+- **Shared annotation color palette (`AnnotationColorPalette`).** Added centralized standard and E-Ink annotation color swatches with contrast-aware resolution helpers.
+
+### Changed
+- **Updated annotation UI for E-Ink & palette consistency.** Refactored `AnnotationDialog`, `AnnotationDetailSheet`, and `AnnotationsHubScreen` to use `AnnotationColorPalette`.
+- **Aligned reader annotation rendering.** Updated `ReaderScreen`, `HtmlReaderScreen`, `EpubContentViewer`, `MobiContentViewer`, and `TxtContentViewer` to support the updated annotation color resolution and reader interactions.
+
 ## [1.4.7-alpha.2] - 2026-12-13
 
 ### Added

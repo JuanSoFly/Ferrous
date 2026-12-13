@@ -1,6 +1,7 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
+import 'package:ferrous/core/utils/annotation_color_palette.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 
 class AnnotationDialog extends StatefulWidget {
@@ -23,19 +24,12 @@ class _AnnotationDialogState extends State<AnnotationDialog> {
   late final TextEditingController _noteController;
   late int _selectedColor;
 
-  final List<int> _colors = const [
-    0xFFFFF176, // Yellow
-    0xFFFF8A80, // Red
-    0xFF81C784, // Green
-    0xFF64B5F6, // Blue
-    0xFFBA68C8, // Purple
-  ];
-
   @override
   void initState() {
     super.initState();
     _noteController = TextEditingController(text: widget.initialNote ?? '');
-    _selectedColor = widget.initialColor ?? _colors.first;
+    _selectedColor =
+        widget.initialColor ?? AnnotationColorPalette.standardColors.first;
   }
 
   @override
@@ -55,18 +49,12 @@ class _AnnotationDialogState extends State<AnnotationDialog> {
     final isEInk = currentTheme == AppTheme.eInk;
 
     final colorOptions = isEInk
-        ? const [
-            0xFFD5D0C5, // Halftone Highlight
-            0xFFE0DCD3, // Secondary Paper
-            0xFFC2BEB4, // Leader Line
-            0xFF9E9A90, // Hairline
-            0xFF1A1A18, // Carbon Ink
-          ]
-        : _colors;
+        ? AnnotationColorPalette.eInkColors
+        : AnnotationColorPalette.standardColors;
 
-    final activeColor = isEInk && !_colors.contains(_selectedColor) && !colorOptions.contains(_selectedColor)
-        ? 0xFFD5D0C5
-        : _selectedColor;
+    final activeColor = isEInk
+        ? AnnotationColorPalette.resolveEInkColor(_selectedColor)
+        : AnnotationColorPalette.resolveStandardColor(_selectedColor);
 
     return AlertDialog(
       backgroundColor: isEInk ? const Color(0xFFEAE6DF) : null,
@@ -91,14 +79,28 @@ class _AnnotationDialogState extends State<AnnotationDialog> {
             Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: isEInk ? const Color(0xFFE0DCD3) : Colors.grey.withValues(alpha: 0.1),
+                color: isEInk
+                    ? Color(activeColor)
+                    : Color(activeColor).withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(isEInk ? 2 : 0),
                 border: isEInk
-                    ? const Border(
-                        left: BorderSide(color: Color(0xFF1A1A18), width: 3),
-                        top: BorderSide(color: Color(0xFF9E9A90), width: 1),
-                        right: BorderSide(color: Color(0xFF9E9A90), width: 1),
-                        bottom: BorderSide(color: Color(0xFF9E9A90), width: 1),
+                    ? Border(
+                        left: BorderSide(
+                          color: AnnotationColorPalette.eInkLeftBarFor(activeColor),
+                          width: 3.5,
+                        ),
+                        top: const BorderSide(
+                          color: AnnotationColorPalette.eInkBorderMuted,
+                          width: 1,
+                        ),
+                        right: const BorderSide(
+                          color: AnnotationColorPalette.eInkBorderMuted,
+                          width: 1,
+                        ),
+                        bottom: const BorderSide(
+                          color: AnnotationColorPalette.eInkBorderMuted,
+                          width: 1,
+                        ),
                       )
                     : Border(left: BorderSide(color: Color(activeColor), width: 4)),
               ),
@@ -107,7 +109,7 @@ class _AnnotationDialogState extends State<AnnotationDialog> {
                 style: isEInk
                     ? GoogleFonts.robotoSlab(
                         fontStyle: FontStyle.italic,
-                        color: const Color(0xFF1A1A18),
+                        color: AnnotationColorPalette.eInkForegroundFor(activeColor),
                       )
                     : const TextStyle(fontStyle: FontStyle.italic),
                 maxLines: 3,
@@ -176,6 +178,13 @@ class _AnnotationDialogState extends State<AnnotationDialog> {
                         width: isSelected ? 2.5 : 1,
                       ),
                     ),
+                    child: isSelected && isEInk
+                        ? Icon(
+                            Icons.check,
+                            size: 16,
+                            color: AnnotationColorPalette.eInkForegroundFor(color),
+                          )
+                        : null,
                   ),
                 );
               }).toList(),

@@ -107,19 +107,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return Stack(
       children: [
         readerWidget,
-        Positioned(
-          left: 16,
-          right: 16,
-          top: kToolbarHeight + 8,
-          child: SafeArea(
-            bottom: false,
-            child: Center(
-              child: _PeekingBanner(
-                jump: jump,
-                onBack: () => Navigator.of(context).maybePop(),
-                onReadHere: _unlockAndMoveProgressHere,
-              ),
-            ),
+        Positioned.fill(
+          child: _DraggablePeekingOverlay(
+            jump: jump,
+            onBack: () => Navigator.of(context).maybePop(),
+            onReadHere: _unlockAndMoveProgressHere,
           ),
         ),
       ],
@@ -156,16 +148,69 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 }
 
-class _PeekingBanner extends StatelessWidget {
+class _DraggablePeekingOverlay extends StatefulWidget {
   final AnnotationPreviewJump jump;
   final VoidCallback onBack;
   final VoidCallback onReadHere;
 
-  const _PeekingBanner({
+  const _DraggablePeekingOverlay({
     required this.jump,
     required this.onBack,
     required this.onReadHere,
   });
+
+  @override
+  State<_DraggablePeekingOverlay> createState() =>
+      _DraggablePeekingOverlayState();
+}
+
+class _DraggablePeekingOverlayState extends State<_DraggablePeekingOverlay> {
+  final GlobalKey _widgetKey = GlobalKey();
+  Offset? _position;
+  bool _isCollapsed = false;
+
+  Offset _clampPosition(
+    Offset raw,
+    BoxConstraints constraints,
+    EdgeInsets padding,
+  ) {
+    final size = _widgetKey.currentContext?.size ??
+        (_isCollapsed ? const Size(40, 40) : const Size(220, 38));
+    final minX = padding.left + 8.0;
+    final maxX =
+        (constraints.maxWidth - padding.right - size.width - 8.0).clamp(minX, double.infinity);
+    final minY = padding.top + 8.0;
+    final maxY =
+        (constraints.maxHeight - padding.bottom - size.height - 8.0).clamp(minY, double.infinity);
+    return Offset(
+      raw.dx.clamp(minX, maxX),
+      raw.dy.clamp(minY, maxY),
+    );
+  }
+
+  void _toggleCollapsed(BoxConstraints constraints, EdgeInsets padding) {
+    setState(() {
+      _isCollapsed = !_isCollapsed;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _position == null) return;
+      final clamped = _clampPosition(_position!, constraints, padding);
+      if (clamped != _position) {
+        setState(() {
+          _position = clamped;
+        });
+      }
+    });
+  }
+
+  Offset _currentTopLeft(BoxConstraints constraints, EdgeInsets padding) {
+    final size = _widgetKey.currentContext?.size ??
+        (_isCollapsed ? const Size(40, 40) : const Size(220, 38));
+    return Offset(
+      constraints.maxWidth - padding.right - size.width - 8.0,
+      constraints.maxHeight - padding.bottom - size.height - 8.0,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -175,75 +220,188 @@ class _PeekingBanner extends StatelessWidget {
       currentTheme = context.watch<AppTheme?>();
     } catch (_) {}
     final isEInk = currentTheme == AppTheme.eInk;
+    final padding = MediaQuery.paddingOf(context);
 
-    final label = jump.savedSectionIndex == jump.targetChapterIndex
-        ? 'Peeking annotation • Progress locked'
-        : 'Peeking Ch. ${jump.targetChapterIndex + 1} • Saved: Ch. ${jump.savedSectionIndex + 1}';
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final clampedPos = _position != null
+            ? _clampPosition(_position!, constraints, padding)
+            : null;
 
-    return Material(
-      elevation: isEInk ? 0 : 4,
-      color: isEInk
-          ? const Color(0xFFEAE6DF)
-          : theme.colorScheme.inverseSurface.withValues(alpha: 0.94),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(isEInk ? 4 : 24),
-        side: isEInk
-            ? const BorderSide(color: Color(0xFF1A1A18), width: 1.5)
-            : BorderSide.none,
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.visibility_outlined,
-              size: 16,
-              color: isEInk
-                  ? const Color(0xFF1A1A18)
-                  : theme.colorScheme.onInverseSurface,
-            ),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: isEInk
-                      ? const Color(0xFF1A1A18)
-                      : theme.colorScheme.onInverseSurface,
+        final bgColor = isEInk
+            ? const Color(0xFFEAE6DF)
+            : theme.colorScheme.inverseSurface.withValues(alpha: 0.94);
+        final fgColor = isEInk
+            ? const Color(0xFF1A1A18)
+            : theme.colorScheme.onInverseSurface;
+        final actionColor = isEInk
+            ? const Color(0xFF1A1A18)
+            : theme.colorScheme.inversePrimary;
+
+        final label = widget.jump.savedSectionIndex == widget.jump.targetChapterIndex
+            ? 'Peeking'
+            : 'Ch.${widget.jump.targetChapterIndex + 1} · Saved ${widget.jump.savedSectionIndex + 1}';
+
+        final child = GestureDetector(
+          key: _widgetKey,
+          behavior: HitTestBehavior.opaque,
+          onPanStart: (_) {
+            _position ??= _clampPosition(
+              _currentTopLeft(constraints, padding),
+              constraints,
+              padding,
+            );
+          },
+          onPanUpdate: (details) {
+            setState(() {
+              final base = _position ?? _currentTopLeft(constraints, padding);
+              _position = _clampPosition(
+                base + details.delta,
+                constraints,
+                padding,
+              );
+            });
+          },
+          child: _isCollapsed
+              ? Material(
+                  elevation: isEInk ? 0 : 4,
+                  color: bgColor,
+                  shape: isEInk
+                      ? RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(4),
+                          side: const BorderSide(
+                            color: Color(0xFF1A1A18),
+                            width: 1.5,
+                          ),
+                        )
+                      : const CircleBorder(),
+                  child: InkWell(
+                    customBorder: isEInk
+                        ? RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(4),
+                          )
+                        : const CircleBorder(),
+                    onTap: () => _toggleCollapsed(constraints, padding),
+                    child: SizedBox(
+                      width: 40,
+                      height: 40,
+                      child: Tooltip(
+                        message: 'Show peeking controls',
+                        child: Icon(
+                          Icons.visibility_outlined,
+                          size: 20,
+                          color: fgColor,
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              : Material(
+                  elevation: isEInk ? 0 : 4,
+                  color: bgColor,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(isEInk ? 4 : 20),
+                    side: isEInk
+                        ? const BorderSide(
+                            color: Color(0xFF1A1A18),
+                            width: 1.5,
+                          )
+                        : BorderSide.none,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () => _toggleCollapsed(constraints, padding),
+                          child: Padding(
+                            padding: const EdgeInsets.all(4),
+                            child: Tooltip(
+                              message: 'Hide to eye icon',
+                              child: Icon(
+                                Icons.visibility_off_outlined,
+                                size: 16,
+                                color: fgColor,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          label,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: fgColor,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        TextButton(
+                          onPressed: widget.onBack,
+                          style: TextButton.styleFrom(
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            foregroundColor: actionColor,
+                          ),
+                          child: const Text(
+                            'Back',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: widget.onReadHere,
+                          style: TextButton.styleFrom(
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            foregroundColor: actionColor,
+                          ),
+                          child: const Text(
+                            'Read here',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
+        );
+
+        return Stack(
+          children: [
+            if (clampedPos != null)
+              Positioned(
+                left: clampedPos.dx,
+                top: clampedPos.dy,
+                child: child,
+              )
+            else
+              Positioned(
+                right: padding.right + 8.0,
+                bottom: padding.bottom + 8.0,
+                child: child,
               ),
-            ),
-            const SizedBox(width: 8),
-            TextButton(
-              onPressed: onBack,
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                foregroundColor: isEInk
-                    ? const Color(0xFF1A1A18)
-                    : theme.colorScheme.inversePrimary,
-              ),
-              child: const Text('Back', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-            ),
-            TextButton(
-              onPressed: onReadHere,
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                foregroundColor: isEInk
-                    ? const Color(0xFF1A1A18)
-                    : theme.colorScheme.inversePrimary,
-              ),
-              child: const Text('Read here', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-            ),
           ],
-        ),
-      ),
+        );
+      },
     );
   }
 }

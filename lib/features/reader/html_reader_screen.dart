@@ -10,6 +10,7 @@ import 'package:html/parser.dart' as html_parser;
 import 'package:uuid/uuid.dart';
 import 'package:ferrous/core/models/annotation.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/utils/annotation_color_palette.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
 import 'package:ferrous/data/services/book_file_resolver.dart';
@@ -951,17 +952,15 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                   builder: (ctx) {
                     final text = ctx.node.text ?? '';
                     final id = ctx.attributes['data-id'] ?? '';
-                    AppTheme? currentTheme;
-                    try {
-                      currentTheme = context.watch<AppTheme?>();
-                    } catch (_) {}
-                    final isEInk = currentTheme == AppTheme.eInk;
                     final colorVal = int.tryParse(ctx.attributes['data-color'] ?? '') ?? 0xFFFFF176;
-                    final color = isEInk ? const Color(0xFFD5D0C5) : Color(colorVal);
+                    final resolvedVal = isEInk
+                        ? AnnotationColorPalette.resolveEInkColor(colorVal)
+                        : AnnotationColorPalette.resolveStandardColor(colorVal);
+                    final color = Color(resolvedVal);
                     final style = ctx.style?.generateTextStyle() ?? const TextStyle();
                     final highlightStyle = style.copyWith(
-                      backgroundColor: isEInk ? const Color(0xFFD5D0C5) : color.withValues(alpha: 0.35),
-                      color: isEInk ? const Color(0xFF1A1A18) : null,
+                      backgroundColor: isEInk ? color : color.withValues(alpha: 0.35),
+                      color: isEInk ? AnnotationColorPalette.eInkForegroundFor(resolvedVal) : null,
                     );
 
                     void handleTap() {

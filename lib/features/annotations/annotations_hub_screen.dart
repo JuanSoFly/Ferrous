@@ -5,6 +5,7 @@ import 'package:ferrous/core/constants/app_constants.dart';
 import 'package:ferrous/core/models/annotation.dart';
 import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/core/models/book_format.dart';
+import 'package:ferrous/core/utils/annotation_color_palette.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
 import 'package:ferrous/features/annotations/annotation_detail_sheet.dart';
@@ -236,8 +237,9 @@ class _AnnotationsHubScreenState extends State<AnnotationsHubScreen> {
   Widget _buildAnnotationItem(BuildContext context, Annotation annotation, Book book, {required bool isEInk}) {
     final theme = Theme.of(context);
     final highlightColor = annotation.color != 0
-        ? Color(annotation.color)
+        ? Color(AnnotationColorPalette.resolveStandardColor(annotation.color))
         : theme.colorScheme.primary;
+    final eInkColorVal = AnnotationColorPalette.resolveEInkColor(annotation.color);
 
     return InkWell(
       onTap: () {
@@ -257,14 +259,17 @@ class _AnnotationsHubScreenState extends State<AnnotationsHubScreen> {
           children: [
             Container(
               decoration: BoxDecoration(
-                color: isEInk ? const Color(0xFFE0DCD3) : highlightColor.withValues(alpha: 0.12),
+                color: isEInk ? Color(eInkColorVal) : highlightColor.withValues(alpha: 0.12),
                 borderRadius: BorderRadius.circular(isEInk ? 2 : AppRadius.sm),
                 border: isEInk
-                    ? const Border(
-                        left: BorderSide(color: Color(0xFF1A1A18), width: 3.0),
-                        top: BorderSide(color: Color(0xFF9E9A90), width: 1.0),
-                        right: BorderSide(color: Color(0xFF9E9A90), width: 1.0),
-                        bottom: BorderSide(color: Color(0xFF9E9A90), width: 1.0),
+                    ? Border(
+                        left: BorderSide(
+                          color: AnnotationColorPalette.eInkLeftBarFor(eInkColorVal),
+                          width: 3.0,
+                        ),
+                        top: const BorderSide(color: Color(0xFF9E9A90), width: 1.0),
+                        right: const BorderSide(color: Color(0xFF9E9A90), width: 1.0),
+                        bottom: const BorderSide(color: Color(0xFF9E9A90), width: 1.0),
                       )
                     : Border(
                         left: BorderSide(color: highlightColor, width: 3.5),
@@ -277,7 +282,7 @@ class _AnnotationsHubScreenState extends State<AnnotationsHubScreen> {
                     ? GoogleFonts.robotoSlab(
                         fontStyle: FontStyle.italic,
                         height: 1.4,
-                        color: const Color(0xFF1A1A18),
+                        color: AnnotationColorPalette.eInkForegroundFor(eInkColorVal),
                       )
                     : theme.textTheme.bodyMedium?.copyWith(
                         fontStyle: FontStyle.italic,

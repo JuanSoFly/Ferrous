@@ -8,6 +8,7 @@ import 'package:ferrous/features/reader/widgets/html_table_viewer.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/constants/book_textures.dart';
 import 'package:ferrous/core/models/annotation.dart';
+import 'package:ferrous/core/utils/annotation_color_palette.dart';
 import 'package:ferrous/core/utils/reader_font_helper.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
@@ -525,6 +526,12 @@ class _EpubContentViewerState extends State<EpubContentViewer> {
     required AnnotationRepository annotationRepo,
     required TtsHighlightStyle highlightStyle,
   }) {
+    AppTheme? currentTheme;
+    try {
+      currentTheme = context.watch<AppTheme?>();
+    } catch (_) {}
+    final isEInk = currentTheme == AppTheme.eInk;
+
     return [
       TagExtension(
         tagsToExtend: {'img', 'image', 'svg', 'object'},
@@ -574,30 +581,22 @@ class _EpubContentViewerState extends State<EpubContentViewer> {
         ttsHighlightKey: widget.ttsController.ttsHighlightKey,
         highlightStyle: highlightStyle,
         primaryColor: Theme.of(context).colorScheme.primary,
-        isEInk: () {
-          AppTheme? currentTheme;
-          try {
-            currentTheme = context.watch<AppTheme?>();
-          } catch (_) {}
-          return currentTheme == AppTheme.eInk;
-        }(),
+        isEInk: isEInk,
       ),
       TagExtension.inline(
         tagsToExtend: {AnnotationHighlightHelper.highlightTag},
         builder: (ctx) {
           final text = ctx.node.text ?? '';
           final id = ctx.attributes['data-id'] ?? '';
-          AppTheme? currentTheme;
-          try {
-            currentTheme = context.watch<AppTheme?>();
-          } catch (_) {}
-          final isEInk = currentTheme == AppTheme.eInk;
           final colorVal = int.tryParse(ctx.attributes['data-color'] ?? '') ?? 0xFFFFF176;
-          final color = isEInk ? const Color(0xFFD5D0C5) : Color(colorVal);
+          final resolvedVal = isEInk
+              ? AnnotationColorPalette.resolveEInkColor(colorVal)
+              : AnnotationColorPalette.resolveStandardColor(colorVal);
+          final color = Color(resolvedVal);
           final style = ctx.style?.generateTextStyle() ?? const TextStyle();
           final hStyle = style.copyWith(
-            backgroundColor: isEInk ? const Color(0xFFD5D0C5) : color.withValues(alpha: 0.35),
-            color: isEInk ? const Color(0xFF1A1A18) : null,
+            backgroundColor: isEInk ? color : color.withValues(alpha: 0.35),
+            color: isEInk ? AnnotationColorPalette.eInkForegroundFor(resolvedVal) : null,
           );
 
           void handleTap() {

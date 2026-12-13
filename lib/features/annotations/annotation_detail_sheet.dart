@@ -5,6 +5,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/models/annotation.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/utils/annotation_color_palette.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/features/annotations/annotation_dialog.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
@@ -142,9 +143,11 @@ class _AnnotationDetailSheetState extends State<_AnnotationDetailSheet> {
       currentTheme = context.watch<AppTheme?>();
     } catch (_) {}
     final isEInk = currentTheme == AppTheme.eInk;
-    final baseColor =
-        _annotation.color != 0 ? Color(_annotation.color) : theme.colorScheme.primary;
-    final color = isEInk ? const Color(0xFF1A1A18) : baseColor;
+    final baseColor = _annotation.color != 0
+        ? Color(AnnotationColorPalette.resolveStandardColor(_annotation.color))
+        : theme.colorScheme.primary;
+    final eInkColorVal = AnnotationColorPalette.resolveEInkColor(_annotation.color);
+    final color = isEInk ? Color(eInkColorVal) : baseColor;
     final mediaQuery = MediaQuery.of(context);
     final maxHeight = mediaQuery.size.height * 0.82;
 
@@ -294,14 +297,17 @@ class _AnnotationDetailSheetState extends State<_AnnotationDetailSheet> {
                       width: double.infinity,
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
-                        color: isEInk ? const Color(0xFFE0DCD3) : color.withValues(alpha: 0.12),
+                        color: isEInk ? Color(eInkColorVal) : color.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(isEInk ? 2 : 8),
                         border: isEInk
-                            ? const Border(
-                                left: BorderSide(color: Color(0xFF1A1A18), width: 3.0),
-                                top: BorderSide(color: Color(0xFF9E9A90), width: 1.0),
-                                right: BorderSide(color: Color(0xFF9E9A90), width: 1.0),
-                                bottom: BorderSide(color: Color(0xFF9E9A90), width: 1.0),
+                            ? Border(
+                                left: BorderSide(
+                                  color: AnnotationColorPalette.eInkLeftBarFor(eInkColorVal),
+                                  width: 3.0,
+                                ),
+                                top: const BorderSide(color: Color(0xFF9E9A90), width: 1.0),
+                                right: const BorderSide(color: Color(0xFF9E9A90), width: 1.0),
+                                bottom: const BorderSide(color: Color(0xFF9E9A90), width: 1.0),
                               )
                             : Border(
                                 left: BorderSide(color: color, width: 4),
@@ -313,7 +319,7 @@ class _AnnotationDetailSheetState extends State<_AnnotationDetailSheet> {
                             ? GoogleFonts.robotoSlab(
                                 fontStyle: FontStyle.italic,
                                 height: 1.5,
-                                color: const Color(0xFF1A1A18),
+                                color: AnnotationColorPalette.eInkForegroundFor(eInkColorVal),
                               )
                             : theme.textTheme.bodyMedium?.copyWith(
                                 fontStyle: FontStyle.italic,
