@@ -1,31 +1,12 @@
-## [1.4.7-alpha.3] - 2026-12-13
+## [1.4.7] - 2026-12-13
 
 ### Added
-- **Shared annotation color palette (`AnnotationColorPalette`).** Added centralized standard and E-Ink annotation color swatches with contrast-aware resolution helpers.
+- **Jump directly to highlights and notes.** Tapping an annotation in the Annotations Hub or detail sheet now opens the book right at that exact spot across EPUB, MOBI, and TXT books.
+- **Automatic page overflow protection.** Paged reading mode now detects when text would overflow a page and automatically adjusts the layout so nothing gets cut off.
 
 ### Changed
-- **Updated annotation UI for E-Ink & palette consistency.** Refactored `AnnotationDialog`, `AnnotationDetailSheet`, and `AnnotationsHubScreen` to use `AnnotationColorPalette`.
-- **Aligned reader annotation rendering.** Updated `ReaderScreen`, `HtmlReaderScreen`, `EpubContentViewer`, `MobiContentViewer`, and `TxtContentViewer` to support the updated annotation color resolution and reader interactions.
-
-## [1.4.7-alpha.2] - 2026-12-13
-
-### Added
-- **Annotation offset resolution (`AnnotationOffsetResolver`).** Added a utility to resolve annotation text offsets accurately across reflowable content.
-- **Annotation preview jump (`AnnotationPreviewJump`).** Added a model and reader navigation support to jump directly to annotation previews in `ReaderScreen`, `EpubReader`, `MobiReader`, and `TxtReader`.
-
-### Changed
-- **Refactored `AnnotationDetailSheet` and `AnnotationsHubScreen`.** Updated the annotation detail sheet UI/logic and hub screen interactions, along with `Annotation` model adjustments.
-- **Updated EPUB, MOBI, and TXT chapter controllers.** Integrated annotation jump/offset handling across `EpubChapterController`, `MobiChapterController`, and `TxtChapterController`.
-
-## [1.4.7-alpha.1] - 2026-12-13
-
-### Added
-- **Shared paged layout contract (`PagedViewportMetrics` / `paged_layout_contract.dart`).** Unified viewport dimensions, padding, and font resolution across `SafeScreenPaginator`, paged viewers, and content viewers.
-- **Runtime page overflow guard (`PageOverflowGuard`).** Added a single-pass render object safety net in paged viewers (`EpubPagedViewer`, `MobiPagedViewer`, `TxtPagedViewer`) to detect rendered height overflows and trigger in-place re-pagination.
-
-### Changed
-- **Refactored `SafeScreenPaginator` and `CssRuleResolver`.** Improved pagination measurement accuracy and CSS rule resolution for reflowable formats.
-- **Unified EPUB, MOBI, and TXT paged and content viewers.** Aligned `EpubContentViewer`, `MobiContentViewer`, `TxtContentViewer`, and their corresponding paged viewers with the shared layout contract.
+- **Consistent highlight colors.** Standard and E-Ink themes now share a unified set of highlight colors with better contrast across the reader, annotation dialogs, and Annotations Hub.
+- **Smoother, more accurate page layouts.** Improved how pages are measured and styled in EPUB, MOBI, and TXT books so text, margins, and fonts look consistent across all reading modes.
 
 ## [1.4.6] - 2026-12-03
 

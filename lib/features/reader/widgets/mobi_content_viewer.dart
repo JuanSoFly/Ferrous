@@ -582,8 +582,15 @@ class _MobiContentViewerState extends State<MobiContentViewer> {
 
           final children = ctx.inlineSpanChildren;
           if (children != null && children.isNotEmpty) {
+            final styledChildren = isEInk
+                ? AnnotationColorPalette.recolorInlineSpans(
+                    children,
+                    color: AnnotationColorPalette.eInkForegroundFor(resolvedVal),
+                    backgroundColor: color,
+                  )
+                : children;
             return TextSpan(
-              children: children,
+              children: styledChildren,
               style: hStyle,
               recognizer: TapGestureRecognizer()..onTap = handleTap,
             );

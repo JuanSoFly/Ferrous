@@ -47,4 +47,41 @@ class AnnotationColorPalette {
   static Color eInkLeftBarFor(int eInkColor) {
     return Color(eInkColor).computeLuminance() < 0.25 ? eInkBorderMuted : eInkDarkInk;
   }
+
+  /// Recursively overrides [TextSpan.style.color] (and optionally
+  /// [TextSpan.style.backgroundColor]) on [spans] so `flutter_html` child spans
+  /// inherit high-contrast E-Ink foreground/background colors instead of
+  /// keeping parent dark text or transparent background overrides.
+  static List<InlineSpan> recolorInlineSpans(
+    List<InlineSpan> spans, {
+    required Color color,
+    Color? backgroundColor,
+  }) {
+    return spans.map((span) {
+      if (span is TextSpan) {
+        return TextSpan(
+          text: span.text,
+          style: (span.style ?? const TextStyle()).copyWith(
+            color: color,
+            backgroundColor: backgroundColor ?? span.style?.backgroundColor,
+          ),
+          recognizer: span.recognizer,
+          mouseCursor: span.mouseCursor,
+          onEnter: span.onEnter,
+          onExit: span.onExit,
+          semanticsLabel: span.semanticsLabel,
+          locale: span.locale,
+          spellOut: span.spellOut,
+          children: span.children != null
+              ? recolorInlineSpans(
+                  span.children!,
+                  color: color,
+                  backgroundColor: backgroundColor,
+                )
+              : null,
+        );
+      }
+      return span;
+    }).toList();
+  }
 }
