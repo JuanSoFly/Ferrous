@@ -5,8 +5,10 @@ import 'package:ferrous/core/constants/app_constants.dart';
 import 'package:ferrous/core/services/app_cache_service.dart';
 import 'package:ferrous/core/services/update_service.dart';
 import 'package:ferrous/core/widgets/update_dialog.dart';
+import 'package:ferrous/features/bubbles/controllers/bubble_settings_controller.dart';
 import 'package:ferrous/features/settings/appearance_screen.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
+import 'package:ferrous/features/settings/bubble_settings_screen.dart';
 import 'package:ferrous/features/settings/library_locations/library_locations_screen.dart';
 import 'package:ferrous/features/settings/widgets/diagnostic_log_sheet.dart';
 import 'package:ferrous/features/settings/widgets/feedback_options_sheet.dart';
@@ -134,6 +136,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final theme = Theme.of(context);
     final currentTheme = context.watch<AppTheme?>();
     final isEInk = currentTheme == AppTheme.eInk;
+    BubbleSettingsController? bubbleSettings;
+    try {
+      bubbleSettings = context.watch<BubbleSettingsController>();
+    } catch (_) {}
+    final bubblesEnabled = bubbleSettings?.bubbleModeEnabled ?? false;
 
     return Scaffold(
       appBar: AppBar(
@@ -175,6 +182,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     Navigator.of(context).push(
                       MaterialPageRoute(
                         builder: (_) => const LibraryLocationsScreen(),
+                      ),
+                    );
+                  },
+                  showChevron: true,
+                ),
+                _buildDivider(theme, isEInk: isEInk),
+                _buildSettingsTile(
+                  context: context,
+                  theme: theme,
+                  isEInk: isEInk,
+                  icon: Icons.picture_in_picture_alt_outlined,
+                  title: 'Floating Reading Bubbles',
+                  subtitle: bubblesEnabled
+                      ? 'Enabled • Read in floating bubbles over other apps'
+                      : 'Off • Optional floating multi-book reading bubbles',
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const BubbleSettingsScreen(),
                       ),
                     );
                   },

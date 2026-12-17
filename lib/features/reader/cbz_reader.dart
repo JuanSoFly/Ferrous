@@ -1,8 +1,11 @@
 ﻿import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/services/reader_memory_governor.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
 import 'package:ferrous/features/reader/controllers/reader_chrome_controller.dart';
 import 'package:ferrous/features/reader/controllers/reader_mode_controller.dart';
+import 'package:ferrous/features/reader/models/reader_host_context.dart';
 import 'package:ferrous/features/reader/reading_mode_sheet.dart';
 import 'widgets/cbz_adaptive_background.dart';
 
@@ -31,21 +34,42 @@ class _CbzReaderScreenState extends State<CbzReaderScreen> with WidgetsBindingOb
   late ReaderModeController _modeController;
   final TransformationController _imageTransformController = TransformationController();
   bool _didRestoreInitialScroll = false;
+  ReaderMemoryGovernor? _memoryGovernor;
+  late ReaderHostData _hostData;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    
-    PaintingBinding.instance.imageCache.maximumSize = 10;
-    PaintingBinding.instance.imageCache.maximumSizeBytes = 50 << 20;
+
+    _hostData = ReaderHostContext.read(context);
+    try {
+      _memoryGovernor = context.read<ReaderMemoryGovernor>();
+    } catch (_) {}
+
+    if (_memoryGovernor != null) {
+      _memoryGovernor!.acquireImageCacheProfile(
+        this,
+        _hostData.isBubble
+            ? ReaderImageCacheProfile.bubble
+            : ReaderImageCacheProfile.cbzFullScreen,
+      );
+      _memoryGovernor!.addListener(_onMemoryGovernorChanged);
+    } else {
+      PaintingBinding.instance.imageCache.maximumSize = 10;
+      PaintingBinding.instance.imageCache.maximumSizeBytes = 50 << 20;
+    }
 
     _pageController = CbzPageController(
       book: widget.book,
       repository: widget.repository,
+      memoryBudget: _memoryGovernor?.cbzBudgetFor(_hostData),
     );
+    _memoryGovernor?.registerPrefetchCanceller(_pageController.cancelPendingPrefetches);
 
-    _chromeController = ReaderChromeController();
+    _chromeController = ReaderChromeController(
+      manageSystemUi: _hostData.manageSystemUi,
+    );
     _modeController = ReaderModeController(widget.book.readingMode);
 
     _pageController.loadDocument();
@@ -59,8 +83,34 @@ class _CbzReaderScreenState extends State<CbzReaderScreen> with WidgetsBindingOb
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextHost = ReaderHostContext.of(context);
+    if (nextHost != _hostData) {
+      _hostData = nextHost;
+      _chromeController.manageSystemUi = _hostData.manageSystemUi;
+      _memoryGovernor?.acquireImageCacheProfile(
+        this,
+        _hostData.isBubble
+            ? ReaderImageCacheProfile.bubble
+            : ReaderImageCacheProfile.cbzFullScreen,
+      );
+      _onMemoryGovernorChanged();
+    }
+  }
+
+  void _onMemoryGovernorChanged() {
+    final governor = _memoryGovernor;
+    if (governor == null) return;
+    _pageController.applyMemoryBudget(governor.cbzBudgetFor(_hostData));
+  }
+
+  @override
   void dispose() {
     _saveProgress();
+    _memoryGovernor?.unregisterPrefetchCanceller(_pageController.cancelPendingPrefetches);
+    _memoryGovernor?.removeListener(_onMemoryGovernorChanged);
+    _memoryGovernor?.releaseImageCacheProfile(this);
     _pageController.removeListener(_onPageControllerChanged);
     _pageController.cleanupTempFile();
     _pageController.dispose();
@@ -153,6 +203,7 @@ class _CbzReaderScreenState extends State<CbzReaderScreen> with WidgetsBindingOb
         }
       },
       child: Scaffold(
+        resizeToAvoidBottomInset: false,
         body: Stack(
           children: [
             // Content layer with adaptive corner color background

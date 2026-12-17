@@ -1,3 +1,13 @@
+## [1.4.8-alpha.2] - 2026-12-17
+
+### Added
+- **Floating reading bubbles (Android).** You can now minimize a book into a floating bubble on your screen and reopen it anytime, with new bubble settings to customize how it works.
+- **More flexible read-aloud highlighting.** Added new ways to choose how text is highlighted while listening to a book.
+
+### Improved
+- **Smoother read-aloud across all book formats.** Made listening to books more reliable and consistent when switching between chapters, pages, or apps.
+- **Better memory management while reading.** Reduced memory usage when opening and switching between large books and comic files.
+
 ## [1.4.8-alpha.1] - 2026-12-17
 
 ### Improved

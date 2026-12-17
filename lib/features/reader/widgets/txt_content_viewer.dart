@@ -19,6 +19,7 @@ import 'package:ferrous/core/utils/safe_screen_paginator.dart';
 import 'package:ferrous/core/utils/paged_layout_contract.dart';
 import 'package:ferrous/features/reader/hyphenation_helper.dart';
 import 'package:ferrous/features/reader/tts_highlight_extension.dart';
+import 'package:ferrous/data/models/tts_highlight_mode.dart';
 import 'package:ferrous/data/models/tts_highlight_style.dart';
 import 'package:ferrous/data/services/tts_service.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
@@ -306,6 +307,13 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
             ctx.node,
             effectiveStyle,
             themeConfig,
+            resolveTtsHighlightStyle: (baseStyle) =>
+                TtsHighlightExtension.resolveHighlightStyle(
+              baseStyle,
+              highlightStyle: highlightStyle,
+              primaryColor: Theme.of(context).colorScheme.primary,
+              isEInk: isEInk,
+            ),
           );
         },
       ),
@@ -403,6 +411,9 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
     final highlightStyle = context.select<ReaderThemeRepository, TtsHighlightStyle>(
       (r) => r.highlightStyle,
     );
+    final highlightMode = context.select<ReaderThemeRepository, TtsHighlightMode>(
+      (r) => r.highlightMode,
+    );
     final themeConfig = ReaderThemeConfig(
       fontSize: selected.fontSize,
       lineHeight: selected.lineHeight,
@@ -486,6 +497,7 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
               overrideEnd: localEnd,
               chapterRawStart: highlightStart,
               chapterRawEnd: highlightEnd,
+              highlightMode: highlightMode,
             );
             WidgetsBinding.instance.addPostFrameCallback((_) {
               widget.ttsController.maybeEnsureHighlightVisible();
@@ -538,6 +550,7 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
               overrideEnd: localEnd,
               chapterRawStart: highlightStart,
               chapterRawEnd: highlightEnd,
+              highlightMode: highlightMode,
             ));
           } else {
             ttsChunks.add(formattedChunk);

@@ -3,7 +3,9 @@ import 'package:flutter/rendering.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/constants/book_textures.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/services/reader_memory_governor.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
+import 'package:ferrous/features/reader/models/reader_host_context.dart';
 import '../controllers/cbz_page_controller.dart';
 import '../controllers/reader_chrome_controller.dart';
 import '../controllers/reader_mode_controller.dart';
@@ -168,8 +170,17 @@ class _CbzPageViewerState extends State<CbzPageViewer> {
     final maxWidth = (size.width * devicePixelRatio).round();
 
     final themeRepo = context.watch<ReaderThemeRepository>();
+    final hostData = ReaderHostContext.of(context);
+    bool thermallyThrottled = false;
+    try {
+      thermallyThrottled = context.select<ReaderMemoryGovernor, bool>(
+        (g) => g.isThermallyThrottled,
+      );
+    } catch (_) {}
+    final forceInstant = hostData.forceInstantPageTurn || thermallyThrottled;
     final isVertical = widget.pageController.readingMode == ReadingMode.vertical;
     final useRealisticCurl =
+        !forceInstant &&
         !isVertical &&
         themeRepo.config.pageFlip &&
         _canSwipePages();
@@ -467,26 +478,34 @@ class _CbzPageViewerState extends State<CbzPageViewer> {
 
   // Tap handlers
 
-  Offset? _lastDoubleTapDown;
+  Offset? _lastDoubleTapLocal;
+
+  Size _viewportSize() {
+    final renderBox = context.findRenderObject() as RenderBox?;
+    if (renderBox != null && renderBox.hasSize) {
+      return renderBox.size;
+    }
+    return MediaQuery.sizeOf(context);
+  }
 
   void _handleTapUp(TapUpDetails details) {
-    final screenSize = MediaQuery.of(context).size;
+    final viewportSize = _viewportSize();
     if (widget.chromeController
-        .isCenterTap(details.globalPosition, screenSize)) {
+        .isCenterTapLocal(details.localPosition, viewportSize)) {
       widget.chromeController.toggleChrome();
     }
   }
 
   void _handleDoubleTapDown(TapDownDetails details) {
-    _lastDoubleTapDown = details.globalPosition;
+    _lastDoubleTapLocal = details.localPosition;
   }
 
   void _handleDoubleTap() {
     if (!widget.chromeController.isLocked) return;
-    final position = _lastDoubleTapDown;
+    final position = _lastDoubleTapLocal;
     if (position == null) return;
-    final screenSize = MediaQuery.of(context).size;
-    if (widget.chromeController.isCenterTap(position, screenSize)) {
+    final viewportSize = _viewportSize();
+    if (widget.chromeController.isCenterTapLocal(position, viewportSize)) {
       _toggleLockModeWithFeedback();
     }
   }

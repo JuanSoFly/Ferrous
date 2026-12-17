@@ -1,5 +1,6 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:ferrous/data/services/tts_service.dart';
+import 'package:ferrous/data/models/tts_highlight_mode.dart';
 import 'package:ferrous/data/models/tts_highlight_style.dart';
 
 class TtsControlsSheet extends StatelessWidget {
@@ -18,6 +19,9 @@ class TtsControlsSheet extends StatelessWidget {
   final VoidCallback? onStop;
   final VoidCallback? onPause;
   final VoidCallback onClose;
+  final ValueChanged<double>? onRateChanged;
+  final TtsHighlightMode highlightMode;
+  final ValueChanged<TtsHighlightMode>? onHighlightModeChanged;
   final TtsHighlightStyle highlightStyle;
   final ValueChanged<TtsHighlightStyle>? onHighlightStyleChanged;
 
@@ -38,6 +42,9 @@ class TtsControlsSheet extends StatelessWidget {
     this.onStop,
     this.onPause,
     required this.onClose,
+    this.onRateChanged,
+    this.highlightMode = TtsHighlightMode.word,
+    this.onHighlightModeChanged,
     this.highlightStyle = TtsHighlightStyle.softPill,
     this.onHighlightStyleChanged,
   });
@@ -67,7 +74,7 @@ class TtsControlsSheet extends StatelessWidget {
           child: SafeArea(
             top: false,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -103,6 +110,7 @@ class TtsControlsSheet extends StatelessWidget {
                         padding: EdgeInsets.zero,
                         constraints: const BoxConstraints(),
                         onPressed: () async {
+                          onRateChanged?.call(ttsService.rate);
                           onStop?.call();
                           await ttsService.stop();
                           onClose();
@@ -110,7 +118,7 @@ class TtsControlsSheet extends StatelessWidget {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
 
                   // Playback and Speed Row
                   Row(
@@ -189,7 +197,7 @@ class TtsControlsSheet extends StatelessWidget {
                             overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
                           ),
                           child: Slider(
-                            value: ttsService.rate,
+                            value: ttsService.rate.clamp(0.5, 2.0),
                             min: 0.5,
                             max: 2.0,
                             divisions: 15,
@@ -198,16 +206,64 @@ class TtsControlsSheet extends StatelessWidget {
                             },
                             onChangeEnd: (value) {
                               ttsService.setRate(value, immediateRestart: true);
+                              onRateChanged?.call(value);
                             },
                           ),
                         ),
                       ),
                     ],
                   ),
-                  
+
+                  // Highlight Mode Selector Row (Word vs Sentence)
+                  if (onHighlightModeChanged != null) ...[
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.short_text,
+                          size: 13,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 6),
+                        SizedBox(
+                          width: 62,
+                          child: Text(
+                            'Highlight:',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              _buildOptionChip(
+                                context,
+                                label: 'Word',
+                                isSelected: highlightMode == TtsHighlightMode.word,
+                                onTap: () => onHighlightModeChanged!(TtsHighlightMode.word),
+                              ),
+                              _buildOptionChip(
+                                context,
+                                label: 'Sentence',
+                                isSelected: highlightMode == TtsHighlightMode.sentence,
+                                onTap: () => onHighlightModeChanged!(TtsHighlightMode.sentence),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+
                   // Highlight Style Selector Row
                   if (onHighlightStyleChanged != null) ...[
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
                     Row(
                       children: [
                         Icon(
@@ -216,41 +272,43 @@ class TtsControlsSheet extends StatelessWidget {
                           color: colorScheme.onSurfaceVariant,
                         ),
                         const SizedBox(width: 6),
-                        Text(
-                          'Style:',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                            color: colorScheme.onSurfaceVariant,
+                        SizedBox(
+                          width: 62,
+                          child: Text(
+                            'Style:',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              color: colorScheme.onSurfaceVariant,
+                            ),
                           ),
                         ),
-                        const SizedBox(width: 12),
-                        Row(
-                          children: [
-                            _buildStyleChip(
-                              context,
-                              label: 'Pill',
-                              style: TtsHighlightStyle.softPill,
-                              currentStyle: highlightStyle,
-                              onChanged: onHighlightStyleChanged!,
-                            ),
-                            const SizedBox(width: 8),
-                            _buildStyleChip(
-                              context,
-                              label: 'Line',
-                              style: TtsHighlightStyle.underline,
-                              currentStyle: highlightStyle,
-                              onChanged: onHighlightStyleChanged!,
-                            ),
-                            const SizedBox(width: 8),
-                            _buildStyleChip(
-                              context,
-                              label: 'Classic',
-                              style: TtsHighlightStyle.classicClean,
-                              currentStyle: highlightStyle,
-                              onChanged: onHighlightStyleChanged!,
-                            ),
-                          ],
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              _buildOptionChip(
+                                context,
+                                label: 'Pill',
+                                isSelected: highlightStyle == TtsHighlightStyle.softPill,
+                                onTap: () => onHighlightStyleChanged!(TtsHighlightStyle.softPill),
+                              ),
+                              _buildOptionChip(
+                                context,
+                                label: 'Line',
+                                isSelected: highlightStyle == TtsHighlightStyle.underline,
+                                onTap: () => onHighlightStyleChanged!(TtsHighlightStyle.underline),
+                              ),
+                              _buildOptionChip(
+                                context,
+                                label: 'Classic',
+                                isSelected: highlightStyle == TtsHighlightStyle.classicClean,
+                                onTap: () => onHighlightStyleChanged!(TtsHighlightStyle.classicClean),
+                              ),
+                            ],
+                          ),
                         ),
                       ],
                     ),
@@ -260,7 +318,7 @@ class TtsControlsSheet extends StatelessWidget {
                   if (onContinuousChanged != null ||
                       onTapToStartChanged != null ||
                       onFollowModeChanged != null) ...[
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -369,23 +427,21 @@ class TtsControlsSheet extends StatelessWidget {
     );
   }
 
-  Widget _buildStyleChip(
+  Widget _buildOptionChip(
     BuildContext context, {
     required String label,
-    required TtsHighlightStyle style,
-    required TtsHighlightStyle currentStyle,
-    required ValueChanged<TtsHighlightStyle> onChanged,
+    required bool isSelected,
+    required VoidCallback onTap,
   }) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final isSelected = style == currentStyle;
 
     return InkWell(
-      onTap: () => onChanged(style),
+      onTap: onTap,
       borderRadius: BorderRadius.circular(8),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 150),
-        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 12),
+        padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 10),
         decoration: BoxDecoration(
           color: isSelected
               ? colorScheme.primaryContainer.withValues(alpha: 0.3)

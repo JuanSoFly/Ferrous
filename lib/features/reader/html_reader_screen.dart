@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_html/flutter_html.dart';
 import 'package:flutter_html_table/flutter_html_table.dart';
 import 'package:ferrous/features/reader/widgets/html_table_viewer.dart';
@@ -27,8 +28,10 @@ import 'package:provider/provider.dart';
 import 'package:ferrous/features/reader/hyphenation_helper.dart';
 import 'package:ferrous/features/reader/controllers/reader_selection_controller.dart';
 import 'package:ferrous/features/reader/widgets/reader_selection_menu_builder.dart';
+import 'package:ferrous/data/services/tts_coordinator.dart';
 import 'package:ferrous/data/services/tts_service.dart';
 import 'package:ferrous/features/reader/controllers/html_tts_controller.dart';
+import 'package:ferrous/features/reader/models/reader_host_context.dart';
 import 'package:ferrous/features/reader/tts_highlight_extension.dart';
 import 'package:ferrous/features/reader/tts_controls_sheet.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
@@ -118,8 +121,9 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
   late double _lastScrollPosition;
 
   // Shared chrome controller for UI visibility and lock mode
-  final ReaderChromeController _chromeController = ReaderChromeController();
-  Offset? _lastDoubleTapDown;
+  late final ReaderChromeController _chromeController;
+  late ReaderHostData _hostData;
+  Offset? _lastDoubleTapLocal;
   late final ReaderSelectionController _selectionController;
   bool _hadSelectionOnTapDown = false;
 
@@ -142,18 +146,38 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     HyphenationHelper.init();
+    _hostData = ReaderHostContext.read(context);
+    _chromeController = ReaderChromeController(
+      manageSystemUi: _hostData.manageSystemUi,
+    );
     _selectionController = ReaderSelectionController();
     _readingMode = widget.book.readingMode;
     _lastScrollPosition = widget.book.scrollPosition;
     _chromeController.addListener(_onChromeChanged);
 
-    _ttsService = TtsService();
+    double initialRate = ReaderThemeRepository.defaultTtsSpeechRate;
+    try {
+      initialRate = context.read<ReaderThemeRepository>().ttsSpeechRate;
+    } catch (_) {}
+
+    TtsService? leasedTts;
+    try {
+      final coordinator = context.read<TtsCoordinator>();
+      leasedTts = coordinator.acquireLease(
+        bookId: widget.book.id,
+        bookTitle: widget.book.title,
+        initialRate: initialRate,
+        stopOnDispose: !_hostData.isBubble,
+      );
+    } catch (_) {}
+    _ttsService = leasedTts ?? TtsService(initialRate: initialRate);
     _ttsController = HtmlTtsController(
       book: widget.book,
       repository: widget.repository,
       ttsService: _ttsService,
       scrollController: _scrollController,
       getPlainText: () => _plainText,
+      stopTtsOnDispose: !_hostData.isBubble,
     );
 
     _loadDocument();
@@ -166,6 +190,16 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextHost = ReaderHostContext.of(context);
+    if (nextHost != _hostData) {
+      _hostData = nextHost;
+      _chromeController.manageSystemUi = _hostData.manageSystemUi;
+    }
+  }
+
+  @override
   void dispose() {
     _selectionController.dispose();
     _themeRepository?.removeListener(_onThemeChanged);
@@ -173,6 +207,7 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
     _scrollController.dispose();
     _chromeController.removeListener(_onChromeChanged);
     _chromeController.exitToNormalMode();
+    _chromeController.dispose();
     _ttsController.dispose();
     _ttsService.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -256,7 +291,13 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
   /// Called when theme settings change - preload font if it changed,
   /// recompute hyphenation if the setting was toggled.
   void _onThemeChanged() {
-    final themeConfig = _themeRepository?.config;
+    final themeRepo = _themeRepository;
+    if (themeRepo != null &&
+        _ttsService.state == TtsState.stopped &&
+        (_ttsService.rate - themeRepo.ttsSpeechRate).abs() > 0.001) {
+      unawaited(_ttsService.setRate(themeRepo.ttsSpeechRate, immediateRestart: true));
+    }
+    final themeConfig = themeRepo?.config;
     if (themeConfig == null) return;
 
     // Handle font family and weight changes
@@ -344,9 +385,21 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
     }
   }
 
+  (Offset localPos, Size viewportSize) _resolveLocalTap(
+    Offset globalPosition,
+    Offset fallbackLocal,
+  ) {
+    final renderBox = context.findRenderObject() as RenderBox?;
+    if (renderBox != null && renderBox.hasSize) {
+      return (renderBox.globalToLocal(globalPosition), renderBox.size);
+    }
+    return (fallbackLocal, MediaQuery.sizeOf(context));
+  }
+
   void _handleTapUp(TapUpDetails details) {
-    final screenSize = MediaQuery.of(context).size;
-    if (_chromeController.isCenterTap(details.globalPosition, screenSize)) {
+    final (localPos, viewportSize) =
+        _resolveLocalTap(details.globalPosition, details.localPosition);
+    if (_chromeController.isCenterTapLocal(localPos, viewportSize)) {
       _chromeController.toggleChrome();
       if (!_chromeController.showChrome) {
         _ttsController.setTtsControlsVisible(false);
@@ -355,15 +408,20 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
   }
 
   void _handleDoubleTapDown(TapDownDetails details) {
-    _lastDoubleTapDown = details.globalPosition;
+    final (localPos, _) =
+        _resolveLocalTap(details.globalPosition, details.localPosition);
+    _lastDoubleTapLocal = localPos;
   }
 
   void _handleDoubleTap() {
     if (!_chromeController.isLocked) return;
-    final position = _lastDoubleTapDown;
+    final position = _lastDoubleTapLocal;
     if (position == null) return;
-    final screenSize = MediaQuery.of(context).size;
-    if (_chromeController.isCenterTap(position, screenSize)) {
+    final renderBox = context.findRenderObject() as RenderBox?;
+    final viewportSize = (renderBox != null && renderBox.hasSize)
+        ? renderBox.size
+        : MediaQuery.sizeOf(context);
+    if (_chromeController.isCenterTapLocal(position, viewportSize)) {
       _toggleLockModeWithFeedback();
     }
   }
@@ -781,6 +839,7 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
         final showTtsControls = showChrome && _ttsController.showTtsControls;
 
         return Scaffold(
+          resizeToAvoidBottomInset: false,
           body: PopScope(
             canPop: true,
             onPopInvokedWithResult: (didPop, result) {
@@ -827,6 +886,9 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                           onFollowModeChanged: _ttsController.setTtsFollowMode,
                           onTapToStartChanged: _ttsController.setTapToStartEnabled,
                           onClose: _ttsController.closeTtsControls,
+                          onRateChanged: themeRepo.setTtsSpeechRate,
+                          highlightMode: themeRepo.highlightMode,
+                          onHighlightModeChanged: themeRepo.setTtsHighlightMode,
                           highlightStyle: themeRepo.highlightStyle,
                           onHighlightStyleChanged: themeRepo.setTtsHighlightStyle,
                         ),
@@ -1261,7 +1323,10 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                 }
 
                 _ttsController.highlightKeyAssigned = false;
-                final highlightedDisplay = _ttsController.buildTtsHighlightedHtml(displayContent);
+                final highlightedDisplay = _ttsController.buildTtsHighlightedHtml(
+                  displayContent,
+                  highlightMode: themeRepo.highlightMode,
+                );
                 WidgetsBinding.instance.addPostFrameCallback((_) {
                   _ttsController.maybeEnsureHighlightVisible();
                 });
@@ -1277,60 +1342,144 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
   }
 
   Widget _buildTopBar() {
+    AppTheme? currentTheme;
+    try {
+      currentTheme = context.watch<AppTheme?>();
+    } catch (_) {}
+    final isEInk = currentTheme == AppTheme.eInk;
+    final hostData = _hostData;
+    final isBubble = hostData.isBubble;
+    final onMinimizeToBubble =
+        hostData.isFullScreen ? hostData.onMinimizeToBubble : null;
+    final onPromoteToFullApp = isBubble ? hostData.onPromoteToFullApp : null;
+    const compactConstraints = BoxConstraints(minWidth: 36, minHeight: 42);
+
     return Positioned(
       top: 0,
       left: 0,
       right: 0,
       child: Material(
-        color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.92),
-        child: SafeArea(
-          bottom: false,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8.0),
-            child: Row(
-              children: [
-                IconButton(
-                  icon: const Icon(Icons.arrow_back),
-                  tooltip: 'Back',
-                  onPressed: () => Navigator.of(context).maybePop(),
-                ),
-                Expanded(
-                  child: Text(
-                    widget.book.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium,
+        color: isEInk
+            ? const Color(0xFFEAE6DF)
+            : Theme.of(context).colorScheme.surface.withValues(alpha: 0.92),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SafeArea(
+              bottom: false,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: isBubble ? 44 : 48),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4.0),
+                  child: Row(
+                    children: [
+                      IconButton(
+                        icon: Icon(
+                          isBubble
+                              ? Icons.keyboard_arrow_down
+                              : Icons.arrow_back,
+                          size: isBubble ? 24 : 22,
+                        ),
+                        tooltip: isBubble ? 'Hide to bubble' : 'Back',
+                        constraints: const BoxConstraints(minWidth: 40, minHeight: 42),
+                        padding: EdgeInsets.zero,
+                        onPressed: () {
+                          HapticFeedback.lightImpact();
+                          if (isBubble && hostData.onCollapseToBubble != null) {
+                            hostData.onCollapseToBubble!();
+                          } else {
+                            Navigator.of(context).maybePop();
+                          }
+                        },
+                      ),
+                      Expanded(
+                        child: Text(
+                          widget.book.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                                color: isEInk ? const Color(0xFF1A1A18) : null,
+                              ),
+                        ),
+                      ),
+                      if (onMinimizeToBubble != null)
+                        IconButton(
+                          icon: const Icon(Icons.picture_in_picture_alt_outlined, size: 20),
+                          tooltip: 'Minimize to Bubble',
+                          constraints: compactConstraints,
+                          padding: EdgeInsets.zero,
+                          onPressed: () {
+                            HapticFeedback.lightImpact();
+                            onMinimizeToBubble();
+                          },
+                        ),
+                      if (onPromoteToFullApp != null)
+                        IconButton(
+                          icon: const Icon(Icons.open_in_full, size: 19),
+                          tooltip: 'Open full screen',
+                          constraints: compactConstraints,
+                          padding: EdgeInsets.zero,
+                          onPressed: () {
+                            HapticFeedback.lightImpact();
+                            onPromoteToFullApp();
+                          },
+                        ),
+                      IconButton(
+                        icon: Icon(
+                          _chromeController.isLocked ? Icons.lock : Icons.lock_open,
+                          size: 20,
+                        ),
+                        tooltip: _chromeController.isLocked ? 'Unlock' : 'Lock',
+                        constraints: compactConstraints,
+                        padding: EdgeInsets.zero,
+                        onPressed: _toggleLockModeWithFeedback,
+                      ),
+                      if (_tocEntries.isNotEmpty)
+                        IconButton(
+                          icon: const Icon(Icons.list, size: 21),
+                          tooltip: 'Table of Contents',
+                          constraints: compactConstraints,
+                          padding: EdgeInsets.zero,
+                          onPressed: _showTocSheet,
+                        ),
+                      IconButton(
+                        icon: Icon(
+                          _ttsController.showTtsControls
+                              ? Icons.volume_off
+                              : Icons.volume_up,
+                          size: 20,
+                        ),
+                        tooltip: 'Read Aloud',
+                        constraints: compactConstraints,
+                        padding: EdgeInsets.zero,
+                        onPressed: () => _ttsController.toggleTts(),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.settings, size: 20),
+                        tooltip: 'Settings',
+                        constraints: compactConstraints,
+                        padding: EdgeInsets.zero,
+                        onPressed: _showSettingsSheet,
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.view_carousel, size: 20),
+                        tooltip: 'Reading mode',
+                        constraints: compactConstraints,
+                        padding: EdgeInsets.zero,
+                        onPressed: _showReadingModePicker,
+                      ),
+                    ],
                   ),
                 ),
-                IconButton(
-                  icon: Icon(_chromeController.isLocked ? Icons.lock : Icons.lock_open),
-                  tooltip: _chromeController.isLocked ? 'Unlock' : 'Lock',
-                  onPressed: _toggleLockModeWithFeedback,
-                ),
-                if (_tocEntries.isNotEmpty)
-                  IconButton(
-                    icon: const Icon(Icons.list),
-                    tooltip: 'Table of Contents',
-                    onPressed: _showTocSheet,
-                  ),
-                IconButton(
-                  icon: Icon(_ttsController.showTtsControls ? Icons.volume_off : Icons.volume_up),
-                  tooltip: 'Read Aloud',
-                  onPressed: () => _ttsController.toggleTts(),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.settings),
-                  tooltip: 'Settings',
-                  onPressed: _showSettingsSheet,
-                ),
-                IconButton(
-                  icon: const Icon(Icons.view_carousel),
-                  tooltip: 'Reading mode',
-                  onPressed: _showReadingModePicker,
-                ),
-              ],
+              ),
             ),
-          ),
+            if (isEInk)
+              const Divider(
+                height: 1.5,
+                thickness: 1.5,
+                color: Color(0xFF1A1A18),
+              ),
+          ],
         ),
       ),
     );

@@ -2,21 +2,31 @@
 import 'package:flutter/foundation.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:ferrous/data/models/reader_theme_config.dart';
+import 'package:ferrous/data/models/tts_highlight_mode.dart';
 import 'package:ferrous/data/models/tts_highlight_style.dart';
 
 class ReaderThemeRepository extends ChangeNotifier {
   static const String _boxName = 'reader_theme';
   static const String _key = 'config';
   static const String _keyHighlightStyle = 'tts_highlight_style';
+  static const String _keyHighlightMode = 'tts_highlight_mode';
+  static const String _keyTtsSpeechRate = 'tts_speech_rate';
+  static const double defaultTtsSpeechRate = 0.8;
+  static const double minTtsSpeechRate = 0.5;
+  static const double maxTtsSpeechRate = 2.0;
 
   Box<ReaderThemeConfig>? _box;
   ReaderThemeConfig _config = const ReaderThemeConfig();
   TtsHighlightStyle _highlightStyle = TtsHighlightStyle.softPill;
+  TtsHighlightMode _highlightMode = TtsHighlightMode.word;
+  double _ttsSpeechRate = defaultTtsSpeechRate;
   bool _initialized = false;
   Timer? _debounceSaveTimer;
 
   ReaderThemeConfig get config => _config;
   TtsHighlightStyle get highlightStyle => _highlightStyle;
+  TtsHighlightMode get highlightMode => _highlightMode;
+  double get ttsSpeechRate => _ttsSpeechRate;
   bool get isInitialized => _initialized;
 
   Future<void> init() async {
@@ -57,18 +67,50 @@ class ReaderThemeRepository extends ChangeNotifier {
       } catch (_) {}
     }
     
+    Box? settingsBox;
     try {
-      final settingsBox = await Hive.openBox(
+      settingsBox = await Hive.openBox(
         'settings',
         compactionStrategy: (entries, deletedEntries) => deletedEntries > 50,
       );
-      final styleString = settingsBox.get(_keyHighlightStyle) as String?;
+    } catch (e) {
+      debugPrint('Error opening settings box: $e. Using defaults.');
+    }
+
+    try {
+      final styleString = settingsBox?.get(_keyHighlightStyle) as String?;
       if (styleString != null) {
         _highlightStyle = TtsHighlightStyle.values.byName(styleString);
       }
     } catch (e) {
       debugPrint('Error reading tts highlight style: $e. Using default.');
       _highlightStyle = TtsHighlightStyle.softPill;
+    }
+
+    try {
+      final modeString = settingsBox?.get(_keyHighlightMode) as String?;
+      if (modeString != null) {
+        _highlightMode = TtsHighlightMode.values.byName(modeString);
+      }
+    } catch (e) {
+      debugPrint('Error reading tts highlight mode: $e. Using default.');
+      _highlightMode = TtsHighlightMode.word;
+    }
+
+    try {
+      final rawRate = settingsBox?.get(_keyTtsSpeechRate);
+      if (rawRate is num) {
+        final rateDouble = rawRate.toDouble();
+        if (rateDouble.isFinite) {
+          final clamped = rateDouble.clamp(minTtsSpeechRate, maxTtsSpeechRate);
+          _ttsSpeechRate = (clamped * 10).round() / 10.0;
+        } else {
+          _ttsSpeechRate = defaultTtsSpeechRate;
+        }
+      }
+    } catch (e) {
+      debugPrint('Error reading tts speech rate: $e. Using default.');
+      _ttsSpeechRate = defaultTtsSpeechRate;
     }
     
     _initialized = true;
@@ -86,6 +128,38 @@ class ReaderThemeRepository extends ChangeNotifier {
       await settingsBox.put(_keyHighlightStyle, style.name);
     } catch (e) {
       debugPrint('Failed to persist tts highlight style: $e');
+    }
+  }
+
+  Future<void> setTtsHighlightMode(TtsHighlightMode mode) async {
+    _highlightMode = mode;
+    notifyListeners();
+    try {
+      final settingsBox = await Hive.openBox(
+        'settings',
+        compactionStrategy: (entries, deletedEntries) => deletedEntries > 50,
+      );
+      await settingsBox.put(_keyHighlightMode, mode.name);
+    } catch (e) {
+      debugPrint('Failed to persist tts highlight mode: $e');
+    }
+  }
+
+  Future<void> setTtsSpeechRate(double rate) async {
+    if (!rate.isFinite) return;
+    final sanitized =
+        ((rate.clamp(minTtsSpeechRate, maxTtsSpeechRate)) * 10).round() / 10.0;
+    if ((_ttsSpeechRate - sanitized).abs() < 0.0001) return;
+    _ttsSpeechRate = sanitized;
+    notifyListeners();
+    try {
+      final settingsBox = await Hive.openBox(
+        'settings',
+        compactionStrategy: (entries, deletedEntries) => deletedEntries > 50,
+      );
+      await settingsBox.put(_keyTtsSpeechRate, sanitized);
+    } catch (e) {
+      debugPrint('Failed to persist tts speech rate: $e');
     }
   }
 
@@ -112,6 +186,22 @@ class ReaderThemeRepository extends ChangeNotifier {
         });
       } catch (e) {
         debugPrint('Failed to persist config: $e');
+      }
+    }
+  }
+
+  /// Immediately commits any pending debounced theme config write to Hive.
+  Future<void> flush() async {
+    if (_debounceSaveTimer?.isActive ?? false) {
+      _debounceSaveTimer?.cancel();
+      _debounceSaveTimer = null;
+    }
+    if (_box != null && _box!.isOpen) {
+      try {
+        await _box!.put(_key, _config);
+        await _box!.flush();
+      } catch (e) {
+        debugPrint('Failed to flush reader theme config: $e');
       }
     }
   }

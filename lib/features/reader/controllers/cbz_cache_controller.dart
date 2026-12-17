@@ -43,7 +43,8 @@ typedef CbzPageExtractor = Future<cbz_api.CbzPageData> Function(
 class CbzCacheController {
   final String archivePath;
   final List<String> pageNames;
-  final int maxCacheSize;
+  int maxCacheSize;
+  int prefetchRadius;
 
   // LRU cache of decoded images keyed by pageIndex
   final Map<int, ui.Image> _imageCache = {};
@@ -75,9 +76,39 @@ class CbzCacheController {
     required this.archivePath,
     required this.pageNames,
     this.maxCacheSize = 16,
+    this.prefetchRadius = 3,
     this.pageExtractor,
     this.retryDelay = const Duration(milliseconds: 100),
   });
+
+  /// Updates cache size and prefetch radius dynamically (e.g. bubble / thermal caps).
+  void applyBudget({required int maxCacheSize, required int prefetchRadius}) {
+    this.maxCacheSize = maxCacheSize;
+    this.prefetchRadius = prefetchRadius;
+    if (prefetchRadius <= 0) {
+      cancelPendingPreloads();
+    }
+    _pruneCacheAround(_currentPage);
+  }
+
+  /// Drops queued Priority-2 background preloads while preserving Priority-1 visible loads.
+  void cancelPendingPreloads() {
+    if (_taskQueue.isEmpty) return;
+    final remaining = <_ExtractionTask>[];
+    for (final task in _taskQueue) {
+      if (task.priority == 2) {
+        if (!task.completer.isCompleted) {
+          task.completer.complete(null);
+        }
+        _inFlightRequests.remove(task.pageIndex);
+      } else {
+        remaining.add(task);
+      }
+    }
+    _taskQueue
+      ..clear()
+      ..addAll(remaining);
+  }
 
   /// Current reading page index for distance-based priority and eviction.
   int get currentPage => _currentPage;
@@ -375,14 +406,26 @@ class CbzCacheController {
     if (_disposed) return;
     _currentPage = index;
 
-    // Preload order: next page (N+1), previous page (N-1), +2, +3, -2
-    final preloadTargets = <int>[
-      index + 1,
-      index - 1,
-      index + 2,
-      index + 3,
-      index - 2,
-    ];
+    if (prefetchRadius <= 0) {
+      _pruneCacheAround(index);
+      return;
+    }
+
+    final List<int> preloadTargets;
+    if (prefetchRadius == 1) {
+      preloadTargets = <int>[index + 1, index - 1];
+    } else if (prefetchRadius == 2) {
+      preloadTargets = <int>[index + 1, index - 1, index + 2, index - 2];
+    } else {
+      // Preload order: next page (N+1), previous page (N-1), +2, +3, -2
+      preloadTargets = <int>[
+        index + 1,
+        index - 1,
+        index + 2,
+        index + 3,
+        index - 2,
+      ];
+    }
 
     for (final p in preloadTargets) {
       if (p >= 0 && p < pageNames.length) {
@@ -412,16 +455,28 @@ class CbzCacheController {
       _imageCache.remove(p);
     }
 
-    // If cache size still exceeds maxCacheSize, evict oldest pages furthest from currentIndex
+    // If cache size still exceeds maxCacheSize, evict oldest pages furthest from currentIndex.
+    final protectedRadius = maxCacheSize <= 4 ? 1 : 2;
     while (_imageCache.length > maxCacheSize) {
       int? furthestPage;
       int maxDist = -1;
       for (final p in _cacheOrder) {
-        if ((p - currentIndex).abs() <= 2) continue; // Don't evict immediate viewport window
+        if ((p - currentIndex).abs() <= protectedRadius) continue;
         final d = (p - currentIndex).abs();
         if (d > maxDist) {
           maxDist = d;
           furthestPage = p;
+        }
+      }
+      if (furthestPage == null) {
+        // Fallback: strictly honor maxCacheSize by evicting furthest non-active page
+        for (final p in _cacheOrder) {
+          if (p == currentIndex) continue;
+          final d = (p - currentIndex).abs();
+          if (d > maxDist) {
+            maxDist = d;
+            furthestPage = p;
+          }
         }
       }
       if (furthestPage != null) {

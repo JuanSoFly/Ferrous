@@ -3,7 +3,11 @@ import 'package:provider/provider.dart';
 import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/core/models/book_format.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
+import 'package:ferrous/features/bubbles/controllers/bubble_session_controller.dart';
+import 'package:ferrous/features/bubbles/controllers/bubble_settings_controller.dart';
+import 'package:ferrous/features/bubbles/widgets/bubble_action_helper.dart';
 import 'package:ferrous/features/reader/models/annotation_preview_jump.dart';
+import 'package:ferrous/features/reader/models/reader_host_context.dart';
 import 'package:ferrous/features/reader/pdf_reader.dart';
 import 'package:ferrous/features/reader/epub_reader.dart';
 import 'package:ferrous/features/reader/cbz_reader.dart';
@@ -52,7 +56,9 @@ class ReaderScreen extends StatefulWidget {
 }
 
 class _ReaderScreenState extends State<ReaderScreen> {
+  final Object _fullScreenRegistrationToken = Object();
   ProgressLockedBookRepository? _lockedRepo;
+  BubbleSessionController? _bubbleSession;
   late bool _isPeeking;
 
   @override
@@ -66,6 +72,33 @@ class _ReaderScreenState extends State<ReaderScreen> {
     super.didChangeDependencies();
     if (widget.previewJump != null && _lockedRepo == null) {
       _lockedRepo = ProgressLockedBookRepository(context.read<BookRepository>());
+    }
+
+    final existingHost = ReaderHostContext.maybeOf(context);
+    final isFullScreenHost = existingHost == null || existingHost.data.isFullScreen;
+    if (isFullScreenHost && widget.previewJump == null) {
+      try {
+        _bubbleSession = context.read<BubbleSessionController>();
+        _bubbleSession?.registerFullScreenReader(
+          token: _fullScreenRegistrationToken,
+          bookId: widget.book.id,
+          popReader: _popForAutoMinimize,
+        );
+      } catch (_) {}
+    }
+  }
+
+  @override
+  void dispose() {
+    _bubbleSession?.unregisterFullScreenReader(_fullScreenRegistrationToken);
+    super.dispose();
+  }
+
+  void _popForAutoMinimize() {
+    if (!mounted) return;
+    final navigator = Navigator.of(context);
+    if (navigator.canPop()) {
+      navigator.pop();
     }
   }
 
@@ -99,14 +132,37 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
 
     final readerWidget = builder(widget.book, bookRepository, widget.previewJump);
+    final existingHost = ReaderHostContext.maybeOf(context);
+    Widget hostedReader = readerWidget;
+
+    if (existingHost == null) {
+      bool bubbleModeEnabled = false;
+      try {
+        bubbleModeEnabled =
+            context.watch<BubbleSettingsController>().bubbleModeEnabled;
+      } catch (_) {}
+
+      hostedReader = ReaderHostContext(
+        data: ReaderHostData.fullScreen(
+          onMinimizeToBubble: (bubbleModeEnabled && widget.previewJump == null)
+              ? () => BubbleActionHelper.minimizeFullScreenReader(
+                    context,
+                    widget.book,
+                  )
+              : null,
+        ),
+        child: readerWidget,
+      );
+    }
+
     final jump = widget.previewJump;
     if (!_isPeeking || jump == null) {
-      return readerWidget;
+      return hostedReader;
     }
 
     return Stack(
       children: [
-        readerWidget,
+        hostedReader,
         Positioned.fill(
           child: _DraggablePeekingOverlay(
             jump: jump,

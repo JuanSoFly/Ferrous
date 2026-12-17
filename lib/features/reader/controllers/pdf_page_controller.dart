@@ -11,6 +11,7 @@ import 'package:ferrous/data/repositories/book_repository.dart';
 import 'package:ferrous/data/services/book_file_resolver.dart';
 import 'package:ferrous/core/utils/performance.dart';
 import 'package:ferrous/core/services/diagnostic_logger.dart';
+import 'package:ferrous/core/services/reader_memory_governor.dart';
 import '../models/pdf_chapter.dart';
 import '../models/page_corner_colors.dart';
 import '../services/pdf_outline_service.dart';
@@ -48,6 +49,24 @@ class PdfGpuImageCache {
 
   bool contains(int pageIndex) => _cache.containsKey(pageIndex);
 
+  /// Evicts oldest resident textures until `length <= maxResident`, preserving
+  /// [preservePageIndex] whenever possible.
+  void trimToMaxResident({int? preservePageIndex}) {
+    final limit = maxResident < 1 ? 1 : maxResident;
+    while (_cache.length > limit) {
+      int? victimKey;
+      for (final key in _cache.keys) {
+        if (key != preservePageIndex) {
+          victimKey = key;
+          break;
+        }
+      }
+      victimKey ??= _cache.keys.first;
+      final evicted = _cache.remove(victimKey);
+      safeDispose(evicted);
+    }
+  }
+
   void clear() {
     for (final img in _cache.values) {
       safeDispose(img);
@@ -73,16 +92,30 @@ class PdfPageController extends ChangeNotifier {
   Timer? _progressSaveTimer;
   double _lastScrollPosition;
   ReadingMode _readingMode;
+  final bool evictOnDispose;
+
+  int? _maxResidentOverride;
+  int _maxTextureDimensionLimit;
+  double _maxDprLimit;
+  int? _prefetchAheadOverride;
+  int? _prefetchBehindOverride;
 
   PdfPageController({
     required this.book,
     required this.repository,
     Size? initialViewportSize,
+    PdfMemoryBudget? memoryBudget,
+    this.evictOnDispose = false,
   }) : _pageIndex = book.currentPage,
        _pageCount = (book.totalPages > 0) ? book.totalPages : 0,
        _readingMode = book.readingMode,
        _lastScrollPosition = book.scrollPosition,
-       _viewerSize = initialViewportSize ?? Size.zero {
+       _viewerSize = initialViewportSize ?? Size.zero,
+       _maxResidentOverride = memoryBudget?.maxResidentPages,
+       _maxTextureDimensionLimit = memoryBudget?.maxTextureDimension ?? _defaultMaxTextureDimension,
+       _maxDprLimit = memoryBudget?.maxDpr ?? 2.0,
+       _prefetchAheadOverride = memoryBudget?.prefetchAhead,
+       _prefetchBehindOverride = memoryBudget?.prefetchBehind {
     if (_pageCount > 0) {
       _ensureKeysLength(_pageCount);
     }
@@ -120,10 +153,39 @@ class PdfPageController extends ChangeNotifier {
   double _defaultAspectRatio = 0.70;
 
   // Maximum safe texture dimension (1600) to guarantee crispness without memory bloat
-  static const int _maxTextureDimension = 1600;
+  static const int _defaultMaxTextureDimension = 1600;
 
-  int get prefetchAhead => isContinuousMode ? 3 : 2;
-  int get prefetchBehind => isContinuousMode ? 2 : 1;
+  int get prefetchAhead => _prefetchAheadOverride ?? (isContinuousMode ? 3 : 2);
+  int get prefetchBehind => _prefetchBehindOverride ?? (isContinuousMode ? 2 : 1);
+
+  /// Updates cache, texture, and prefetch limits dynamically (e.g. on thermal tier change).
+  void applyMemoryBudget(PdfMemoryBudget budget) {
+    _maxResidentOverride = budget.maxResidentPages;
+    _maxTextureDimensionLimit = budget.maxTextureDimension;
+    _maxDprLimit = budget.maxDpr;
+    _prefetchAheadOverride = budget.prefetchAhead;
+    _prefetchBehindOverride = budget.prefetchBehind;
+    _gpuImageCache.maxResident = budget.maxResidentPages;
+    _gpuImageCache.trimToMaxResident(preservePageIndex: _pageIndex);
+    if (budget.prefetchAhead == 0 && budget.prefetchBehind == 0) {
+      cancelPendingPrefetches();
+    }
+  }
+
+  /// Drops queued background page renders while keeping the active visible page intact.
+  void cancelPendingPrefetches() {
+    if (_pendingRenderQueue.isEmpty) return;
+    final toRemove = _pendingRenderQueue.where((idx) => idx != _pageIndex).toList();
+    for (final idx in toRemove) {
+      _pendingRenderQueue.remove(idx);
+      final completers = _pageRenderCompleters.remove(idx);
+      if (completers != null) {
+        for (final c in completers) {
+          if (!c.isCompleted) c.complete();
+        }
+      }
+    }
+  }
 
   final Set<int> _pendingRenderQueue = {};
   bool _isRustWorkerBusy = false;
@@ -195,7 +257,7 @@ class PdfPageController extends ChangeNotifier {
 
   // GPU texture cache & render generation tracking
   late final PdfGpuImageCache _gpuImageCache = PdfGpuImageCache(
-    maxResident: isContinuousMode ? 8 : 4,
+    maxResident: _maxResidentOverride ?? (isContinuousMode ? 8 : 4),
   );
   ui.Image? getPageUiImage(int index) => _gpuImageCache.get(index);
   int _renderEpoch = 0;
@@ -490,7 +552,7 @@ class PdfPageController extends ChangeNotifier {
 
     final wasContinuous = isContinuousMode;
     _readingMode = mode;
-    _gpuImageCache.maxResident = isContinuousMode ? 8 : 4;
+    _gpuImageCache.maxResident = _maxResidentOverride ?? (isContinuousMode ? 8 : 4);
     repository.updateReadingProgress(book.id, readingMode: mode);
 
     if (isContinuousMode) {
@@ -568,7 +630,7 @@ class PdfPageController extends ChangeNotifier {
   }
 
   void updateViewportSize(Size newSize, [double? dpr]) {
-    final effectiveDpr = (dpr ?? _devicePixelRatio).clamp(2.0, 3.0);
+    final effectiveDpr = (dpr ?? _devicePixelRatio).clamp(1.5, 3.0);
     if (_viewerSize.isEmpty) {
       _viewerSize = newSize;
       _devicePixelRatio = effectiveDpr;
@@ -662,7 +724,12 @@ class PdfPageController extends ChangeNotifier {
       if (_currentlyRenderingIndex != null &&
           (_currentlyRenderingIndex! - index).abs() > 1) {
         _renderEpoch++;
-        unawaited(pdf_api.setRenderEpoch(epoch: _renderEpoch));
+        unawaited(
+          pdf_api.setDocumentRenderEpoch(
+            path: _resolvedFile!.path,
+            epoch: _renderEpoch,
+          ),
+        );
       }
     }
 
@@ -723,9 +790,10 @@ class PdfPageController extends ChangeNotifier {
         try {
           final effW = _viewerSize.width > 0 ? _viewerSize.width : 600.0;
           final effH = _viewerSize.height > 0 ? _viewerSize.height : 800.0;
-          final dpr = _devicePixelRatio.clamp(1.0, 2.0);
-          final targetW = (effW * dpr).round().clamp(400, _maxTextureDimension);
-          final targetH = (effH * dpr).round().clamp(600, _maxTextureDimension);
+          final minDpr = _maxDprLimit < 1.5 ? _maxDprLimit : 1.5;
+          final dpr = _devicePixelRatio.clamp(minDpr, _maxDprLimit);
+          final targetW = (effW * dpr).round().clamp(1, _maxTextureDimensionLimit);
+          final targetH = (effH * dpr).round().clamp(1, _maxTextureDimensionLimit);
 
           final result = await measureAsync('render_pdf_page', () => pdf_api.renderPdfPage(
             path: _resolvedFile!.path,
@@ -827,8 +895,8 @@ class PdfPageController extends ChangeNotifier {
 
         // Automatically enqueue immediate neighbors once the active page finishes
         if (nextIndex == _pageIndex) {
-          final aheadCount = isContinuousMode ? 4 : 1;
-          final behindCount = isContinuousMode ? 2 : 1;
+          final aheadCount = _prefetchAheadOverride ?? (isContinuousMode ? 4 : 1);
+          final behindCount = _prefetchBehindOverride ?? (isContinuousMode ? 2 : 1);
           for (int i = 1; i <= aheadCount; i++) {
             if (_pageIndex + i < _pageCount && !hasPageImage(_pageIndex + i)) {
               _pendingRenderQueue.add(_pageIndex + i);
@@ -912,6 +980,8 @@ class PdfPageController extends ChangeNotifier {
     if (count <= 0) {
       throw StateError('PDF returned $count pages (PDF_OPEN_ERROR::EMPTY)');
     }
+    _renderEpoch = await pdf_api.incrementDocumentRenderEpoch(path: resolved.path);
+    if (_disposed) return;
     _updatePageCount(count);
     _pageIndex = book.currentPage.clamp(0, count - 1);
     notifyListeners();
@@ -1102,6 +1172,13 @@ class PdfPageController extends ChangeNotifier {
     final resolved = _resolvedFile;
     if (resolved != null) {
       _resolvedFile = null;
+      if (evictOnDispose) {
+        unawaited(
+          pdf_api
+              .evictPdfDocument(path: resolved.path)
+              .catchError((_) => false),
+        );
+      }
       unawaited(BookFileResolver().release(resolved));
     }
     super.dispose();

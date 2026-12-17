@@ -5,6 +5,7 @@ import 'package:ferrous/data/repositories/book_repository.dart';
 import 'package:ferrous/data/services/book_file_resolver.dart';
 import 'package:ferrous/src/rust/api/cbz.dart' as cbz_api;
 import 'package:ferrous/core/utils/performance.dart';
+import 'package:ferrous/core/services/reader_memory_governor.dart';
 import '../models/page_corner_colors.dart';
 import 'cbz_cache_controller.dart';
 import 'package:ferrous/core/services/diagnostic_logger.dart';
@@ -79,17 +80,38 @@ class CbzPageController extends ChangeNotifier {
   final Map<int, double> _pageExtents = {};
   DateTime _lastScrollCheckTime = DateTime.now();
 
+  int _maxCacheSize;
+  int _prefetchRadius;
+
   CbzPageController({
     required this.book,
     required this.repository,
+    CbzMemoryBudget? memoryBudget,
   }) : _currentPage = book.currentPage,
        _readingMode = book.readingMode,
-       _lastScrollPosition = book.scrollPosition {
+       _lastScrollPosition = book.scrollPosition,
+       _maxCacheSize = memoryBudget?.maxCacheSize ?? 16,
+       _prefetchRadius = memoryBudget?.prefetchRadius ?? 3 {
     _inPageScrollOffset = book.lastReadingSentenceStart >= 0
         ? book.lastReadingSentenceStart.toDouble()
         : 0.0;
     scrollController = ScrollController(initialScrollOffset: 0.0);
     scrollController.addListener(_handleScrollUpdate);
+  }
+
+  /// Applies updated memory and prefetch limits (e.g. bubble mode or thermal tier).
+  void applyMemoryBudget(CbzMemoryBudget budget) {
+    _maxCacheSize = budget.maxCacheSize;
+    _prefetchRadius = budget.prefetchRadius;
+    _cacheController?.applyBudget(
+      maxCacheSize: _maxCacheSize,
+      prefetchRadius: _prefetchRadius,
+    );
+  }
+
+  /// Cancels queued Priority-2 background preloads immediately.
+  void cancelPendingPrefetches() {
+    _cacheController?.cancelPendingPreloads();
   }
 
   @override
@@ -123,6 +145,8 @@ class CbzPageController extends ChangeNotifier {
         _cacheController = CbzCacheController(
           archivePath: resolved.path,
           pageNames: names,
+          maxCacheSize: _maxCacheSize,
+          prefetchRadius: _prefetchRadius,
         );
 
         if (_currentPage >= names.length) {
@@ -137,11 +161,21 @@ class CbzPageController extends ChangeNotifier {
         final futures = <Future<dynamic>>[
           _cacheController!.loadPage(targetIndex, 1080).catchError((_) => null),
         ];
-        if (targetIndex > 0) {
-          futures.add(_cacheController!.loadPage(targetIndex - 1, 1080).catchError((_) => null));
-        }
-        if (targetIndex + 1 < names.length) {
-          futures.add(_cacheController!.loadPage(targetIndex + 1, 1080).catchError((_) => null));
+        if (_prefetchRadius > 0) {
+          if (targetIndex > 0) {
+            futures.add(
+              _cacheController!
+                  .loadPage(targetIndex - 1, 1080, isImmediate: false)
+                  .catchError((_) => null),
+            );
+          }
+          if (targetIndex + 1 < names.length) {
+            futures.add(
+              _cacheController!
+                  .loadPage(targetIndex + 1, 1080, isImmediate: false)
+                  .catchError((_) => null),
+            );
+          }
         }
         await Future.wait(futures);
 

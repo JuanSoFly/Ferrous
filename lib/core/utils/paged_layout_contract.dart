@@ -43,7 +43,7 @@ class PagedViewportMetrics {
     ReaderThemeConfig config,
   ) {
     final innerHorizontalMargin = config.pageMargins ? 16.0 : 0.0;
-    const outerHorizontalPadding = 16.0;
+    final outerHorizontalPadding = size.width < 360.0 ? 12.0 : 16.0;
     final verticalPadding = config.pageMargins ? 16.0 : 10.0;
 
     final totalHorizontal = (outerHorizontalPadding + innerHorizontalMargin) * 2.0;
@@ -484,8 +484,9 @@ $ferrousInvariants
   static InlineSpan buildPageSplitTailInlineSpan(
     dom.Node rootNode,
     TextStyle effectiveStyle,
-    ReaderThemeConfig themeConfig,
-  ) {
+    ReaderThemeConfig themeConfig, {
+    TextStyle Function(TextStyle baseStyle)? resolveTtsHighlightStyle,
+  }) {
     InlineSpan walk(dom.Node n, TextStyle style) {
       if (n is dom.Text) {
         return TextSpan(text: n.data, style: style);
@@ -517,6 +518,8 @@ $ferrousInvariants
           nextStyle = nextStyle.copyWith(fontSize: baseSize * 0.75);
         } else if (tag == 'big') {
           nextStyle = nextStyle.copyWith(fontSize: baseSize * 1.2);
+        } else if (tag == 'tts-highlight' && resolveTtsHighlightStyle != null) {
+          nextStyle = resolveTtsHighlightStyle(nextStyle);
         } else if (tag == 'br') {
           return TextSpan(text: '\n', style: nextStyle);
         }

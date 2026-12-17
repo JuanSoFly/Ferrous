@@ -3,6 +3,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/services/reader_memory_governor.dart';
+import 'package:ferrous/features/reader/models/reader_host_context.dart';
 import 'package:ferrous/src/rust/api/pdf.dart';
 import '../controllers/pdf_page_controller.dart';
 import '../controllers/pdf_tts_controller.dart';
@@ -256,7 +258,13 @@ class _PdfPageViewerState extends State<PdfPageViewer> {
 
   void _handleTapUp(BuildContext context, TapUpDetails details) async {
     final chromeController = widget.chromeController;
-    final screenSize = MediaQuery.of(context).size;
+    final renderBox = context.findRenderObject() as RenderBox?;
+    final viewportSize = (renderBox != null && renderBox.hasSize)
+        ? renderBox.size
+        : MediaQuery.sizeOf(context);
+    final localPos = (renderBox != null && renderBox.hasSize)
+        ? renderBox.globalToLocal(details.globalPosition)
+        : details.localPosition;
     final now = DateTime.now();
 
     // Check if this tap constitutes a double-tap
@@ -282,7 +290,7 @@ class _PdfPageViewerState extends State<PdfPageViewer> {
     _lastTapTime = now;
     _lastTapGlobalPos = details.globalPosition;
 
-    final isCenter = chromeController.isCenterTap(details.globalPosition, screenSize);
+    final isCenter = chromeController.isCenterTapLocal(localPos, viewportSize);
 
     if (isCenter) {
       if (chromeController.isLocked) {
@@ -335,13 +343,13 @@ class _PdfPageViewerState extends State<PdfPageViewer> {
 
     // Outer margin taps for page turning in paged mode
     if (widget.modeController.isPagedMode) {
-      final tapX = details.globalPosition.dx;
-      if (tapX < screenSize.width * 0.22) {
+      final tapX = localPos.dx;
+      if (tapX < viewportSize.width * 0.22) {
         // Previous page
         if (widget.pageController.pageIndex > 0) {
           widget.pageController.previousPage();
         }
-      } else if (tapX > screenSize.width * 0.78) {
+      } else if (tapX > viewportSize.width * 0.78) {
         // Next page
         if (widget.pageController.pageIndex < widget.pageController.pageCount - 1) {
           widget.pageController.nextPage();
@@ -422,7 +430,16 @@ class _PdfPageViewerState extends State<PdfPageViewer> {
 
   Widget _buildPagedView() {
     final themeRepo = context.watch<ReaderThemeRepository>();
+    final hostData = ReaderHostContext.of(context);
+    bool thermallyThrottled = false;
+    try {
+      thermallyThrottled = context.select<ReaderMemoryGovernor, bool>(
+        (g) => g.isThermallyThrottled,
+      );
+    } catch (_) {}
+    final forceInstant = hostData.forceInstantPageTurn || thermallyThrottled;
     final useRealisticCurl =
+        !forceInstant &&
         !widget.modeController.useVerticalSwipe &&
         themeRepo.config.pageFlip &&
         _canSwipe();

@@ -24,7 +24,15 @@ import org.json.JSONObject
  * 3. Links or imports supported ebook files
  * 4. Returns book refs (URIs for linked, paths for imported)
  */
-class SafHandler(private val activity: MainActivity) {
+class SafHandler(
+    appContext: Context,
+    private val currentActivityProvider: () -> Activity?
+) {
+    private val appContext: Context = appContext.applicationContext
+
+    @Volatile
+    var isPickerInFlight: Boolean = false
+        private set
     
     companion object {
         const val CHANNEL = "com.juansofly.ferrous/saf"
@@ -53,14 +61,12 @@ class SafHandler(private val activity: MainActivity) {
             "pickFolder" -> {
                 val mode = call.argument<String>("mode")
                 pendingPickMode = if (mode == MODE_IMPORTED) MODE_IMPORTED else MODE_LINKED
-                pendingResult = result
-                openFolderPicker()
+                openFolderPicker(result)
             }
             "pickFiles" -> {
                 val mode = call.argument<String>("mode")
                 pendingPickMode = if (mode == MODE_IMPORTED) MODE_IMPORTED else MODE_LINKED
-                pendingResult = result
-                openFilePicker()
+                openFilePicker(result)
             }
             "releasePersistedUri" -> {
                 val uriString = call.argument<String>("uri")
@@ -77,7 +83,7 @@ class SafHandler(private val activity: MainActivity) {
                     scope.launch(Dispatchers.IO) {
                         try {
                             val uri = Uri.parse(uriString)
-                            val deleted = DocumentsContract.deleteDocument(activity.contentResolver, uri)
+                            val deleted = DocumentsContract.deleteDocument(appContext.contentResolver, uri)
                             withContext(Dispatchers.Main) {
                                 result.success(deleted)
                             }
@@ -115,7 +121,7 @@ class SafHandler(private val activity: MainActivity) {
                             val mode = uriModes[uriStr] ?: MODE_IMPORTED
                             var displayName: String? = null
                             try {
-                                val doc = DocumentFile.fromTreeUri(activity, uri)
+                                val doc = DocumentFile.fromTreeUri(appContext, uri)
                                 displayName = doc?.name
                             } catch (_: Exception) {}
                             mapOf(
@@ -194,7 +200,7 @@ class SafHandler(private val activity: MainActivity) {
                 }
             }
             "getNativeLibraryDir" -> {
-                result.success(activity.applicationInfo.nativeLibraryDir)
+                result.success(appContext.applicationInfo.nativeLibraryDir)
             }
             "validateUriPermission" -> {
                 val uriString = call.argument<String>("uri")
@@ -232,7 +238,12 @@ class SafHandler(private val activity: MainActivity) {
     /**
      * Opens the system folder picker using ACTION_OPEN_DOCUMENT_TREE.
      */
-    private fun openFolderPicker() {
+    private fun openFolderPicker(result: MethodChannel.Result) {
+        val activity = currentActivityProvider()
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            result.error("NO_ACTIVITY", "No active Activity available to open folder picker", null)
+            return
+        }
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
@@ -241,13 +252,26 @@ class SafHandler(private val activity: MainActivity) {
                 Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
             )
         }
-        activity.startActivityForResult(intent, REQUEST_CODE_OPEN_FOLDER)
+        pendingResult = result
+        isPickerInFlight = true
+        try {
+            activity.startActivityForResult(intent, REQUEST_CODE_OPEN_FOLDER)
+        } catch (e: Exception) {
+            isPickerInFlight = false
+            pendingResult = null
+            result.error("PICKER_ERROR", "Unable to launch folder picker: ${e.message}", null)
+        }
     }
 
     /**
      * Opens the system document picker using ACTION_OPEN_DOCUMENT.
      */
-    private fun openFilePicker() {
+    private fun openFilePicker(result: MethodChannel.Result) {
+        val activity = currentActivityProvider()
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            result.error("NO_ACTIVITY", "No active Activity available to open file picker", null)
+            return
+        }
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
@@ -269,15 +293,24 @@ class SafHandler(private val activity: MainActivity) {
                 Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
             )
         }
-        activity.startActivityForResult(intent, REQUEST_CODE_OPEN_FILE)
+        pendingResult = result
+        isPickerInFlight = true
+        try {
+            activity.startActivityForResult(intent, REQUEST_CODE_OPEN_FILE)
+        } catch (e: Exception) {
+            isPickerInFlight = false
+            pendingResult = null
+            result.error("PICKER_ERROR", "Unable to launch file picker: ${e.message}", null)
+        }
     }
     
     /**
-     * Called from MainActivity.onActivityResult() to process folder or file selection.
+     * Called from SharedEngineHostActivity.onActivityResult() to process folder or file selection.
      */
     fun handleActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode != REQUEST_CODE_OPEN_FOLDER && requestCode != REQUEST_CODE_OPEN_FILE) return
         
+        isPickerInFlight = false
         val result = pendingResult
         pendingResult = null
         
@@ -297,7 +330,7 @@ class SafHandler(private val activity: MainActivity) {
             try {
                 val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or 
                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                activity.contentResolver.takePersistableUriPermission(treeUri, takeFlags)
+                appContext.contentResolver.takePersistableUriPermission(treeUri, takeFlags)
                 savePersistedUri(treeUri, pendingPickMode)
             } catch (e: Exception) {
                 result?.error("PERMISSION_ERROR", "Failed to persist permission: ${e.message}", null)
@@ -355,7 +388,7 @@ class SafHandler(private val activity: MainActivity) {
     ): List<Map<String, Any?>> = withContext(Dispatchers.IO) {
         val resultBooks = mutableListOf<Map<String, Any?>>()
         val maxPersistedUris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) 500 else 120
-        var currentCount = activity.contentResolver.persistedUriPermissions.size
+        var currentCount = appContext.contentResolver.persistedUriPermissions.size
 
         for (uri in uris) {
             try {
@@ -375,7 +408,7 @@ class SafHandler(private val activity: MainActivity) {
                 if (effectiveMode == MODE_LINKED) {
                     try {
                         val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                        activity.contentResolver.takePersistableUriPermission(uri, takeFlags)
+                        appContext.contentResolver.takePersistableUriPermission(uri, takeFlags)
                         savePersistedUri(uri, MODE_LINKED)
                         currentCount++
 
@@ -414,7 +447,7 @@ class SafHandler(private val activity: MainActivity) {
         var size: Long = 0L
         var mtime: Long = 0L
         try {
-            activity.contentResolver.query(
+            appContext.contentResolver.query(
                 uri,
                 arrayOf(
                     OpenableColumns.DISPLAY_NAME,
@@ -436,7 +469,7 @@ class SafHandler(private val activity: MainActivity) {
 
         if (name == null) {
             try {
-                val doc = DocumentFile.fromSingleUri(activity, uri)
+                val doc = DocumentFile.fromSingleUri(appContext, uri)
                 name = doc?.name
                 if (size == 0L) size = doc?.length() ?: 0L
                 if (mtime == 0L) mtime = doc?.lastModified() ?: 0L
@@ -454,7 +487,7 @@ class SafHandler(private val activity: MainActivity) {
             val destDir = getBooksDirectory()
             val finalDest = getUniqueFile(destDir, displayName)
             val tempFile = File(destDir, "${finalDest.name}.tmp_${System.currentTimeMillis()}")
-            activity.contentResolver.openInputStream(uri)?.use { input ->
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(tempFile).use { output ->
                     input.copyTo(output)
                 }
@@ -485,7 +518,7 @@ class SafHandler(private val activity: MainActivity) {
         try {
             val uri = Uri.parse(uriString)
             if (DocumentsContract.isTreeUri(uri)) return
-            val hasDirectGrant = activity.contentResolver.persistedUriPermissions.any { it.uri == uri }
+            val hasDirectGrant = appContext.contentResolver.persistedUriPermissions.any { it.uri == uri }
             if (hasDirectGrant) {
                 removePersistedUri(uri)
             }
@@ -499,7 +532,7 @@ class SafHandler(private val activity: MainActivity) {
      */
     private fun hasValidPermission(uri: Uri): Boolean {
         // Check if URI or any parent tree URI has valid persisted permission
-        val permissions = activity.contentResolver.persistedUriPermissions
+        val permissions = appContext.contentResolver.persistedUriPermissions
         
         // Direct match
         if (permissions.any { it.uri == uri && it.isReadPermission }) {
@@ -530,7 +563,7 @@ class SafHandler(private val activity: MainActivity) {
         var removedCount = 0
         val prefs = getPrefs()
         val existingUris = prefs.getStringSet(PREFS_KEY_URIS, emptySet()) ?: emptySet()
-        val validPermissions = activity.contentResolver.persistedUriPermissions
+        val validPermissions = appContext.contentResolver.persistedUriPermissions
             .filter { it.isReadPermission }
             .map { it.uri.toString() }
             .toSet()
@@ -564,7 +597,7 @@ class SafHandler(private val activity: MainActivity) {
         val copiedBooks = mutableListOf<Map<String, Any?>>()
         val booksDir = getBooksDirectory()
         
-        val documentFile = DocumentFile.fromTreeUri(activity, treeUri)
+        val documentFile = DocumentFile.fromTreeUri(appContext, treeUri)
         if (documentFile == null || !documentFile.exists()) {
             return@withContext copiedBooks
         }
@@ -615,7 +648,7 @@ class SafHandler(private val activity: MainActivity) {
                         val finalDest = getUniqueFile(destDir, name)
                         
                         // Copy file
-                        activity.contentResolver.openInputStream(file.uri)?.use { input ->
+                        appContext.contentResolver.openInputStream(file.uri)?.use { input ->
                             FileOutputStream(finalDest).use { output ->
                                 input.copyTo(output)
                             }
@@ -646,7 +679,7 @@ class SafHandler(private val activity: MainActivity) {
      */
     private suspend fun scanFilesFromUri(treeUri: Uri): List<Map<String, Any?>> = withContext(Dispatchers.IO) {
         val linkedBooks = mutableListOf<Map<String, Any?>>()
-        val documentFile = DocumentFile.fromTreeUri(activity, treeUri)
+        val documentFile = DocumentFile.fromTreeUri(appContext, treeUri)
         if (documentFile == null || !documentFile.exists()) {
             return@withContext linkedBooks
         }
@@ -722,7 +755,7 @@ class SafHandler(private val activity: MainActivity) {
         for (uri in persistedUris) {
             try {
                 // Check if we still have permission
-                val hasPermission = activity.contentResolver.persistedUriPermissions
+                val hasPermission = appContext.contentResolver.persistedUriPermissions
                     .any { it.uri == uri && it.isReadPermission }
                 
                 if (hasPermission) {
@@ -745,7 +778,7 @@ class SafHandler(private val activity: MainActivity) {
      * Gets the internal books directory, creating it if needed.
      */
     private fun getBooksDirectory(): File {
-        val dir = File(activity.filesDir, BOOKS_DIR)
+        val dir = File(appContext.filesDir, BOOKS_DIR)
         if (!dir.exists()) {
             dir.mkdirs()
         }
@@ -754,7 +787,7 @@ class SafHandler(private val activity: MainActivity) {
     
     // --- SharedPreferences helpers for persisted URIs ---
     
-    private fun getPrefs() = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private fun getPrefs() = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     
     private fun savePersistedUri(uri: Uri, mode: String) {
         val prefs = getPrefs()
@@ -777,7 +810,7 @@ class SafHandler(private val activity: MainActivity) {
         try {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or 
                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            activity.contentResolver.releasePersistableUriPermission(uri, flags)
+            appContext.contentResolver.releasePersistableUriPermission(uri, flags)
         } catch (e: Exception) {
             // Ignore if already released
         }
@@ -841,7 +874,7 @@ class SafHandler(private val activity: MainActivity) {
             var mtime = 0L
             
             try {
-                activity.contentResolver.query(
+                appContext.contentResolver.query(
                     uri,
                     arrayOf(
                         android.provider.OpenableColumns.SIZE,
@@ -861,7 +894,7 @@ class SafHandler(private val activity: MainActivity) {
                 mtime = System.currentTimeMillis()
             }
 
-            val cacheDir = File(activity.cacheDir, SAF_CACHE_DIR)
+            val cacheDir = File(appContext.cacheDir, SAF_CACHE_DIR)
             if (!cacheDir.exists()) cacheDir.mkdirs()
 
             val cacheKey = "${uri.toString().hashCode().toUInt()}_${size}_$mtime"
@@ -884,7 +917,7 @@ class SafHandler(private val activity: MainActivity) {
                 if (force && cachedFile.exists()) {
                     cachedFile.delete()
                 }
-                val input = activity.contentResolver.openInputStream(uri)
+                val input = appContext.contentResolver.openInputStream(uri)
                     ?: throw IllegalStateException("Unable to open URI stream. The file may no longer exist.")
                 input.use { stream ->
                     FileOutputStream(tempFile).use { output ->
@@ -917,7 +950,7 @@ class SafHandler(private val activity: MainActivity) {
         maxAgeMs: Long = 24 * 60 * 60 * 1000L, // 24 hours
         maxSizeMB: Int = 50 // 50 MB budget
     ) {
-        val cacheDir = File(activity.cacheDir, SAF_CACHE_DIR)
+        val cacheDir = File(appContext.cacheDir, SAF_CACHE_DIR)
         if (!cacheDir.exists()) return
 
         val files = cacheDir.listFiles() ?: return
@@ -959,6 +992,27 @@ class SafHandler(private val activity: MainActivity) {
         return name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
     }
     
+    /**
+     * Runs SAF cache cleanup asynchronously on an IO dispatcher.
+     */
+    fun cleanupSafCacheAsync() {
+        scope.launch(Dispatchers.IO) {
+            try {
+                cleanupSafCache()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Clears the in-flight picker flag if an Activity resumed without receiving a result.
+     */
+    fun clearPickerInFlightIfIdle() {
+        if (pendingResult == null) {
+            isPickerInFlight = false
+        }
+    }
+
     /**
      * Clean up coroutine scope when no longer needed.
      */

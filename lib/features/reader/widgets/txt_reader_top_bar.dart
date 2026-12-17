@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/features/reader/models/reader_host_context.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 import 'kindle_popup_menu.dart';
 
@@ -36,6 +37,10 @@ class TxtReaderTopBar extends StatelessWidget {
     final theme = Theme.of(context);
     final currentTheme = context.watch<AppTheme>();
     final isEInk = currentTheme == AppTheme.eInk;
+    final hostData = ReaderHostContext.of(context);
+    final isBubble = hostData.isBubble;
+    final onMinimizeToBubble = hostData.isFullScreen ? hostData.onMinimizeToBubble : null;
+    final onPromoteToFullApp = isBubble ? hostData.onPromoteToFullApp : null;
 
     return Positioned(
       top: 0,
@@ -52,18 +57,30 @@ class TxtReaderTopBar extends StatelessWidget {
             SafeArea(
               bottom: false,
               child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 52),
+                constraints: BoxConstraints(minHeight: isBubble ? 44 : 52),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 4.0, vertical: 2.0),
                   child: Row(
                     children: [
                       IconButton(
-                        icon: const Icon(Icons.arrow_back_ios_new, size: 20),
-                        tooltip: 'Back',
-                        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                        icon: Icon(
+                          isBubble
+                              ? Icons.keyboard_arrow_down
+                              : Icons.arrow_back_ios_new,
+                          size: isBubble ? 24 : 20,
+                        ),
+                        tooltip: isBubble ? 'Hide to bubble' : 'Back',
+                        constraints: BoxConstraints(
+                          minWidth: isBubble ? 44 : 48,
+                          minHeight: isBubble ? 44 : 48,
+                        ),
                         onPressed: () {
                           HapticFeedback.lightImpact();
-                          onBack();
+                          if (isBubble && hostData.onCollapseToBubble != null) {
+                            hostData.onCollapseToBubble!();
+                          } else {
+                            onBack();
+                          }
                         },
                       ),
                       Expanded(
@@ -82,11 +99,34 @@ class TxtReaderTopBar extends StatelessWidget {
                           ),
                         ),
                       ),
+                      if (onMinimizeToBubble != null)
+                        IconButton(
+                          icon: const Icon(Icons.picture_in_picture_alt_outlined, size: 20),
+                          tooltip: 'Minimize to Bubble',
+                          constraints: const BoxConstraints(minWidth: 40, minHeight: 44),
+                          onPressed: () {
+                            HapticFeedback.lightImpact();
+                            onMinimizeToBubble();
+                          },
+                        ),
+                      if (onPromoteToFullApp != null)
+                        IconButton(
+                          icon: const Icon(Icons.open_in_full, size: 19),
+                          tooltip: 'Open full screen',
+                          constraints: const BoxConstraints(minWidth: 40, minHeight: 44),
+                          onPressed: () {
+                            HapticFeedback.lightImpact();
+                            onPromoteToFullApp();
+                          },
+                        ),
                       if (onShowSearch != null)
                         IconButton(
                           icon: const Icon(Icons.search, size: 22),
                           tooltip: 'Find in section',
-                          constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                          constraints: BoxConstraints(
+                            minWidth: isBubble ? 40 : 44,
+                            minHeight: 44,
+                          ),
                           onPressed: () {
                             HapticFeedback.lightImpact();
                             onShowSearch!();
@@ -95,7 +135,10 @@ class TxtReaderTopBar extends StatelessWidget {
                       IconButton(
                         icon: const Icon(Icons.format_list_bulleted, size: 22),
                         tooltip: 'Chapters',
-                        constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                        constraints: BoxConstraints(
+                          minWidth: isBubble ? 40 : 44,
+                          minHeight: 44,
+                        ),
                         onPressed: () {
                           HapticFeedback.lightImpact();
                           onShowChapters();

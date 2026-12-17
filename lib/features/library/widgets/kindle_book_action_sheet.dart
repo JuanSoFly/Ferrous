@@ -84,6 +84,7 @@ class HalftoneScrimPainter extends CustomPainter {
 /// recessed header, and 0ms instant inversion.
 class KindleBookActionSheet extends StatelessWidget {
   final Book book;
+  final VoidCallback? onOpenInBubble;
   final VoidCallback onSplitView;
   final VoidCallback onAddToCollection;
   final VoidCallback onDeleteBook;
@@ -92,6 +93,7 @@ class KindleBookActionSheet extends StatelessWidget {
   const KindleBookActionSheet({
     super.key,
     required this.book,
+    this.onOpenInBubble,
     required this.onSplitView,
     required this.onAddToCollection,
     required this.onDeleteBook,
@@ -165,6 +167,16 @@ class KindleBookActionSheet extends StatelessWidget {
                         ],
                       ),
                     ),
+
+                    // Optional Action: Open in Bubble (only when bubble_mode_enabled == true)
+                    if (onOpenInBubble != null) ...[
+                      _KindleSheetRow(
+                        icon: Icons.picture_in_picture_alt_outlined,
+                        label: 'Open in Bubble',
+                        onTap: onOpenInBubble!,
+                      ),
+                      const Divider(height: 1, thickness: 1, color: Color(0xFF9E9A90)),
+                    ],
 
                     // Action 1: Open in Split View
                     _KindleSheetRow(

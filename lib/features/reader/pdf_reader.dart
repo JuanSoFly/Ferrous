@@ -1,8 +1,11 @@
 ﻿import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/services/reader_memory_governor.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
+import 'package:ferrous/data/services/tts_coordinator.dart';
 import 'package:ferrous/data/services/tts_service.dart';
+import 'package:ferrous/features/reader/models/reader_host_context.dart';
 import 'package:ferrous/features/reader/reading_mode_sheet.dart';
 import 'package:ferrous/features/reader/widgets/pdf_toc_sheet.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
@@ -15,6 +18,7 @@ import 'widgets/pdf_page_viewer.dart';
 import 'widgets/pdf_reader_top_bar.dart';
 import 'widgets/pdf_page_controls.dart';
 import 'package:provider/provider.dart';
+import 'package:ferrous/data/models/tts_highlight_mode.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
 import 'tts_controls_sheet.dart';
 
@@ -41,6 +45,10 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> with WidgetsBindingOb
   
   final TransformationController _pdfTransformController = TransformationController();
   final GlobalKey _pageImageKey = GlobalKey();
+  ReaderThemeRepository? _themeRepository;
+  ReaderMemoryGovernor? _memoryGovernor;
+  late ReaderHostData _hostData;
+  bool _didStartDocumentLoad = false;
 
   // Floating bottom-right unlock control
   bool _showFloatingUnlock = false;
@@ -51,38 +59,125 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> with WidgetsBindingOb
     super.initState();
     WidgetsBinding.instance.addObserver(this);
 
-    final view = WidgetsBinding.instance.platformDispatcher.views.first;
-    final dpr = view.devicePixelRatio.clamp(2.0, 3.0);
-    final initialSize = view.physicalSize / dpr;
+    _hostData = ReaderHostContext.read(context);
+    try {
+      _memoryGovernor = context.read<ReaderMemoryGovernor>();
+    } catch (_) {}
+
+    final isContinuous =
+        widget.book.readingMode == ReadingMode.verticalContinuous ||
+        widget.book.readingMode == ReadingMode.webtoon ||
+        widget.book.readingMode == ReadingMode.horizontalContinuous;
+    final initialBudget = _memoryGovernor?.pdfBudgetFor(
+      _hostData,
+      isContinuousMode: isContinuous,
+    );
 
     _pageController = PdfPageController(
       book: widget.book,
       repository: widget.repository,
-      initialViewportSize: initialSize,
+      memoryBudget: initialBudget,
+      evictOnDispose: _hostData.isBubble,
     );
+    _memoryGovernor?.registerPrefetchCanceller(_pageController.cancelPendingPrefetches);
+    _memoryGovernor?.addListener(_onMemoryGovernorChanged);
 
-    _ttsService = TtsService();
+    double initialRate = ReaderThemeRepository.defaultTtsSpeechRate;
+    TtsHighlightMode initialHighlightMode = TtsHighlightMode.word;
+    try {
+      final repo = context.read<ReaderThemeRepository>();
+      initialRate = repo.ttsSpeechRate;
+      initialHighlightMode = repo.highlightMode;
+    } catch (_) {}
+
+    TtsService? leasedTts;
+    try {
+      final coordinator = context.read<TtsCoordinator>();
+      leasedTts = coordinator.acquireLease(
+        bookId: widget.book.id,
+        bookTitle: widget.book.title,
+        initialRate: initialRate,
+        stopOnDispose: !_hostData.isBubble,
+      );
+    } catch (_) {}
+    _ttsService = leasedTts ?? TtsService(initialRate: initialRate);
+
     _ttsController = PdfTtsController(
       book: widget.book,
       repository: widget.repository,
       ttsService: _ttsService,
       pageController: _pageController,
+      initialHighlightMode: initialHighlightMode,
+      stopTtsOnDispose: !_hostData.isBubble,
     );
     _ttsController.pdfTransformController = _pdfTransformController;
 
-    _chromeController = ReaderChromeController();
+    _chromeController = ReaderChromeController(
+      manageSystemUi: _hostData.manageSystemUi,
+    );
     _modeController = ReaderModeController(widget.book.readingMode);
 
-    _pageController.loadDocument();
-    
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       _chromeController.enterImmersiveMode();
+      try {
+        _themeRepository = context.read<ReaderThemeRepository>();
+        _themeRepository?.addListener(_onThemeChanged);
+      } catch (_) {}
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextHost = ReaderHostContext.of(context);
+    if (nextHost != _hostData) {
+      _hostData = nextHost;
+      _chromeController.manageSystemUi = _hostData.manageSystemUi;
+      _onMemoryGovernorChanged();
+    }
+
+    final viewportSize = MediaQuery.sizeOf(context);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    if (!viewportSize.isEmpty) {
+      _pageController.updateViewportSize(viewportSize, dpr);
+    }
+
+    if (!_didStartDocumentLoad) {
+      _didStartDocumentLoad = true;
+      _pageController.loadDocument();
+    }
+  }
+
+  void _onMemoryGovernorChanged() {
+    final governor = _memoryGovernor;
+    if (governor == null) return;
+    _pageController.applyMemoryBudget(
+      governor.pdfBudgetFor(
+        _hostData,
+        isContinuousMode: _pageController.isContinuousMode,
+      ),
+    );
+  }
+
+  void _onThemeChanged() {
+    final themeRepo = _themeRepository;
+    if (themeRepo == null) return;
+    if (_ttsController.highlightMode != themeRepo.highlightMode) {
+      _ttsController.setHighlightMode(themeRepo.highlightMode);
+    }
+    if (_ttsService.state == TtsState.stopped &&
+        (_ttsService.rate - themeRepo.ttsSpeechRate).abs() > 0.001) {
+      unawaited(_ttsService.setRate(themeRepo.ttsSpeechRate, immediateRestart: true));
+    }
   }
 
   @override
   void dispose() {
     _unlockFadeTimer?.cancel();
+    _memoryGovernor?.unregisterPrefetchCanceller(_pageController.cancelPendingPrefetches);
+    _memoryGovernor?.removeListener(_onMemoryGovernorChanged);
+    _themeRepository?.removeListener(_onThemeChanged);
     _pageController.dispose();
     _ttsController.dispose();
     _ttsService.dispose();
@@ -171,6 +266,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> with WidgetsBindingOb
     final theme = Theme.of(context);
 
     return Scaffold(
+      resizeToAvoidBottomInset: false,
       body: Stack(
         children: [
           // Content layer wrapped in CbzAdaptiveBackground
@@ -242,6 +338,12 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> with WidgetsBindingOb
                           onStop: _ttsController.stop,
                           onPause: _ttsController.pause,
                           onClose: _ttsController.closeTtsControls,
+                          onRateChanged: themeRepo.setTtsSpeechRate,
+                          highlightMode: themeRepo.highlightMode,
+                          onHighlightModeChanged: (mode) {
+                            themeRepo.setTtsHighlightMode(mode);
+                            _ttsController.setHighlightMode(mode);
+                          },
                           highlightStyle: themeRepo.highlightStyle,
                           onHighlightStyleChanged: themeRepo.setTtsHighlightStyle,
                         ),

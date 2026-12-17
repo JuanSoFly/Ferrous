@@ -87,9 +87,12 @@ class TtsService extends ChangeNotifier {
   // Can resume if paused and has chunks to speak
   bool get canResume => _state == TtsState.paused && _chunks.isNotEmpty;
 
-  // Rate control
-  double _rate = 0.8;
+  // Rate and volume control
+  double _rate;
+  double? _appliedEngineRate;
+  double _volume = 1.0;
   double get rate => _rate;
+  double get volume => _volume;
 
   // Sticky device-level native progress support vs per-chunk progress reception
   bool _nativeProgressSupportedOnDevice = false;
@@ -111,6 +114,7 @@ class TtsService extends ChangeNotifier {
   TtsService({
     FlutterTts? flutterTts,
     TextHighlightPrecomputer? precomputeHighlights,
+    double initialRate = 0.8,
     @visibleForTesting Duration fallbackInitialTimeout = const Duration(milliseconds: 500),
     @visibleForTesting Duration fallbackNativeWatchdogTimeout = const Duration(milliseconds: 2500),
     @visibleForTesting Duration uiBatchInterval = const Duration(milliseconds: 16),
@@ -118,6 +122,7 @@ class TtsService extends ChangeNotifier {
   })  : _flutterTts = flutterTts ?? FlutterTts(),
         _precomputeHighlights = precomputeHighlights ??
             ((text) => precomputeTextHighlights(text: text)),
+        _rate = initialRate.clamp(0.25, 4.0),
         _fallbackInitialTimeout = fallbackInitialTimeout,
         _fallbackNativeWatchdogTimeout = fallbackNativeWatchdogTimeout,
         _uiBatchInterval = uiBatchInterval,
@@ -155,7 +160,8 @@ class TtsService extends ChangeNotifier {
   Future<void> _init() async {
     await _flutterTts.setLanguage('en-US');
     await _flutterTts.setSpeechRate(_engineRate());
-    await _flutterTts.setVolume(1.0);
+    _appliedEngineRate = _engineRate();
+    await _flutterTts.setVolume(_volume);
     await _flutterTts.setPitch(1.0);
 
     _flutterTts.setStartHandler(() {
@@ -286,6 +292,19 @@ class TtsService extends ChangeNotifier {
   // Engine rate: flutter_tts uses 0.0-1.0 range where 0.5 = normal
   double _engineRate() => 0.5 * _rate;
 
+  /// Adjusts TTS output volume (`0.0` to `1.0`), used for Android AudioFocus ducking.
+  Future<void> setVolume(double volume) async {
+    final clamped = volume.clamp(0.0, 1.0);
+    if ((_volume - clamped).abs() < 0.001) return;
+    _volume = clamped;
+    if (_disposed) return;
+    await _ensureReady();
+    if (_disposed) return;
+    try {
+      await _flutterTts.setVolume(_volume);
+    } catch (_) {}
+  }
+
   Future<void> setRate(double rate, {bool immediateRestart = true}) async {
     _rate = rate.clamp(0.25, 4.0);
     notifyListeners(); // Notify immediately for UI update
@@ -313,6 +332,7 @@ class TtsService extends ChangeNotifier {
 
     await _ensureReady();
     await _flutterTts.setSpeechRate(_engineRate());
+    _appliedEngineRate = _engineRate();
 
     DiagnosticLogger.instance.log(
       'TTS::Speed',
@@ -835,6 +855,12 @@ class TtsService extends ChangeNotifier {
       }
 
       _setState(TtsState.playing);
+
+      if (_appliedEngineRate != _engineRate()) {
+        await _flutterTts.setSpeechRate(_engineRate());
+        _appliedEngineRate = _engineRate();
+        if (_disposed || _stopRequested || myEpoch != _sessionEpoch) return;
+      }
 
       if (!await _speakChunk(_chunks[0], myEpoch)) {
         if (!_disposed && myEpoch == _sessionEpoch) {

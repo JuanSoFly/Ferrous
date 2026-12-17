@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:ferrous/core/utils/sentence_utils.dart';
+import 'package:ferrous/data/models/tts_highlight_mode.dart';
 import 'package:ferrous/features/reader/html_tts_highlight_helper.dart';
+import 'package:ferrous/features/reader/html_tts_sentence_highlight_helper.dart';
 
 /// Immutable value emitted on every spoken word tick so content viewers can
 /// rebuild only the active chunk/slice without rebuilding reader chrome/HUD.
@@ -49,6 +51,16 @@ class TtsHtmlHighlightSession {
   int? _cachedChapterSentencesIndex;
   int? _cachedChapterTextLen;
 
+  TtsHighlightMode _lastHighlightMode = TtsHighlightMode.word;
+  String? _cachedSentenceHtml;
+  String? _lastSentenceSourceHtml;
+  int? _lastSentenceChapterIndex;
+  int? _lastSentenceSliceOffset;
+  int? _lastSentenceSpanStart;
+  int? _lastSentenceSpanEnd;
+  int? _lastSentenceMatchedDomStart;
+  int? _lastSentenceMatchedSpanStart;
+
   int? get lastMatchedDomOffset => _lastMatchedDomOffset;
 
   void resetCursor() {
@@ -58,6 +70,8 @@ class TtsHtmlHighlightSession {
     _lastMatchedSliceOffset = null;
     _lastMatchedSentenceStart = null;
     _lastMatchedChapterRawStart = null;
+    _lastSentenceMatchedDomStart = null;
+    _lastSentenceMatchedSpanStart = null;
   }
 
   void invalidateCache() {
@@ -68,9 +82,21 @@ class TtsHtmlHighlightSession {
     _lastCachedChapterRawStart = null;
   }
 
+  void _clearSentenceCache() {
+    _cachedSentenceHtml = null;
+    _lastSentenceSourceHtml = null;
+    _lastSentenceChapterIndex = null;
+    _lastSentenceSliceOffset = null;
+    _lastSentenceSpanStart = null;
+    _lastSentenceSpanEnd = null;
+    _lastSentenceMatchedDomStart = null;
+    _lastSentenceMatchedSpanStart = null;
+  }
+
   void clear() {
     invalidateCache();
     resetCursor();
+    _clearSentenceCache();
   }
 
   List<SentenceSpan> _getChapterSentences(int chapterIndex, String chapterText) {
@@ -96,7 +122,23 @@ class TtsHtmlHighlightSession {
     required int chapterRawEnd,
     int sliceStartOffset = 0,
     String? ttsServiceWord,
+    TtsHighlightMode highlightMode = TtsHighlightMode.word,
   }) {
+    if (_lastHighlightMode != highlightMode) {
+      clear();
+      _lastHighlightMode = highlightMode;
+    }
+
+    if (highlightMode == TtsHighlightMode.sentence) {
+      return _buildSentenceHighlightedHtml(
+        html: html,
+        chapterIndex: chapterIndex,
+        chapterText: chapterText,
+        chapterRawStart: chapterRawStart,
+        sliceStartOffset: sliceStartOffset,
+      );
+    }
+
     if (_cachedHighlightedHtml != null &&
         _lastHighlightedSourceHtml == html &&
         _lastCachedStart == highlightStart &&
@@ -201,6 +243,78 @@ class TtsHtmlHighlightSession {
     _lastCachedEnd = highlightEnd;
     _lastCachedChapterRawStart = chapterRawStart;
     _cachedHighlightedHtml = highlighted;
+    return highlighted;
+  }
+
+  String _buildSentenceHighlightedHtml({
+    required String html,
+    required int chapterIndex,
+    required String chapterText,
+    required int chapterRawStart,
+    int sliceStartOffset = 0,
+  }) {
+    final sentences = _getChapterSentences(chapterIndex, chapterText);
+    final sentenceSpan = sentenceForOffset(sentences, chapterRawStart);
+    if (sentenceSpan == null) return html;
+
+    if (_cachedSentenceHtml != null &&
+        _lastSentenceSourceHtml == html &&
+        _lastSentenceChapterIndex == chapterIndex &&
+        _lastSentenceSliceOffset == sliceStartOffset &&
+        _lastSentenceSpanStart == sentenceSpan.start &&
+        _lastSentenceSpanEnd == sentenceSpan.end) {
+      return _cachedSentenceHtml!;
+    }
+
+    final safeStart = sentenceSpan.start.clamp(0, chapterText.length);
+    final safeEnd = sentenceSpan.end.clamp(safeStart, chapterText.length);
+    final sentenceText = chapterText.substring(safeStart, safeEnd);
+    final sentenceLocalStart = sentenceSpan.start - sliceStartOffset;
+    final sentenceLocalEnd = sentenceSpan.end - sliceStartOffset;
+    final wordOffsetInSentence = (chapterRawStart - sentenceSpan.start)
+        .clamp(0, sentenceSpan.end - sentenceSpan.start);
+
+    final chapterChanged = _lastSentenceChapterIndex != chapterIndex;
+    final sliceChanged = _lastSentenceSliceOffset != sliceStartOffset;
+    final sourceChanged = _lastSentenceSourceHtml != html;
+    final backwardSeek = _lastSentenceMatchedSpanStart != null &&
+        sentenceSpan.start < _lastSentenceMatchedSpanStart!;
+
+    if (chapterChanged || sliceChanged || sourceChanged || backwardSeek) {
+      _lastSentenceMatchedDomStart = null;
+      _lastSentenceMatchedSpanStart = null;
+    }
+
+    int? minForwardDomOffset;
+    if (_lastSentenceMatchedDomStart != null) {
+      if (_lastSentenceMatchedSpanStart != null &&
+          sentenceSpan.start > _lastSentenceMatchedSpanStart!) {
+        minForwardDomOffset = _lastSentenceMatchedDomStart! + 1;
+      } else {
+        minForwardDomOffset = _lastSentenceMatchedDomStart;
+      }
+    }
+
+    final highlighted =
+        HtmlTtsSentenceHighlightHelper.buildSentenceHighlightedHtml(
+      html: html,
+      sentenceText: sentenceText,
+      sentenceLocalStart: sentenceLocalStart,
+      sentenceLocalEnd: sentenceLocalEnd,
+      wordOffsetInSentence: wordOffsetInSentence,
+      minForwardDomOffset: minForwardDomOffset,
+      onMatchedSentenceDomStart: (matchedDomStart) {
+        _lastSentenceMatchedDomStart = matchedDomStart;
+        _lastSentenceMatchedSpanStart = sentenceSpan.start;
+      },
+    );
+
+    _cachedSentenceHtml = highlighted;
+    _lastSentenceSourceHtml = html;
+    _lastSentenceChapterIndex = chapterIndex;
+    _lastSentenceSliceOffset = sliceStartOffset;
+    _lastSentenceSpanStart = sentenceSpan.start;
+    _lastSentenceSpanEnd = sentenceSpan.end;
     return highlighted;
   }
 

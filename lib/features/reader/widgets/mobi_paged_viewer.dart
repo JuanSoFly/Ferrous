@@ -4,10 +4,12 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/models/annotation.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/services/reader_memory_governor.dart';
 import 'package:ferrous/core/utils/reader_font_helper.dart';
 import 'package:ferrous/core/utils/safe_screen_paginator.dart';
 import 'package:ferrous/core/utils/css_rule_resolver.dart';
 import 'package:ferrous/core/utils/paged_layout_contract.dart';
+import 'package:ferrous/features/reader/models/reader_host_context.dart';
 import 'package:ferrous/features/reader/widgets/page_overflow_guard.dart';
 import 'package:ferrous/data/models/reader_theme_config.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
@@ -501,14 +503,29 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
     }
   }
 
+  bool _shouldForceInstantPageTurn(BuildContext context, {bool listen = false}) {
+    final hostData = listen
+        ? ReaderHostContext.of(context)
+        : ReaderHostContext.read(context);
+    if (hostData.forceInstantPageTurn) return true;
+    try {
+      return listen
+          ? context.select<ReaderMemoryGovernor, bool>((g) => g.isThermallyThrottled)
+          : context.read<ReaderMemoryGovernor>().isThermallyThrottled;
+    } catch (_) {
+      return false;
+    }
+  }
+
   void _handleTapUp(TapUpDetails details, Size size, int totalSlots) {
     final themeRepo = context.read<ReaderThemeRepository>();
-    final useRealisticCurl = widget.readingMode != ReadingMode.vertical &&
+    final useRealisticCurl = !_shouldForceInstantPageTurn(context) &&
+        widget.readingMode != ReadingMode.vertical &&
         themeRepo.config.pageFlip;
 
     if (widget.readingMode == ReadingMode.vertical) {
       const marginRatio = 0.15;
-      final tapY = details.globalPosition.dy;
+      final tapY = details.localPosition.dy;
       final height = size.height;
       if (tapY < height * marginRatio) {
         _goToPreviousPage(totalSlots);
@@ -520,7 +537,7 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
       }
     } else {
       const marginRatio = 0.18;
-      final tapX = details.globalPosition.dx;
+      final tapX = details.localPosition.dx;
       final width = size.width;
       if (tapX < width * marginRatio) {
         if (useRealisticCurl) {
@@ -631,7 +648,11 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
             widget.selectionController.clearSelection();
             return;
           }
-          _handleTapUp(details, MediaQuery.sizeOf(context), totalSlots);
+          final renderBox = context.findRenderObject() as RenderBox?;
+          final viewportSize = (renderBox != null && renderBox.hasSize)
+              ? renderBox.size
+              : MediaQuery.sizeOf(context);
+          _handleTapUp(details, viewportSize, totalSlots);
         },
         child: SizedBox.expand(
           child: ClipRect(
@@ -886,7 +907,8 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
             annotations: annotations,
           );
 
-          final useRealisticCurl = widget.readingMode != ReadingMode.vertical &&
+          final useRealisticCurl = !_shouldForceInstantPageTurn(context, listen: true) &&
+              widget.readingMode != ReadingMode.vertical &&
               themeConfig.pageFlip;
 
           if (useRealisticCurl) {

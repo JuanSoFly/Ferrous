@@ -45,14 +45,12 @@ class ReaderShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final screenSize = MediaQuery.of(context).size;
-
     return ListenableBuilder(
       listenable: chromeController,
       builder: (context, _) {
         return GestureDetector(
           behavior: HitTestBehavior.translucent,
-          onTapUp: (details) => _handleTapUp(details, screenSize),
+          onTapUp: (details) => _handleTapUp(context, details),
           onDoubleTap: _handleDoubleTap,
           onHorizontalDragEnd: onHorizontalDragEnd,
           onVerticalDragEnd: onVerticalDragEnd,
@@ -111,8 +109,11 @@ class ReaderShell extends StatelessWidget {
     );
   }
 
-  void _handleTapUp(TapUpDetails details, Size screenSize) {
-    if (chromeController.isCenterTap(details.globalPosition, screenSize)) {
+  void _handleTapUp(BuildContext context, TapUpDetails details) {
+    final box = context.findRenderObject() as RenderBox?;
+    final viewportSize =
+        (box != null && box.hasSize) ? box.size : MediaQuery.sizeOf(context);
+    if (chromeController.isCenterTapLocal(details.localPosition, viewportSize)) {
       if (onCenterTap != null) {
         onCenterTap!();
       } else {

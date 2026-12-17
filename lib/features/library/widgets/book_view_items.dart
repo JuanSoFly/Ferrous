@@ -8,6 +8,8 @@ import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/core/models/library_location.dart';
 import 'package:ferrous/core/widgets/delete_book_dialog.dart';
 import 'package:ferrous/core/widgets/add_to_collection_dialog.dart';
+import 'package:ferrous/features/bubbles/controllers/bubble_settings_controller.dart';
+import 'package:ferrous/features/bubbles/widgets/bubble_action_helper.dart';
 import 'package:ferrous/features/library/library_state.dart';
 import 'package:ferrous/features/library/widgets/book_cover.dart';
 import 'package:ferrous/features/library/widgets/kindle_book_action_sheet.dart';
@@ -68,6 +70,10 @@ class BookItemActionHandler {
     HapticFeedback.lightImpact();
     final currentTheme = context.read<AppTheme>();
     final isEInk = currentTheme == AppTheme.eInk;
+    bool bubbleModeEnabled = false;
+    try {
+      bubbleModeEnabled = context.read<BubbleSettingsController>().bubbleModeEnabled;
+    } catch (_) {}
 
     if (isEInk) {
       showGeneralDialog<void>(
@@ -95,6 +101,12 @@ class BookItemActionHandler {
                 color: Colors.transparent,
                 child: KindleBookActionSheet(
                   book: book,
+                  onOpenInBubble: bubbleModeEnabled
+                      ? () {
+                          Navigator.pop(ctx);
+                          BubbleActionHelper.openFromLibrary(context, book);
+                        }
+                      : null,
                   onSplitView: () {
                     Navigator.pop(ctx);
                     controller.setSplitPendingBook(book);
@@ -163,6 +175,15 @@ class BookItemActionHandler {
                 ),
               ),
               const Divider(height: 1),
+              if (bubbleModeEnabled)
+                ListTile(
+                  leading: const Icon(Icons.picture_in_picture_alt_outlined),
+                  title: const Text('Open in Bubble'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    BubbleActionHelper.openFromLibrary(context, book);
+                  },
+                ),
               ListTile(
                 leading: const Icon(Icons.vertical_split_outlined),
                 title: const Text('Open in Split View'),

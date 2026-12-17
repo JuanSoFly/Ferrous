@@ -12,6 +12,66 @@ import 'package:ferrous/data/models/tts_highlight_style.dart';
 /// - Styles exclusively via TextStyle.backgroundColor, TextStyle.color, and TextStyle.decoration.
 /// - Preserves continuous-mode auto-scrolling via a zero-geometry anchor WidgetSpan.
 class TtsHighlightExtension {
+  /// Resolves the layout-metric-invariant TTS highlight [TextStyle] for [baseStyle].
+  ///
+  /// Modifies only [TextStyle.backgroundColor], [TextStyle.color], and
+  /// [TextStyle.decoration] so glyph advance metrics and justified `wordSpacing`
+  /// remain strictly unchanged.
+  static TextStyle resolveHighlightStyle(
+    TextStyle baseStyle, {
+    required TtsHighlightStyle highlightStyle,
+    required Color primaryColor,
+    required bool isEInk,
+  }) {
+    if (isEInk) {
+      switch (highlightStyle) {
+        case TtsHighlightStyle.softPill:
+          return baseStyle.copyWith(
+            backgroundColor: EInkTokens.halftoneHighlight,
+            color: EInkTokens.carbonInk,
+          );
+        case TtsHighlightStyle.underline:
+          return baseStyle.copyWith(
+            color: EInkTokens.carbonInk,
+            decoration: TextDecoration.underline,
+            decorationColor: EInkTokens.carbonInk,
+            decorationThickness: 2.5,
+          );
+        case TtsHighlightStyle.classicClean:
+          return baseStyle.copyWith(
+            backgroundColor: EInkTokens.halftoneHighlight,
+            color: EInkTokens.carbonInk,
+            decoration: TextDecoration.underline,
+            decorationColor: EInkTokens.carbonInk,
+            decorationThickness: 2.0,
+          );
+      }
+    } else {
+      switch (highlightStyle) {
+        case TtsHighlightStyle.softPill:
+          return baseStyle.copyWith(
+            backgroundColor: primaryColor.withValues(alpha: 0.24),
+            color: primaryColor,
+          );
+        case TtsHighlightStyle.underline:
+          return baseStyle.copyWith(
+            color: primaryColor,
+            decoration: TextDecoration.underline,
+            decorationColor: primaryColor,
+            decorationThickness: 2.5,
+          );
+        case TtsHighlightStyle.classicClean:
+          return baseStyle.copyWith(
+            backgroundColor: primaryColor.withValues(alpha: 0.16),
+            color: primaryColor,
+            decoration: TextDecoration.underline,
+            decorationColor: primaryColor.withValues(alpha: 0.6),
+            decorationThickness: 1.5,
+          );
+      }
+    }
+  }
+
   static TagExtension build({
     required bool Function() isSpeaking,
     required bool isPaged,
@@ -28,60 +88,12 @@ class TtsHighlightExtension {
         final text = ctx.node.text ?? '';
         final baseStyle = ctx.style?.generateTextStyle() ?? const TextStyle();
 
-        TextStyle highlightTextStyle;
-        if (isEInk) {
-          switch (highlightStyle) {
-            case TtsHighlightStyle.softPill:
-              highlightTextStyle = baseStyle.copyWith(
-                backgroundColor: EInkTokens.halftoneHighlight,
-                color: EInkTokens.carbonInk,
-              );
-              break;
-            case TtsHighlightStyle.underline:
-              highlightTextStyle = baseStyle.copyWith(
-                color: EInkTokens.carbonInk,
-                decoration: TextDecoration.underline,
-                decorationColor: EInkTokens.carbonInk,
-                decorationThickness: 2.5,
-              );
-              break;
-            case TtsHighlightStyle.classicClean:
-              highlightTextStyle = baseStyle.copyWith(
-                backgroundColor: EInkTokens.halftoneHighlight,
-                color: EInkTokens.carbonInk,
-                decoration: TextDecoration.underline,
-                decorationColor: EInkTokens.carbonInk,
-                decorationThickness: 2.0,
-              );
-              break;
-          }
-        } else {
-          switch (highlightStyle) {
-            case TtsHighlightStyle.softPill:
-              highlightTextStyle = baseStyle.copyWith(
-                backgroundColor: primaryColor.withValues(alpha: 0.24),
-                color: primaryColor,
-              );
-              break;
-            case TtsHighlightStyle.underline:
-              highlightTextStyle = baseStyle.copyWith(
-                color: primaryColor,
-                decoration: TextDecoration.underline,
-                decorationColor: primaryColor,
-                decorationThickness: 2.5,
-              );
-              break;
-            case TtsHighlightStyle.classicClean:
-              highlightTextStyle = baseStyle.copyWith(
-                backgroundColor: primaryColor.withValues(alpha: 0.16),
-                color: primaryColor,
-                decoration: TextDecoration.underline,
-                decorationColor: primaryColor.withValues(alpha: 0.6),
-                decorationThickness: 1.5,
-              );
-              break;
-          }
-        }
+        final highlightTextStyle = resolveHighlightStyle(
+          baseStyle,
+          highlightStyle: highlightStyle,
+          primaryColor: primaryColor,
+          isEInk: isEInk,
+        );
 
         InlineSpan applyHighlightStyles(InlineSpan span) {
           if (span is TextSpan) {

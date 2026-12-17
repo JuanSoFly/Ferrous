@@ -2,6 +2,8 @@
 import 'package:flutter/material.dart';
 import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
+import 'package:ferrous/data/models/tts_highlight_mode.dart';
+import 'package:ferrous/data/services/tts_coordinator.dart';
 import 'package:ferrous/data/services/tts_service.dart';
 import 'package:ferrous/core/utils/sentence_utils.dart';
 import 'package:ferrous/core/utils/normalized_text_map.dart';
@@ -14,6 +16,7 @@ class HtmlTtsController extends ChangeNotifier {
   final TtsService _ttsService;
   final ScrollController scrollController;
   final String Function() getPlainText;
+  final bool stopTtsOnDispose;
 
   HtmlTtsController({
     required this.book,
@@ -21,12 +24,44 @@ class HtmlTtsController extends ChangeNotifier {
     required TtsService ttsService,
     required this.scrollController,
     required this.getPlainText,
+    this.stopTtsOnDispose = true,
   }) : _ttsService = ttsService {
     _ttsService.setOnFinished(_handleTtsFinished);
     _ttsService.addListener(_handleTtsProgress);
 
     _lastTtsSentenceStart = book.lastTtsSentenceStart;
     _lastTtsSentenceEnd = book.lastTtsSentenceEnd;
+    _reattachIfActiveLease();
+  }
+
+  void _reattachIfActiveLease() {
+    final service = _ttsService;
+    if (service is! TtsBookLease || !service.isOwner || service.state == TtsState.stopped) {
+      return;
+    }
+    final ctx = service.playbackContext;
+    if (ctx != null) {
+      _ttsRawBaseOffset = ctx.rawBaseOffset;
+      _ttsNormalizationMap = ctx.normalizationMap;
+    }
+    _showTtsControls = true;
+    final range = service.currentBookRange;
+    if (range != null) {
+      _lastTtsSentenceStart = range.start;
+      _lastTtsSentenceEnd = range.end;
+      _setHighlightRange(range.start, range.end);
+    }
+  }
+
+  void _publishPlaybackContext() {
+    final service = _ttsService;
+    if (service is TtsBookLease) {
+      service.updatePlaybackContext(
+        sectionIndex: 0,
+        rawBaseOffset: _ttsRawBaseOffset,
+        normalizationMap: _ttsNormalizationMap,
+      );
+    }
   }
 
   static const Duration _progressSaveInterval = Duration(seconds: 3);
@@ -202,7 +237,10 @@ class HtmlTtsController extends ChangeNotifier {
     _setHighlightRange(highlightStart, highlightEnd);
   }
 
-  String buildTtsHighlightedHtml(String html) {
+  String buildTtsHighlightedHtml(
+    String html, {
+    TtsHighlightMode highlightMode = TtsHighlightMode.word,
+  }) {
     final highlightStart = _lastHighlightStart;
     final highlightEnd = _lastHighlightEnd;
     if (highlightStart == null || highlightEnd == null) return html;
@@ -217,6 +255,7 @@ class HtmlTtsController extends ChangeNotifier {
       chapterRawEnd: highlightEnd,
       sliceStartOffset: 0,
       ttsServiceWord: _ttsService.currentWord,
+      highlightMode: highlightMode,
     );
   }
 
@@ -337,6 +376,7 @@ class HtmlTtsController extends ChangeNotifier {
     _isStartingSpeech = true;
     _showTtsControls = true;
     _setHighlightRange(_ttsRawBaseOffset, initEnd);
+    _publishPlaybackContext();
     notifyListeners();
 
     await _ttsService.speak(text);
@@ -359,7 +399,9 @@ class HtmlTtsController extends ChangeNotifier {
     _progressSaveTimer?.cancel();
     _ttsService.setOnFinished(null);
     _ttsService.removeListener(_handleTtsProgress);
-    unawaited(_ttsService.stop());
+    if (stopTtsOnDispose) {
+      unawaited(_ttsService.stop());
+    }
     highlightNotifier.dispose();
     super.dispose();
   }

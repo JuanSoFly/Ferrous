@@ -174,6 +174,15 @@ abstract class RustLibApi extends BaseApi {
 
   Future<int> crateApiPdfIncrementRenderEpoch();
 
+  Future<void> crateApiPdfSetDocumentRenderEpoch(
+      {required String path, required int epoch});
+
+  Future<int> crateApiPdfGetDocumentRenderEpoch({required String path});
+
+  Future<int> crateApiPdfIncrementDocumentRenderEpoch({required String path});
+
+  Future<bool> crateApiPdfEvictPdfDocument({required String path});
+
   Future<List<BookMetadata>> crateApiLibraryScanLibrary(
       {required String rootPath});
 
@@ -949,6 +958,108 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(
         debugName: "increment_render_epoch",
         argNames: [],
+      );
+
+  @override
+  Future<void> crateApiPdfSetDocumentRenderEpoch(
+      {required String path, required int epoch}) {
+    return handler.executeNormal(NormalTask(
+      callFfi: (port_) {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_String(path, serializer);
+        sse_encode_u_32(epoch, serializer);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 33, port: port_);
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_unit,
+        decodeErrorData: null,
+      ),
+      constMeta: kCrateApiPdfSetDocumentRenderEpochConstMeta,
+      argValues: [path, epoch],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiPdfSetDocumentRenderEpochConstMeta =>
+      const TaskConstMeta(
+        debugName: "set_document_render_epoch",
+        argNames: ["path", "epoch"],
+      );
+
+  @override
+  Future<int> crateApiPdfGetDocumentRenderEpoch({required String path}) {
+    return handler.executeNormal(NormalTask(
+      callFfi: (port_) {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_String(path, serializer);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 34, port: port_);
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_u_32,
+        decodeErrorData: null,
+      ),
+      constMeta: kCrateApiPdfGetDocumentRenderEpochConstMeta,
+      argValues: [path],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiPdfGetDocumentRenderEpochConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_document_render_epoch",
+        argNames: ["path"],
+      );
+
+  @override
+  Future<int> crateApiPdfIncrementDocumentRenderEpoch({required String path}) {
+    return handler.executeNormal(NormalTask(
+      callFfi: (port_) {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_String(path, serializer);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 35, port: port_);
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_u_32,
+        decodeErrorData: null,
+      ),
+      constMeta: kCrateApiPdfIncrementDocumentRenderEpochConstMeta,
+      argValues: [path],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiPdfIncrementDocumentRenderEpochConstMeta =>
+      const TaskConstMeta(
+        debugName: "increment_document_render_epoch",
+        argNames: ["path"],
+      );
+
+  @override
+  Future<bool> crateApiPdfEvictPdfDocument({required String path}) {
+    return handler.executeNormal(NormalTask(
+      callFfi: (port_) {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_String(path, serializer);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 36, port: port_);
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_bool,
+        decodeErrorData: null,
+      ),
+      constMeta: kCrateApiPdfEvictPdfDocumentConstMeta,
+      argValues: [path],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiPdfEvictPdfDocumentConstMeta =>
+      const TaskConstMeta(
+        debugName: "evict_pdf_document",
+        argNames: ["path"],
       );
 
   @override

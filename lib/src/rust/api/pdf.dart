@@ -58,6 +58,23 @@ Future<int> getRenderEpoch() =>
 Future<int> incrementRenderEpoch() =>
     RustLib.instance.api.crateApiPdfIncrementRenderEpoch();
 
+/// Set render epoch for a specific PDF document path.
+Future<void> setDocumentRenderEpoch({required String path, required int epoch}) =>
+    RustLib.instance.api
+        .crateApiPdfSetDocumentRenderEpoch(path: path, epoch: epoch);
+
+/// Get current render epoch for a specific PDF document path.
+Future<int> getDocumentRenderEpoch({required String path}) =>
+    RustLib.instance.api.crateApiPdfGetDocumentRenderEpoch(path: path);
+
+/// Increment and return render epoch for a specific PDF document path.
+Future<int> incrementDocumentRenderEpoch({required String path}) =>
+    RustLib.instance.api.crateApiPdfIncrementDocumentRenderEpoch(path: path);
+
+/// Evict a PDF document from the in-memory Rust LRU pool immediately.
+Future<bool> evictPdfDocument({required String path}) =>
+    RustLib.instance.api.crateApiPdfEvictPdfDocument(path: path);
+
 /// Extract the text of a specific page of a PDF file.
 Future<String> extractPdfPageText(
         {required String path, required int pageIndex}) =>

@@ -1,6 +1,7 @@
 use anyhow::{anyhow, Context, Result};
 use pdfium_render::prelude::*;
 use crate::timed;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -71,6 +72,36 @@ pub struct PdfPageRenderResult {
 
 static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
 static PDFIUM_PATH: OnceLock<String> = OnceLock::new();
+static DOCUMENT_RENDER_EPOCHS: OnceLock<Mutex<HashMap<String, Arc<AtomicU64>>>> = OnceLock::new();
+
+fn get_document_epochs() -> &'static Mutex<HashMap<String, Arc<AtomicU64>>> {
+    DOCUMENT_RENDER_EPOCHS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn document_epoch_counter(path: &str) -> Arc<AtomicU64> {
+    let mut map = get_document_epochs()
+        .lock()
+        .expect("PDF document render epoch lock poisoned");
+    map.entry(path.to_owned())
+        .or_insert_with(|| Arc::new(AtomicU64::new(0)))
+        .clone()
+}
+
+fn check_render_epoch_superseded(
+    doc_epoch_counter: &AtomicU64,
+    expected_epoch: u32,
+) -> Option<u64> {
+    if expected_epoch == 0 {
+        return None;
+    }
+    let expected = u64::from(expected_epoch);
+    let doc_epoch = doc_epoch_counter.load(Ordering::Acquire);
+    if doc_epoch > 0 {
+        return (doc_epoch > expected).then_some(doc_epoch);
+    }
+    let global_epoch = GLOBAL_RENDER_EPOCH.load(Ordering::Acquire);
+    (global_epoch > 0 && global_epoch != expected).then_some(global_epoch)
+}
 
 pub fn set_render_epoch(epoch: u32) {
     GLOBAL_RENDER_EPOCH.store(epoch as u64, Ordering::Release);
@@ -82,6 +113,50 @@ pub fn get_render_epoch() -> u32 {
 
 pub fn increment_render_epoch() -> u32 {
     GLOBAL_RENDER_EPOCH.fetch_add(1, Ordering::AcqRel) as u32 + 1
+}
+
+/// Set the render epoch for a specific PDF document path so stale renders
+/// cancel only for that document without affecting other open PDFs.
+pub fn set_document_render_epoch(path: String, epoch: u32) {
+    let counter = document_epoch_counter(&path);
+    if epoch == 0 {
+        counter.store(0, Ordering::Release);
+    } else {
+        counter.fetch_max(u64::from(epoch), Ordering::AcqRel);
+    }
+}
+
+/// Get the current render epoch for a specific PDF document path.
+pub fn get_document_render_epoch(path: String) -> u32 {
+    let map = get_document_epochs()
+        .lock()
+        .expect("PDF document render epoch lock poisoned");
+    map.get(&path)
+        .map(|counter| counter.load(Ordering::Acquire) as u32)
+        .unwrap_or(0)
+}
+
+/// Increment and return the render epoch for a specific PDF document path.
+pub fn increment_document_render_epoch(path: String) -> u32 {
+    let counter = document_epoch_counter(&path);
+    (counter.fetch_add(1, Ordering::AcqRel) + 1) as u32
+}
+
+/// Evict a PDF document from the in-memory LRU pool immediately, releasing
+/// its buffered bytes and PDFium handle once any in-flight call completes.
+pub fn evict_pdf_document(path: String) -> bool {
+    let evicted = {
+        let pool = get_pool();
+        let mut cache = pool.lock().expect("PDF document pool lock poisoned");
+        cache.pop(&path).is_some()
+    };
+    let mut epochs = get_document_epochs()
+        .lock()
+        .expect("PDF document render epoch lock poisoned");
+    if let Some(counter) = epochs.remove(&path) {
+        counter.fetch_add(1, Ordering::AcqRel);
+    }
+    evicted
 }
 
 pub fn init_pdfium(path: String) -> Result<()> {
@@ -425,11 +500,13 @@ pub fn render_pdf_page(
     expected_epoch: u32,
 ) -> Result<PdfPageRenderResult> {
     let _visual_guard = ActiveVisualRenderGuard::new();
+    let doc_epoch_counter = document_epoch_counter(&path);
     timed!("render_pdf_page", {
         with_document(&path, |document| {
             // STEP 1: Immediately upon acquiring lock, check if superseded!
-            let current_epoch = GLOBAL_RENDER_EPOCH.load(Ordering::Acquire);
-            if expected_epoch != 0 && current_epoch != expected_epoch as u64 {
+            if let Some(current_epoch) =
+                check_render_epoch_superseded(&doc_epoch_counter, expected_epoch)
+            {
                 return Err(anyhow!(
                     "RENDER_CANCELLED::EPOCH_MISMATCH: Page {page_index} epoch {expected_epoch} superseded by {current_epoch}"
                 ));
@@ -442,7 +519,7 @@ pub fn render_pdf_page(
             let ar = if page_h > 0.0 { (page_w / page_h).clamp(0.2, 5.0) } else { 0.70 };
 
             // STEP 2: Check epoch before heavy rasterization
-            if expected_epoch != 0 && GLOBAL_RENDER_EPOCH.load(Ordering::Acquire) != expected_epoch as u64 {
+            if check_render_epoch_superseded(&doc_epoch_counter, expected_epoch).is_some() {
                 return Err(anyhow!("RENDER_CANCELLED::EPOCH_MISMATCH_PRE_RASTER"));
             }
 

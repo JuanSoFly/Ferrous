@@ -1,87 +1,66 @@
 package com.juansofly.ferrous
 
 import android.app.ActivityManager
-import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
-import io.flutter.embedding.android.FlutterActivity
-import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.plugin.common.MethodChannel
+import android.util.Log
 
-class MainActivity : FlutterActivity() {
-    private lateinit var safHandler: SafHandler
+/**
+ * Primary full-screen Activity for Ferrous.
+ *
+ * Shares the application-owned [io.flutter.embedding.engine.FlutterEngine] via
+ * [SharedEngineHostActivity] + [FerrousEngineHost] so switching between
+ * [MainActivity] and [BubbleCanvasActivity] preserves one Dart isolate and
+ * Hive database instance cleanly.
+ */
+class MainActivity : SharedEngineHostActivity() {
 
     companion object {
-        const val APP_INFO_CHANNEL = "com.juansofly.ferrous/app_info"
-
-        init {
-            try {
-                System.loadLibrary("pdfium")
-            } catch (e: UnsatisfiedLinkError) {
-                android.util.Log.e("MainActivity", "Failed to load pdfium: ${e.message}")
-            }
-        }
+        private const val TAG = "MainActivity"
     }
+
+    override val hostMode: FerrousEngineHost.HostMode = FerrousEngineHost.HostMode.MAIN
+
+    override val isTransparentHost: Boolean = false
+
+    override val switchLaunchThemeFromMetaData: Boolean = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        
-        // CRITICAL FIX: Set task description for recent apps/task switcher icon
-        // Without this, Android shows the default robot icon in the recent apps view
+        engineHost.registerMainActivity(this)
+
+        // Set task description for recent apps/task switcher icon.
+        // Without this, Android may show a generic icon in the recent apps view.
         try {
-            val icon = BitmapFactory.decodeResource(resources, R.mipmap.ic_launcher)
             val taskDescription = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 ActivityManager.TaskDescription(
                     getString(R.string.app_name),
-                    R.mipmap.ic_launcher
+                    R.mipmap.ic_launcher,
                 )
             } else {
+                val icon = BitmapFactory.decodeResource(resources, R.mipmap.ic_launcher)
                 @Suppress("DEPRECATION")
                 ActivityManager.TaskDescription(
                     getString(R.string.app_name),
-                    icon
+                    icon,
                 )
             }
             setTaskDescription(taskDescription)
         } catch (e: Exception) {
-            // Fallback if icon loading fails, just log it
-            android.util.Log.e("MainActivity", "Failed to set task description", e)
+            Log.e(TAG, "Failed to set task description", e)
         }
     }
 
-    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-        super.configureFlutterEngine(flutterEngine)
-        
-        safHandler = SafHandler(this)
-        
-        // Clean up temp file cache on startup (Plan 05)
-        safHandler.cleanupSafCache()
-
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SafHandler.CHANNEL)
-            .setMethodCallHandler { call, result ->
-                safHandler.handleMethodCall(call, result)
-            }
-
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, APP_INFO_CHANNEL)
-            .setMethodCallHandler { call, result ->
-                if (call.method == "getSupportedAbis") {
-                    result.success(Build.SUPPORTED_ABIS.toList())
-                } else {
-                    result.notImplemented()
-                }
-            }
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        safHandler.handleActivityResult(requestCode, resultCode, data)
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!isChangingConfigurations && !isFinishing) {
+            ferrousApp.notifyMainActivityUserLeaveHint()
+        }
     }
 
     override fun onDestroy() {
+        engineHost.unregisterMainActivity(this)
         super.onDestroy()
-        if (::safHandler.isInitialized) {
-            safHandler.dispose()
-        }
     }
 }

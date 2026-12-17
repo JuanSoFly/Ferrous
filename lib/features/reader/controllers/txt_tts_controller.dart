@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
+import 'package:ferrous/data/models/tts_highlight_mode.dart';
+import 'package:ferrous/data/services/tts_coordinator.dart';
 import 'package:ferrous/data/services/tts_service.dart';
 import 'package:ferrous/core/utils/sentence_utils.dart';
 import 'package:ferrous/core/utils/normalized_text_map.dart';
@@ -17,12 +19,14 @@ class TxtTtsController extends ChangeNotifier {
   final BookRepository repository;
   final TtsService _ttsService;
   final TxtChapterController chapterController;
+  final bool stopTtsOnDispose;
 
   TxtTtsController({
     required this.book,
     required this.repository,
     required TtsService ttsService,
     required this.chapterController,
+    this.stopTtsOnDispose = true,
   }) : _ttsService = ttsService {
     _ttsService.setOnFinished(_handleTtsFinished);
     _ttsService.addListener(_handleTtsProgress);
@@ -30,6 +34,39 @@ class TxtTtsController extends ChangeNotifier {
     _lastTtsSentenceStart = book.lastTtsSentenceStart;
     _lastTtsSentenceEnd = book.lastTtsSentenceEnd;
     _lastTtsSection = book.lastTtsSection;
+    _reattachIfActiveLease();
+  }
+
+  void _reattachIfActiveLease() {
+    final service = _ttsService;
+    if (service is! TtsBookLease || !service.isOwner || service.state == TtsState.stopped) {
+      return;
+    }
+    final ctx = service.playbackContext;
+    if (ctx != null) {
+      _speakingChapterIndex = ctx.sectionIndex;
+      _ttsRawBaseOffset = ctx.rawBaseOffset;
+      _ttsNormalizationMap = ctx.normalizationMap;
+      _lastTtsSection = ctx.sectionIndex;
+    }
+    _showTtsControls = true;
+    final range = service.currentBookRange;
+    if (range != null) {
+      _lastTtsSentenceStart = range.start;
+      _lastTtsSentenceEnd = range.end;
+      _setHighlightRange(range.start, range.end, chapterIndex: _speakingChapterIndex);
+    }
+  }
+
+  void _publishPlaybackContext() {
+    final service = _ttsService;
+    if (service is TtsBookLease) {
+      service.updatePlaybackContext(
+        sectionIndex: _speakingChapterIndex ?? chapterController.currentChapterIndex,
+        rawBaseOffset: _ttsRawBaseOffset,
+        normalizationMap: _ttsNormalizationMap,
+      );
+    }
   }
 
   static const Duration _progressSaveInterval = Duration(seconds: 3);
@@ -254,6 +291,7 @@ class TxtTtsController extends ChangeNotifier {
       _ttsRawBaseOffset = 0;
       _highlightSession.clear();
       _ttsNormalizationMap = buildNormalizedTextMap(rawText);
+      _publishPlaybackContext();
 
       await _ttsService.speak(_ttsNormalizationMap!.normalized);
       return;
@@ -266,6 +304,7 @@ class TxtTtsController extends ChangeNotifier {
     int? overrideEnd,
     int? chapterRawStart,
     int? chapterRawEnd,
+    TtsHighlightMode highlightMode = TtsHighlightMode.word,
   }) {
     final highlightStart = overrideStart ?? _lastHighlightStart;
     final highlightEnd = overrideEnd ?? _lastHighlightEnd;
@@ -294,6 +333,7 @@ class TxtTtsController extends ChangeNotifier {
       chapterRawEnd: rawWordEnd,
       sliceStartOffset: sliceStartOffset,
       ttsServiceWord: _ttsService.currentWord,
+      highlightMode: highlightMode,
     );
   }
 
@@ -376,9 +416,17 @@ class TxtTtsController extends ChangeNotifier {
     final hit = _hitTestTextAt(tap, context: context);
     if (hit == null || hit.rawText.trim().isEmpty) return null;
 
+    final renderBox = context.findRenderObject() as RenderBox?;
+    final localTap = (renderBox != null && renderBox.hasSize)
+        ? renderBox.globalToLocal(tap)
+        : tap;
+    final viewportHeight = (renderBox != null && renderBox.hasSize)
+        ? renderBox.size.height
+        : MediaQuery.sizeOf(context).height;
+
     final bounds = chapterController.getReadingBoundsForTap(
-      tapDy: tap.dy,
-      viewportHeight: MediaQuery.sizeOf(context).height,
+      tapDy: localTap.dy,
+      viewportHeight: viewportHeight,
       modeController: modeController,
       chapterLength: chapterText.length,
       tappedChapterIndex: chapterIndex,
@@ -399,7 +447,7 @@ class TxtTtsController extends ChangeNotifier {
         word: resolved.word,
         chapterIndex: chapterIndex,
         offset: resolved.offset,
-        tapPosition: tap,
+        tapPosition: localTap,
       );
     }
     return null;
@@ -440,6 +488,7 @@ class TxtTtsController extends ChangeNotifier {
     _isStartingSpeech = true;
     _showTtsControls = true;
     _setHighlightRange(_ttsRawBaseOffset, initEnd, chapterIndex: _speakingChapterIndex);
+    _publishPlaybackContext();
     notifyListeners();
 
     await _ttsService.speak(text);
@@ -470,6 +519,7 @@ class TxtTtsController extends ChangeNotifier {
     _isStartingSpeech = true;
     _showTtsControls = true;
     _setHighlightRange(_ttsRawBaseOffset, initEnd, chapterIndex: _speakingChapterIndex);
+    _publishPlaybackContext();
     notifyListeners();
 
     await _ttsService.speak(map.normalized);
@@ -622,7 +672,9 @@ class TxtTtsController extends ChangeNotifier {
     _progressSaveTimer?.cancel();
     _ttsService.setOnFinished(null);
     _ttsService.removeListener(_handleTtsProgress);
-    unawaited(_ttsService.stop());
+    if (stopTtsOnDispose) {
+      unawaited(_ttsService.stop());
+    }
     highlightNotifier.dispose();
     super.dispose();
   }

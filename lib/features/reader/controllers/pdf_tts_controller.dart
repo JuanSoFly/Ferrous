@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:ferrous/src/rust/api/pdf.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/data/models/tts_highlight_mode.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
 import 'package:ferrous/data/services/tts_service.dart';
 import 'package:ferrous/core/utils/normalized_text_map.dart';
@@ -41,13 +42,17 @@ class PdfTtsController extends ChangeNotifier {
   final BookRepository repository;
   final TtsService _ttsService;
   final PdfPageController pageController;
+  final bool stopTtsOnDispose;
 
   PdfTtsController({
     required this.book,
     required this.repository,
     required TtsService ttsService,
     required this.pageController,
-  }) : _ttsService = ttsService {
+    TtsHighlightMode initialHighlightMode = TtsHighlightMode.word,
+    this.stopTtsOnDispose = true,
+  })  : _ttsService = ttsService,
+        _highlightMode = initialHighlightMode {
     _ttsService.setOnFinished(_handleTtsFinished);
     _ttsService.addListener(_onTtsServiceUpdated);
     pageController.addListener(_onPageControllerUpdated);
@@ -63,6 +68,13 @@ class PdfTtsController extends ChangeNotifier {
       _isSessionActive = true;
     }
     if (_currentSentence == null || _ttsService.state == TtsState.stopped) return;
+    if (_highlightMode == TtsHighlightMode.sentence) {
+      if (_ttsHighlightRects != _currentSentence!.rects) {
+        _ttsHighlightRects = _currentSentence!.rects;
+        highlightRectsNotifier.value = _currentSentence!.rects;
+      }
+      return;
+    }
     final wordStart = _ttsService.currentWordStart;
     final wordEnd = _ttsService.currentWordEnd;
     if (wordStart != null && wordEnd != null && wordEnd > wordStart) {
@@ -121,6 +133,18 @@ class PdfTtsController extends ChangeNotifier {
   bool _ttsContinuous = true;
   bool _ttsFollowMode = true;
   bool _tapToStartEnabled = true;
+  TtsHighlightMode _highlightMode;
+
+  TtsHighlightMode get highlightMode => _highlightMode;
+
+  void setHighlightMode(TtsHighlightMode mode) {
+    if (_highlightMode == mode) return;
+    _highlightMode = mode;
+    if (_currentSentence != null && _ttsService.state != TtsState.stopped) {
+      _onTtsServiceUpdated();
+    }
+    notifyListeners();
+  }
 
   int _speakingPage = -1;
   int _speakingSentenceIndex = -1;
@@ -749,7 +773,9 @@ class PdfTtsController extends ChangeNotifier {
     pageController.removeListener(_onPageControllerUpdated);
     _ttsService.removeListener(_onTtsServiceUpdated);
     _ttsService.setOnFinished(null);
-    unawaited(_ttsService.stop());
+    if (stopTtsOnDispose) {
+      unawaited(_ttsService.stop());
+    }
     highlightRectsNotifier.dispose();
     super.dispose();
   }

@@ -11,8 +11,10 @@ import 'package:ferrous/core/utils/safe_screen_paginator.dart';
 import 'package:ferrous/features/reader/models/annotation_preview_jump.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
+import 'package:ferrous/data/services/tts_coordinator.dart';
 import 'package:ferrous/data/services/tts_service.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
+import 'package:ferrous/features/reader/models/reader_host_context.dart';
 import 'package:ferrous/features/annotations/annotation_dialog.dart';
 import 'package:ferrous/features/reader/reading_mode_sheet.dart';
 import 'package:ferrous/features/reader/tts_controls_sheet.dart';
@@ -62,6 +64,7 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
   Timer? _chromeToggleTimer;
   String _lastLoadedFontKey = '';
   ReaderThemeRepository? _themeRepository;
+  late ReaderHostData _hostData;
   bool _hasRestoredPosition = false;
   bool _wasLoading = true;
   String? _lastError;
@@ -90,15 +93,35 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
     // Listen for loading completion to restore reading position
     _chapterController.addListener(_onChapterControllerChanged);
 
-    _ttsService = TtsService();
+    _hostData = ReaderHostContext.read(context);
+
+    double initialRate = ReaderThemeRepository.defaultTtsSpeechRate;
+    try {
+      initialRate = context.read<ReaderThemeRepository>().ttsSpeechRate;
+    } catch (_) {}
+
+    TtsService? leasedTts;
+    try {
+      final coordinator = context.read<TtsCoordinator>();
+      leasedTts = coordinator.acquireLease(
+        bookId: widget.book.id,
+        bookTitle: widget.book.title,
+        initialRate: initialRate,
+        stopOnDispose: !_hostData.isBubble,
+      );
+    } catch (_) {}
+    _ttsService = leasedTts ?? TtsService(initialRate: initialRate);
     _ttsController = EpubTtsController(
       book: widget.book,
       repository: widget.repository,
       ttsService: _ttsService,
       chapterController: _chapterController,
+      stopTtsOnDispose: !_hostData.isBubble,
     );
 
-    _chromeController = ReaderChromeController();
+    _chromeController = ReaderChromeController(
+      manageSystemUi: _hostData.manageSystemUi,
+    );
     final initialChapter = widget.book.sectionIndex.clamp(0, double.maxFinite.toInt());
     _pageController = PageController(
       initialPage: initialChapter,
@@ -126,6 +149,16 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
         });
       }
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextHost = ReaderHostContext.of(context);
+    if (nextHost != _hostData) {
+      _hostData = nextHost;
+      _chromeController.manageSystemUi = _hostData.manageSystemUi;
+    }
   }
 
   @override
@@ -166,7 +199,13 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
   }
 
   void _onThemeChanged() {
-    final config = _themeRepository?.config;
+    final themeRepo = _themeRepository;
+    if (themeRepo != null &&
+        _ttsService.state == TtsState.stopped &&
+        (_ttsService.rate - themeRepo.ttsSpeechRate).abs() > 0.001) {
+      unawaited(_ttsService.setRate(themeRepo.ttsSpeechRate, immediateRestart: true));
+    }
+    final config = themeRepo?.config;
     if (config == null) return;
     final newFontFamily = config.fontFamily;
     final newFontWeight = config.fontWeight;
@@ -204,12 +243,10 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
     }
   }
 
-  void _handleDoubleTapAt(Offset position) {
-    final screenSize = MediaQuery.of(context).size;
-
+  void _handleDoubleTapAt(Offset globalPosition, Offset localPosition, Size viewportSize) {
     // 1. If locked, double tap center unlocks
     if (_chromeController.isLocked) {
-      if (_chromeController.isCenterTap(position, screenSize)) {
+      if (_chromeController.isCenterTapLocal(localPosition, viewportSize)) {
         final isLocked = _chromeController.toggleLockMode();
         if (isLocked) {
           _ttsController.setTtsControlsVisible(false);
@@ -229,7 +266,7 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
     // 2. Normal reading: double tap on a word triggers the "read from" toggle
     if (_ttsController.tapToStartEnabled) {
       final result = _ttsController.detectWordAtTap(
-        position: position,
+        position: globalPosition,
         modeController: _modeController,
         context: context,
       );
@@ -422,19 +459,25 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
       setState(() => _pendingTapResult = null);
     }
 
-    final tapPos = details.globalPosition;
-    final size = MediaQuery.sizeOf(context);
+    final globalPos = details.globalPosition;
+    final renderBox = context.findRenderObject() as RenderBox?;
+    final size = (renderBox != null && renderBox.hasSize)
+        ? renderBox.size
+        : MediaQuery.sizeOf(context);
+    final localPos = (renderBox != null && renderBox.hasSize)
+        ? renderBox.globalToLocal(globalPos)
+        : details.localPosition;
 
     // Safeguard: In paged modes, ignore taps in navigation margins (outer 18% horizontal, outer 15% vertical)
     if (_modeController.isPagedMode) {
       if (_readingMode == ReadingMode.vertical) {
-        if (tapPos.dy < size.height * 0.15 || tapPos.dy > size.height * 0.85) {
+        if (localPos.dy < size.height * 0.15 || localPos.dy > size.height * 0.85) {
           _lastTapTime = null;
           _lastTapPosition = null;
           return;
         }
       } else {
-        if (tapPos.dx < size.width * 0.18 || tapPos.dx > size.width * 0.82) {
+        if (localPos.dx < size.width * 0.18 || localPos.dx > size.width * 0.82) {
           _lastTapTime = null;
           _lastTapPosition = null;
           return;
@@ -446,15 +489,15 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
     final isDoubleTap = _lastTapTime != null &&
         now.difference(_lastTapTime!) < const Duration(milliseconds: 260) &&
         _lastTapPosition != null &&
-        (tapPos - _lastTapPosition!).distance < 40.0;
+        (globalPos - _lastTapPosition!).distance < 40.0;
 
     _lastTapTime = now;
-    _lastTapPosition = tapPos;
+    _lastTapPosition = globalPos;
 
     if (isDoubleTap) {
       _chromeToggleTimer?.cancel();
       _chromeToggleTimer = null;
-      _handleDoubleTapAt(tapPos);
+      _handleDoubleTapAt(globalPos, localPos, size);
     }
   }
 
@@ -581,6 +624,7 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
     }
 
     return Scaffold(
+      resizeToAvoidBottomInset: false,
       body: PopScope(
         canPop: true,
         onPopInvokedWithResult: (didPop, result) {
@@ -698,6 +742,9 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
                                 onFollowModeChanged: _ttsController.setTtsFollowMode,
                                 onTapToStartChanged: _ttsController.setTapToStartEnabled,
                                 onClose: _ttsController.closeTtsControls,
+                                onRateChanged: themeRepo.setTtsSpeechRate,
+                                highlightMode: themeRepo.highlightMode,
+                                onHighlightModeChanged: themeRepo.setTtsHighlightMode,
                                 highlightStyle: themeRepo.highlightStyle,
                                 onHighlightStyleChanged: themeRepo.setTtsHighlightStyle,
                               ),

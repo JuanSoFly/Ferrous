@@ -5,6 +5,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:ferrous/src/rust/frb_generated.dart';
 import 'package:ferrous/src/rust/api/pdf.dart';
 import 'package:ferrous/app/app_shell.dart';
+import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/core/services/diagnostic_logger.dart';
 import 'package:ferrous/data/models/book_adapter.dart';
 import 'package:ferrous/data/models/annotation_adapter.dart';
@@ -13,6 +14,7 @@ import 'package:ferrous/data/repositories/book_repository.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/data/repositories/collection_repository.dart';
 import 'package:ferrous/data/repositories/library_location_repository.dart';
+import 'package:ferrous/data/services/bubble_platform_service.dart';
 import 'package:ferrous/data/services/saf_service.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_state_notifier/flutter_state_notifier.dart';
@@ -23,6 +25,12 @@ import 'package:ferrous/data/models/reader_theme_config.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/services/app_cache_service.dart';
+import 'package:ferrous/core/services/reader_memory_governor.dart';
+import 'package:ferrous/data/services/tts_coordinator.dart';
+import 'package:ferrous/features/bubbles/controllers/bubble_session_controller.dart';
+import 'package:ferrous/features/bubbles/controllers/bubble_settings_controller.dart';
+import 'package:ferrous/features/bubbles/widgets/bubble_canvas_root.dart';
+import 'package:ferrous/features/reader/reader_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -57,7 +65,7 @@ Future<void> main() async {
   // Initialize repositories
   final bookRepository = BookRepository();
   await bookRepository.init();
-  
+
   final annotationRepository = AnnotationRepository();
   await annotationRepository.init();
 
@@ -81,12 +89,29 @@ Future<void> main() async {
     debugPrint('LibraryLocationRepository init failed: $e');
   }
 
+  // Initialize shared reader & floating bubble controllers
+  final ttsCoordinator = TtsCoordinator();
+  final memoryGovernor = ReaderMemoryGovernor();
+  final bubblePlatformService = BubblePlatformService();
+  final bubbleSettingsController = BubbleSettingsController();
+  await bubbleSettingsController.init();
+
+  final bubbleSessionController = BubbleSessionController(
+    bookRepository: bookRepository,
+    settings: bubbleSettingsController,
+    platform: bubblePlatformService,
+    ttsCoordinator: ttsCoordinator,
+    memoryGovernor: memoryGovernor,
+    readerThemeRepository: readerThemeRepository,
+  );
+  await bubbleSessionController.init();
+
   // Initialize Rust library
   String? initError;
   try {
     await RustLib.init();
     DiagnosticLogger.instance.log('RustLib', 'RustLib successfully initialized');
-    
+
     // Initialize PDFium path on Android
     if (Platform.isAndroid) {
       try {
@@ -107,42 +132,144 @@ Future<void> main() async {
   }
 
   runApp(ReaderApp(
-    initError: initError, 
+    initError: initError,
     bookRepository: bookRepository,
     annotationRepository: annotationRepository,
     collectionRepository: collectionRepository,
     readerThemeRepository: readerThemeRepository,
     libraryLocationRepository: libraryLocationRepository,
+    ttsCoordinator: ttsCoordinator,
+    memoryGovernor: memoryGovernor,
+    bubbleSettingsController: bubbleSettingsController,
+    bubbleSessionController: bubbleSessionController,
   ));
 }
 
-class ReaderApp extends StatelessWidget {
+class ReaderApp extends StatefulWidget {
   final String? initError;
   final BookRepository bookRepository;
   final AnnotationRepository annotationRepository;
   final CollectionRepository collectionRepository;
   final ReaderThemeRepository readerThemeRepository;
   final LibraryLocationRepository libraryLocationRepository;
+  final TtsCoordinator ttsCoordinator;
+  final ReaderMemoryGovernor memoryGovernor;
+  final BubbleSettingsController bubbleSettingsController;
+  final BubbleSessionController bubbleSessionController;
 
   const ReaderApp({
-    super.key, 
-    this.initError, 
+    super.key,
+    this.initError,
     required this.bookRepository,
     required this.annotationRepository,
     required this.collectionRepository,
     required this.readerThemeRepository,
     required this.libraryLocationRepository,
+    required this.ttsCoordinator,
+    required this.memoryGovernor,
+    required this.bubbleSettingsController,
+    required this.bubbleSessionController,
   });
 
+  @override
+  State<ReaderApp> createState() => _ReaderAppState();
+}
+
+class _ReaderAppState extends State<ReaderApp> with WidgetsBindingObserver {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  Route<void>? _activeBubbleRoute;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    widget.bubbleSessionController.onNavigateToFullScreenBook =
+        _navigateToFullScreenBook;
+    widget.bubbleSessionController.addListener(_syncBubbleSurfaceRoute);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncBubbleSurfaceRoute();
+    });
+  }
+
+  @override
+  void dispose() {
+    widget.bubbleSessionController.removeListener(_syncBubbleSurfaceRoute);
+    if (widget.bubbleSessionController.onNavigateToFullScreenBook ==
+        _navigateToFullScreenBook) {
+      widget.bubbleSessionController.onNavigateToFullScreenBook = null;
+    }
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused &&
+        widget.bubbleSessionController.isExpanded) {
+      widget.bubbleSessionController.handleAppPausedWhileExpanded();
+    }
+  }
+
+  void _syncBubbleSurfaceRoute() {
+    if (!mounted) return;
+    final shouldShowExpanded = widget.bubbleSessionController.isExpanded;
+    final navigator = _navigatorKey.currentState;
+    if (navigator == null) {
+      if (shouldShowExpanded) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _syncBubbleSurfaceRoute();
+        });
+      }
+      return;
+    }
+
+    if (shouldShowExpanded && _activeBubbleRoute == null) {
+      final route = PageRouteBuilder<void>(
+        settings: const RouteSettings(name: '/bubble_canvas'),
+        opaque: true,
+        barrierColor: Colors.transparent,
+        transitionDuration: Duration.zero,
+        reverseTransitionDuration: Duration.zero,
+        pageBuilder: (context, _, __) => const BubbleCanvasRoot(),
+      );
+      _activeBubbleRoute = route;
+      navigator.push(route).whenComplete(() {
+        if (_activeBubbleRoute == route) {
+          _activeBubbleRoute = null;
+        }
+      });
+    } else if (!shouldShowExpanded && _activeBubbleRoute != null) {
+      final routeToRemove = _activeBubbleRoute!;
+      _activeBubbleRoute = null;
+      if (routeToRemove.isActive) {
+        navigator.removeRoute(routeToRemove);
+      }
+    }
+  }
+
+  void _navigateToFullScreenBook(Book book) {
+    final navigator = _navigatorKey.currentState;
+    if (navigator == null) return;
+    if (_activeBubbleRoute != null && _activeBubbleRoute!.isActive) {
+      navigator.removeRoute(_activeBubbleRoute!);
+      _activeBubbleRoute = null;
+    }
+    navigator.popUntil((route) => route.isFirst);
+    navigator.push(
+      MaterialPageRoute<void>(
+        builder: (_) => ReaderScreen(book: book),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [
-        ChangeNotifierProvider<BookRepository>.value(value: bookRepository),
-        ChangeNotifierProvider<AnnotationRepository>.value(value: annotationRepository),
-        ChangeNotifierProvider<CollectionRepository>.value(value: collectionRepository),
-        ChangeNotifierProvider<LibraryLocationRepository>.value(value: libraryLocationRepository),
+        ChangeNotifierProvider<BookRepository>.value(value: widget.bookRepository),
+        ChangeNotifierProvider<AnnotationRepository>.value(value: widget.annotationRepository),
+        ChangeNotifierProvider<CollectionRepository>.value(value: widget.collectionRepository),
+        ChangeNotifierProvider<LibraryLocationRepository>.value(value: widget.libraryLocationRepository),
         StateNotifierProvider<DimensionController, DimensionState>(
           create: (_) => DimensionController(),
         ),
@@ -152,10 +279,17 @@ class ReaderApp extends StatelessWidget {
             return ThemeController(
               onThemeChanged: (theme) {
                 dimensionController.onThemeChanged(theme);
+                final themeData =
+                    AppThemes.themeData[theme] ?? AppThemes.themeData[AppTheme.ferrous]!;
+                widget.bubbleSessionController.updateAppTheme(
+                  theme,
+                  themeData.colorScheme.primary,
+                );
                 if (theme == AppTheme.eInk) {
-                  if (!readerThemeRepository.config.pageFlip || !readerThemeRepository.config.showBookSpine) {
-                    readerThemeRepository.updateConfig(
-                      readerThemeRepository.config.copyWith(
+                  if (!widget.readerThemeRepository.config.pageFlip ||
+                      !widget.readerThemeRepository.config.showBookSpine) {
+                    widget.readerThemeRepository.updateConfig(
+                      widget.readerThemeRepository.config.copyWith(
                         pageFlip: true,
                         showBookSpine: true,
                       ),
@@ -166,16 +300,37 @@ class ReaderApp extends StatelessWidget {
             );
           },
         ),
-        ChangeNotifierProvider<ReaderThemeRepository>.value(value: readerThemeRepository),
+        ChangeNotifierProvider<ReaderThemeRepository>.value(
+          value: widget.readerThemeRepository,
+        ),
+        ChangeNotifierProvider<TtsCoordinator>.value(
+          value: widget.ttsCoordinator,
+        ),
+        ChangeNotifierProvider<ReaderMemoryGovernor>.value(
+          value: widget.memoryGovernor,
+        ),
+        ChangeNotifierProvider<BubbleSettingsController>.value(
+          value: widget.bubbleSettingsController,
+        ),
+        ChangeNotifierProvider<BubbleSessionController>.value(
+          value: widget.bubbleSessionController,
+        ),
       ],
       child: Builder(builder: (context) {
         final currentTheme = context.watch<AppTheme>();
+        final isBubbleExpanded = context.select<BubbleSessionController, bool>(
+          (s) => s.isExpanded,
+        );
+        final resolvedTheme =
+            AppThemes.themeData[currentTheme] ?? AppThemes.themeData[AppTheme.ferrous]!;
+
         return MaterialApp(
+          navigatorKey: _navigatorKey,
           title: 'Ferrous',
-          theme: AppThemes.themeData[currentTheme] ?? AppThemes.themeData[AppTheme.ferrous],
+          theme: resolvedTheme,
           builder: (context, child) {
             final appWidget = child ?? const SizedBox.shrink();
-            if (currentTheme == AppTheme.eInk) {
+            if (currentTheme == AppTheme.eInk && !isBubbleExpanded) {
               return Stack(
                 fit: StackFit.expand,
                 children: [
@@ -190,7 +345,7 @@ class ReaderApp extends StatelessWidget {
             }
             return appWidget;
           },
-          home: initError != null
+          home: widget.initError != null
               ? Scaffold(
                   body: Center(
                     child: Padding(
@@ -205,7 +360,7 @@ class ReaderApp extends StatelessWidget {
                               style: TextStyle(
                                   fontSize: 20, fontWeight: FontWeight.bold)),
                           const SizedBox(height: 8),
-                          Text(initError!, textAlign: TextAlign.center),
+                          Text(widget.initError!, textAlign: TextAlign.center),
                         ],
                       ),
                     ),
