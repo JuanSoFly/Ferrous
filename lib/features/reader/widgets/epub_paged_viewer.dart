@@ -93,7 +93,7 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
     _viewPageController = PageController(initialPage: _activeSlot, keepPage: false);
 
     widget.chapterController.addListener(_onChapterControllerChanged);
-    widget.ttsController.addListener(_onTtsControllerChanged);
+    widget.ttsController.highlightNotifier.addListener(_onTtsControllerChanged);
   }
 
   @override
@@ -128,8 +128,8 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
       widget.chapterController.addListener(_onChapterControllerChanged);
     }
     if (oldWidget.ttsController != widget.ttsController) {
-      oldWidget.ttsController.removeListener(_onTtsControllerChanged);
-      widget.ttsController.addListener(_onTtsControllerChanged);
+      oldWidget.ttsController.highlightNotifier.removeListener(_onTtsControllerChanged);
+      widget.ttsController.highlightNotifier.addListener(_onTtsControllerChanged);
     }
     if (oldWidget.readingMode != widget.readingMode) {
       _replaceViewPageController(_activeSlot);
@@ -142,7 +142,7 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
     _prePaginateTimer?.cancel();
     _prePaginatePrevTimer?.cancel();
     widget.chapterController.removeListener(_onChapterControllerChanged);
-    widget.ttsController.removeListener(_onTtsControllerChanged);
+    widget.ttsController.highlightNotifier.removeListener(_onTtsControllerChanged);
     _viewPageController.dispose();
     super.dispose();
   }

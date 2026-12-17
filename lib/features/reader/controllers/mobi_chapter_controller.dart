@@ -414,10 +414,10 @@ class MobiChapterController extends ChangeNotifier {
         _stampProseMarkers(body, mobiRules);
       }
 
+      HyphenationHelper.injectIndentTagsInDom(doc.body ?? doc.documentElement, cssRules: mobiRules);
       final plainText = DomTextUtils.extractPlainText(doc.body ?? doc.documentElement);
       final spans = splitIntoSentences(plainText);
-      final defragmentedHtml = doc.body?.innerHtml ?? content;
-      final contentWithIndent = HyphenationHelper.injectIndentTags(defragmentedHtml, cssRules: mobiRules);
+      final contentWithIndent = doc.body?.innerHtml ?? content;
 
       final bodyAttrs = (doc.body != null && doc.body!.attributes.isNotEmpty)
           ? ' ${doc.body!.attributes.entries.map((e) => '${e.key}="${e.value}"').join(' ')}'
@@ -442,10 +442,10 @@ class MobiChapterController extends ChangeNotifier {
       final doc = html_parser.parse(first.htmlContent);
       HtmlDefragmenter.defragmentDocument(doc);
       _stampProseMarkers(doc.body, mobiRules);
+      HyphenationHelper.injectIndentTagsInDom(doc.body ?? doc.documentElement, cssRules: mobiRules);
       final plainText = DomTextUtils.extractPlainText(doc.body ?? doc.documentElement);
       final spans = splitIntoSentences(plainText);
-      final defragmentedHtml = doc.body?.innerHtml ?? first.htmlContent;
-      final firstWithIndent = HyphenationHelper.injectIndentTags(defragmentedHtml, cssRules: mobiRules);
+      final firstWithIndent = doc.body?.innerHtml ?? first.htmlContent;
       final fullDocumentHtml = '<!DOCTYPE html><html><head><meta charset="utf-8"><style type="text/css" id="epub-publisher-styles">$mobiCss</style></head><body>$firstWithIndent</body></html>';
       final chunkResult = DomChunker.split(fullDocumentHtml);
       chapters.add(MobiChapterInfo(title: first.title));

@@ -9,6 +9,10 @@ class DomTextUtils {
     'noscript', 'ol', 'p', 'pre', 'section', 'table', 'tfoot', 'ul', 'tr',
   };
 
+  /// Returns whether [tag] appends a block-level newline in [extractPlainText].
+  static bool isBlockTag(String? tag) =>
+      tag != null && _blockTags.contains(tag.toLowerCase());
+
   static List<dom.Text> collectTextNodes(dom.Node? root) {
     if (root == null) return const [];
     

@@ -21,9 +21,12 @@ class DomChunker {
   static const int targetBlocksPerChunk = 18;
   static const int maxSingleNodeHtmlLength = 8000;
 
-  static DomChunkResult split(String fullHtml) {
+  static DomChunkResult split(
+    String fullHtml, {
+    int minSplitLength = 15000,
+  }) {
     final normalized = XmlHtmlNormalizer.normalizeXmlSelfClosingTags(fullHtml);
-    if (normalized.length < 15000) {
+    if (normalized.length < minSplitLength) {
       return DomChunkResult(
         chunks: [normalized],
         chunkStartOffsets: [0],
@@ -48,6 +51,16 @@ class DomChunker {
     int currentBlockCount = 0;
     int currentChunkTextLen = 0;
     int runningTextOffset = 0;
+    bool hasEmittedContentInChunk = false;
+
+    void accountNonEmittedLength(int len) {
+      if (len <= 0) return;
+      if (!hasEmittedContentInChunk) {
+        runningTextOffset += len;
+      } else {
+        currentChunkTextLen += len;
+      }
+    }
 
     void flushChunk() {
       if (currentBuffer.isEmpty) return;
@@ -59,6 +72,7 @@ class DomChunker {
       currentBuffer.clear();
       currentBlockCount = 0;
       currentChunkTextLen = 0;
+      hasEmittedContentInChunk = false;
     }
 
     void processNodes(List<dom.Node> nodes, List<dom.Element> ancestorWrappers) {
@@ -77,16 +91,18 @@ class DomChunker {
               currentBuffer.write('<span id="$escapedId"></span>');
             }
             processNodes(node.nodes, [...ancestorWrappers, node]);
+            // Account for the closing block separator '\n' emitted by DomTextUtils.extractPlainText
+            if (DomTextUtils.isBlockTag(tag)) {
+              accountNonEmittedLength(1);
+            }
             continue;
           }
 
           currentBuffer.write(_wrapWithAncestors(node.outerHtml, ancestorWrappers));
+          hasEmittedContentInChunk = true;
 
-          // Track plain text length for TTS offset translation
-          final nodeTextNodes = DomTextUtils.collectTextNodes(node);
-          for (final t in nodeTextNodes) {
-            currentChunkTextLen += t.data.length;
-          }
+          // Track exact plain-text length (stripping soft hyphens & matching block '\n')
+          currentChunkTextLen += DomTextUtils.extractPlainText(node).length;
 
           final isHeading = {'h1', 'h2', 'h3', 'h4', 'h5', 'h6'}.contains(tag);
           final isBlock = {'p', 'div', 'blockquote', 'ul', 'ol', 'pre', 'table'}.contains(tag);
@@ -98,16 +114,28 @@ class DomChunker {
               flushChunk();
             }
           }
-        } else if (node is dom.Text && node.text.trim().isNotEmpty) {
-          final escaped = const HtmlEscape().convert(node.text);
-          currentBuffer.write(_wrapWithAncestors(escaped, ancestorWrappers));
-          currentChunkTextLen += node.text.length;
+        } else if (node is dom.Text) {
+          final nodePlainLen = DomTextUtils.extractPlainText(node).length;
+          if (node.text.trim().isNotEmpty) {
+            final escaped = const HtmlEscape().convert(node.text);
+            currentBuffer.write(_wrapWithAncestors(escaped, ancestorWrappers));
+            hasEmittedContentInChunk = true;
+            currentChunkTextLen += nodePlainLen;
+          } else {
+            accountNonEmittedLength(nodePlainLen);
+          }
         }
       }
     }
 
     processNodes(body.nodes, const []);
     flushChunk();
+
+    assert(
+      runningTextOffset == DomTextUtils.extractPlainText(body).length,
+      'DomChunker offset drift detected: runningTextOffset=$runningTextOffset '
+      '!= extractPlainText=${DomTextUtils.extractPlainText(body).length}',
+    );
 
     return DomChunkResult(
       chunks: chunks.isNotEmpty ? chunks : [fullHtml],

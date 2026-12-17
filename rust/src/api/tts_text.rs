@@ -1,11 +1,9 @@
 use anyhow::Result;
-use regex::Regex;
 use scraper::{Html, Selector};
-use std::sync::OnceLock;
 use unicode_segmentation::UnicodeSegmentation;
 use crate::timed;
 
-/// A word span with character offsets
+/// A word span with UTF-16 code-unit offsets.
 #[derive(Debug, Clone)]
 pub struct WordSpan {
     pub start: u32,
@@ -13,14 +11,14 @@ pub struct WordSpan {
     pub text: String,
 }
 
-/// A sentence span with character offsets
+/// A sentence span with UTF-16 code-unit offsets.
 #[derive(Debug, Clone)]
 pub struct SentenceSpan {
     pub start: u32,
     pub end: u32,
 }
 
-/// Pre-computed text highlight data for fast TTS highlighting
+/// Pre-computed text highlight data for fast TTS highlighting.
 #[derive(Debug, Clone)]
 pub struct TextHighlightData {
     pub words: Vec<WordSpan>,
@@ -28,27 +26,55 @@ pub struct TextHighlightData {
     pub normalized_text: String,
 }
 
-// Pre-compiled regex for whitespace normalization
-static WHITESPACE_REGEX: OnceLock<Regex> = OnceLock::new();
-
-fn get_whitespace_regex() -> &'static Regex {
-    WHITESPACE_REGEX.get_or_init(|| Regex::new(r"\s+").unwrap())
+fn is_stripped_invisible(ch: char) -> bool {
+    matches!(ch, '\u{200B}' | '\u{00AD}' | '\u{FFFC}' | '\u{FFFD}')
 }
 
-/// Normalize text for TTS (collapse whitespace, trim)
+/// Normalize text for TTS with the same contract as Dart's `NormalizedTextMap`:
+/// strip invisible layout characters, map NBSP to space, collapse whitespace runs, and trim.
 fn normalize_text(text: &str) -> String {
-    let regex = get_whitespace_regex();
-    regex
-        .replace_all(text.trim(), " ")
-        .replace('\u{00A0}', " ")
-        .replace('\u{200B}', "")
-        .to_string()
+    let mut out = String::with_capacity(text.len());
+    let mut in_whitespace = false;
+
+    for ch in text.chars() {
+        if is_stripped_invisible(ch) {
+            continue;
+        }
+        let mapped = if ch == '\u{00A0}' { ' ' } else { ch };
+        if mapped.is_whitespace() || mapped == '\u{FEFF}' {
+            if out.is_empty() || in_whitespace {
+                continue;
+            }
+            out.push(' ');
+            in_whitespace = true;
+        } else {
+            out.push(mapped);
+            in_whitespace = false;
+        }
+    }
+
+    if out.ends_with(' ') {
+        out.pop();
+    }
+
+    out
+}
+
+fn utf16_offset_to_byte_index(text: &str, utf16_target: usize) -> usize {
+    let mut utf16_seen = 0usize;
+    for (byte_idx, ch) in text.char_indices() {
+        if utf16_seen >= utf16_target {
+            return byte_idx;
+        }
+        utf16_seen += ch.len_utf16();
+    }
+    text.len()
 }
 
 pub fn precompute_text_highlights(text: String) -> TextHighlightData {
     timed!("precompute_text_highlights", {
         let normalized = normalize_text(&text);
-        
+
         if normalized.is_empty() {
             return TextHighlightData {
                 words: Vec::new(),
@@ -56,49 +82,50 @@ pub fn precompute_text_highlights(text: String) -> TextHighlightData {
                 normalized_text: normalized,
             };
         }
-        
-        // Extract words using Unicode word boundaries
+
+        // Extract alphanumeric words with UTF-16 code-unit offsets.
         let mut words = Vec::new();
-        let mut char_offset = 0u32;
-        
+        let mut utf16_offset = 0u32;
+
         for word in normalized.split_word_bounds() {
-            let word_len = word.chars().count() as u32;
-            
-            // Only include non-whitespace words
-            if !word.trim().is_empty() {
+            let word_len = word.encode_utf16().count() as u32;
+
+            if word.chars().any(char::is_alphanumeric) {
                 words.push(WordSpan {
-                    start: char_offset,
-                    end: char_offset + word_len,
+                    start: utf16_offset,
+                    end: utf16_offset + word_len,
                     text: word.to_string(),
                 });
             }
-            
-            char_offset += word_len;
+
+            utf16_offset += word_len;
         }
-        
-        // Extract sentences using Unicode sentence boundaries
+
+        // Extract sentences with UTF-16 code-unit offsets.
         let mut sentences = Vec::new();
-        char_offset = 0;
-        
+        utf16_offset = 0;
+
         for sentence in normalized.split_sentence_bounds() {
-            let sentence_len = sentence.chars().count() as u32;
+            let sentence_len = sentence.encode_utf16().count() as u32;
             let trimmed = sentence.trim();
-            
+
             if !trimmed.is_empty() {
                 let leading_ws = sentence.len() - sentence.trim_start().len();
-                let leading_chars = sentence[..leading_ws].chars().count() as u32;
+                let leading_utf16 = sentence[..leading_ws].encode_utf16().count() as u32;
                 let trailing_ws = sentence.len() - sentence.trim_end().len();
-                let trailing_chars = sentence[sentence.len() - trailing_ws..].chars().count() as u32;
-                
+                let trailing_utf16 = sentence[sentence.len() - trailing_ws..]
+                    .encode_utf16()
+                    .count() as u32;
+
                 sentences.push(SentenceSpan {
-                    start: char_offset + leading_chars,
-                    end: char_offset + sentence_len - trailing_chars,
+                    start: utf16_offset + leading_utf16,
+                    end: utf16_offset + sentence_len - trailing_utf16,
                 });
             }
-            
-            char_offset += sentence_len;
+
+            utf16_offset += sentence_len;
         }
-        
+
         TextHighlightData {
             words,
             sentences,
@@ -111,9 +138,18 @@ pub fn find_sentence_for_offset(
     sentences: &[SentenceSpan],
     offset: u32,
 ) -> Option<SentenceSpan> {
-    sentences
+    if sentences.is_empty() {
+        return None;
+    }
+    if let Some(found) = sentences
         .iter()
         .find(|sentence| offset >= sentence.start && offset < sentence.end)
+    {
+        return Some(found.clone());
+    }
+    sentences
+        .iter()
+        .find(|sentence| sentence.start > offset)
         .cloned()
         .or_else(|| sentences.last().cloned())
 }
@@ -127,28 +163,30 @@ pub fn insert_html_highlight(
     if highlight_start >= highlight_end {
         return Ok(html);
     }
-    
-    let _document = Html::parse_document(&html);
-    
-    let _body_selector = Selector::parse("body").unwrap_or_else(|_| Selector::parse("*").unwrap());
+
     let text_content = extract_text_from_html(&html);
     let normalized = normalize_text(&text_content);
-    
+
     if normalized.is_empty() {
         return Ok(html);
     }
-    
-    // Build mapping from normalized offset to raw offset
-    let _text_regex = get_whitespace_regex();
-    let start = highlight_start as usize;
-    let end = highlight_end.min(normalized.len() as u32) as usize;
-    
-    if start >= normalized.len() || end <= start {
+
+    let total_utf16 = normalized.encode_utf16().count();
+    let start_utf16 = highlight_start as usize;
+    let end_utf16 = (highlight_end as usize).min(total_utf16);
+
+    if start_utf16 >= total_utf16 || end_utf16 <= start_utf16 {
         return Ok(html);
     }
-    
-    let highlight_text = &normalized[start..end];
-    
+
+    let start_byte = utf16_offset_to_byte_index(&normalized, start_utf16);
+    let end_byte = utf16_offset_to_byte_index(&normalized, end_utf16);
+    if start_byte >= end_byte {
+        return Ok(html);
+    }
+
+    let highlight_text = &normalized[start_byte..end_byte];
+
     if let Some(pos) = html.find(highlight_text) {
         let mut result = String::with_capacity(html.len() + tag_name.len() * 2 + 10);
         result.push_str(&html[..pos]);
@@ -162,16 +200,16 @@ pub fn insert_html_highlight(
         result.push_str(&html[pos + highlight_text.len()..]);
         return Ok(result);
     }
-    
+
     Ok(html)
 }
 
 fn extract_text_from_html(html: &str) -> String {
     let document = Html::parse_document(html);
     let selector = Selector::parse("body").ok();
-    
+
     let mut text = String::new();
-    
+
     if let Some(sel) = selector {
         for element in document.select(&sel) {
             text.push_str(&element.text().collect::<String>());
@@ -183,11 +221,11 @@ fn extract_text_from_html(html: &str) -> String {
             }
         }
     }
-    
+
     text
 }
 
-/// Test function for TTS text module
+/// Test function for TTS text module.
 pub fn test_tts_text_module() -> String {
     let test_text = "Hello world. This is a test.";
     let data = precompute_text_highlights(test_text.to_string());

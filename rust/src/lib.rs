@@ -3,6 +3,10 @@ pub mod api;
 #[allow(clippy::all, unused)]
 mod frb_generated; /* AUTO INJECTED BY flutter_rust_bridge */
 
+#[cfg(test)]
+#[path = "../tests/unit/tts_text_tests.rs"]
+mod tts_text_tests;
+
 #[macro_export]
 macro_rules! timed {
     ($name:expr, $body:expr) => {{

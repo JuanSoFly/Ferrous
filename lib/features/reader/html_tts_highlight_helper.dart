@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
 import 'package:ferrous/core/utils/dom_text_utils.dart';
@@ -217,6 +218,9 @@ class HtmlTtsHighlightHelper {
     bool lastWasSpace = false;
     for (var i = 0; i < s.length; i++) {
       final cu = s.codeUnitAt(i);
+      if (cu == 0x00AD || cu == 0x200B || cu == 0x2010) {
+        continue;
+      }
       final ch = s[i];
       if (cu <= 0x20 || cu == 0x00A0 || cu == 0x2003 || cu == 0x3000) {
         if (!lastWasSpace && buf.isNotEmpty) {
@@ -237,7 +241,71 @@ class HtmlTtsHighlightHelper {
     return buf.toString();
   }
 
-  static ({int start, int end})? _findSentenceBounds({
+  static String? _extractCandPrevWord(
+    List<_TextNodeInfo> nodeInfos,
+    int nodeIndex,
+    int localPos, {
+    int? domSentenceStart,
+  }) {
+    final info = nodeInfos[nodeIndex];
+    final localSentStart = domSentenceStart != null
+        ? (domSentenceStart - info.cleanStartOffset).clamp(0, info.cleanText.length)
+        : null;
+    final direct = extractPrevWord(info.cleanText, localPos, sentenceStart: localSentStart);
+    if (direct != null) return direct;
+
+    for (var p = nodeIndex - 1; p >= 0; p--) {
+      final prevInfo = nodeInfos[p];
+      if (prevInfo.isBlockSeparator) break;
+      if (domSentenceStart != null && prevInfo.nodeEnd <= domSentenceStart) break;
+      if (prevInfo.cleanText.isEmpty) continue;
+
+      final prevSentStart = domSentenceStart != null
+          ? (domSentenceStart - prevInfo.cleanStartOffset).clamp(0, prevInfo.cleanText.length)
+          : null;
+      final found = extractPrevWord(
+        prevInfo.cleanText,
+        prevInfo.cleanText.length,
+        sentenceStart: prevSentStart,
+      );
+      if (found != null) return found;
+    }
+    return null;
+  }
+
+  static String? _extractCandNextWord(
+    List<_TextNodeInfo> nodeInfos,
+    int nodeIndex,
+    int localEndPos, {
+    int? domSentenceEnd,
+  }) {
+    final info = nodeInfos[nodeIndex];
+    final localSentEnd = domSentenceEnd != null
+        ? (domSentenceEnd - info.cleanStartOffset).clamp(0, info.cleanText.length)
+        : null;
+    final direct = extractNextWord(info.cleanText, localEndPos, sentenceEnd: localSentEnd);
+    if (direct != null) return direct;
+
+    for (var n = nodeIndex + 1; n < nodeInfos.length; n++) {
+      final nextInfo = nodeInfos[n];
+      if (nextInfo.isBlockSeparator) break;
+      if (domSentenceEnd != null && nextInfo.cleanStartOffset >= domSentenceEnd) break;
+      if (nextInfo.cleanText.isEmpty) continue;
+
+      final nextSentEnd = domSentenceEnd != null
+          ? (domSentenceEnd - nextInfo.cleanStartOffset).clamp(0, nextInfo.cleanText.length)
+          : null;
+      final found = extractNextWord(
+        nextInfo.cleanText,
+        0,
+        sentenceEnd: nextSentEnd,
+      );
+      if (found != null) return found;
+    }
+    return null;
+  }
+
+  static ({int start, int end, int prefixTrimmed})? _findSentenceBounds({
     required String flatNorm,
     required List<int> normIdxToDomOffset,
     required int totalDomLen,
@@ -265,7 +333,7 @@ class HtmlTtsHighlightHelper {
 
     if (occurrences.isNotEmpty) {
       int bestIdx = -1;
-      int bestPenalty = 1 << 30;
+      int bestCost = 1 << 30;
       int bestDist = 1 << 30;
 
       for (final occ in occurrences) {
@@ -275,17 +343,20 @@ class HtmlTtsHighlightHelper {
             ? normIdxToDomOffset[endNormIdx] + 1
             : totalDomLen;
 
-        int penalty = 0;
-        if (minForwardDomOffset != null && domEnd < minForwardDomOffset) {
-          penalty = 1000000;
-        }
-
         final dist = sentenceLocalStart != null
             ? (domStart - sentenceLocalStart).abs()
             : 0;
 
-        if (penalty < bestPenalty || (penalty == bestPenalty && dist < bestDist)) {
-          bestPenalty = penalty;
+        // Soft tie-breaker when sentenceLocalStart is known so an over-advanced cursor
+        // never leaps hundreds of characters away to a distant identical sentence.
+        int penalty = 0;
+        if (minForwardDomOffset != null && domEnd < minForwardDomOffset) {
+          penalty = sentenceLocalStart != null ? 120 : 1000000;
+        }
+
+        final cost = dist + penalty;
+        if (cost < bestCost || (cost == bestCost && dist < bestDist)) {
+          bestCost = cost;
           bestDist = dist;
           bestIdx = occ;
         }
@@ -297,7 +368,7 @@ class HtmlTtsHighlightHelper {
         final domEnd = endNormIdx < normIdxToDomOffset.length
             ? normIdxToDomOffset[endNormIdx] + 1
             : totalDomLen;
-        return (start: domStart, end: domEnd);
+        return (start: domStart, end: domEnd, prefixTrimmed: 0);
       }
     }
 
@@ -312,7 +383,11 @@ class HtmlTtsHighlightHelper {
           final domEnd = endNormIdx < normIdxToDomOffset.length
               ? normIdxToDomOffset[endNormIdx] + 1
               : totalDomLen;
-          return (start: domStart, end: domEnd);
+          return (
+            start: domStart,
+            end: domEnd,
+            prefixTrimmed: normSentence.length - len,
+          );
         }
       }
     }
@@ -325,14 +400,17 @@ class HtmlTtsHighlightHelper {
         if (idx >= 0) {
           final domStart = normIdxToDomOffset[idx];
           if (sentenceLocalStart == null || (domStart - sentenceLocalStart).abs() < 120) {
-            return (start: domStart, end: totalDomLen);
+            return (start: domStart, end: totalDomLen, prefixTrimmed: 0);
           }
         }
       }
     }
 
-    // 4. Local 3-5 word window fallback around wordOffsetInSentence
-    if (wordOffsetInSentence != null && wordOffsetInSentence >= 0 && wordOffsetInSentence < sentenceText.length) {
+    // 4. Local 3-5 word window fallback around wordOffsetInSentence:
+    // iterate all occurrences and choose the one closest to sentenceLocalStart.
+    if (wordOffsetInSentence != null &&
+        wordOffsetInSentence >= 0 &&
+        wordOffsetInSentence < sentenceText.length) {
       var wStart = wordOffsetInSentence;
       for (var i = 0; i < 2; i++) {
         final prev = extractPrevWord(sentenceText, wStart);
@@ -352,15 +430,42 @@ class HtmlTtsHighlightHelper {
       if (wEnd > wStart) {
         final windowText = _normalizeText(sentenceText.substring(wStart, wEnd)).toLowerCase().trim();
         if (windowText.isNotEmpty) {
-          final winIdx = flatLower.indexOf(windowText);
-          if (winIdx >= 0) {
-            var bStart = winIdx;
+          final winOccurrences = <int>[];
+          var scanIdx = 0;
+          while (scanIdx < flatLower.length) {
+            final idx = flatLower.indexOf(windowText, scanIdx);
+            if (idx < 0) break;
+            winOccurrences.add(idx);
+            scanIdx = idx + 1;
+          }
+
+          if (winOccurrences.isNotEmpty) {
+            final expectedWinDom = sentenceLocalStart != null
+                ? (sentenceLocalStart + wStart).clamp(0, totalDomLen)
+                : minForwardDomOffset;
+            int bestWinIdx = winOccurrences.first;
+            int bestCost = 1 << 30;
+            for (final occ in winOccurrences) {
+              final domPos = normIdxToDomOffset[occ];
+              final dist = expectedWinDom != null ? (domPos - expectedWinDom).abs() : 0;
+              final penalty = (minForwardDomOffset != null &&
+                      domPos + windowText.length < minForwardDomOffset)
+                  ? (sentenceLocalStart != null ? 120 : 1000000)
+                  : 0;
+              final cost = dist + penalty;
+              if (cost < bestCost) {
+                bestCost = cost;
+                bestWinIdx = occ;
+              }
+            }
+
+            var bStart = bestWinIdx;
             while (bStart > 0) {
               final ch = flatLower[bStart - 1];
               if (ch == '.' || ch == '?' || ch == '!' || ch == '\n') break;
               bStart--;
             }
-            var bEnd = winIdx + windowText.length;
+            var bEnd = bestWinIdx + windowText.length;
             while (bEnd < flatLower.length) {
               final ch = flatLower[bEnd];
               if (ch == '.' || ch == '?' || ch == '!' || ch == '\n') {
@@ -372,7 +477,10 @@ class HtmlTtsHighlightHelper {
             final domStart = normIdxToDomOffset[bStart];
             final endIdx = (bEnd - 1).clamp(0, normIdxToDomOffset.length - 1);
             final domEnd = normIdxToDomOffset[endIdx] + 1;
-            return (start: domStart, end: domEnd);
+            final prefixTrimmed = (bStart == 0 && sentenceLocalStart != null && sentenceLocalStart < 0)
+                ? (-sentenceLocalStart)
+                : 0;
+            return (start: domStart, end: domEnd, prefixTrimmed: prefixTrimmed);
           }
         }
       }
@@ -391,6 +499,11 @@ class HtmlTtsHighlightHelper {
     String? nextWord,
     int? minForwardDomOffset,
     void Function(int matchedDomOffset)? onMatchedDomOffset,
+    void Function(
+      int matchedDomOffset, {
+      required int score,
+      required bool sentenceAnchored,
+    })? onMatchedDomResult,
     String? sentenceText,
     int? sentenceLocalStart,
     int? sentenceLocalEnd,
@@ -446,7 +559,8 @@ class HtmlTtsHighlightHelper {
 
       while (processedIdx < nodeText.length) {
         final codeUnit = nodeText.codeUnitAt(processedIdx);
-        if (codeUnit == 0x00AD || codeUnit == 0x200B) {
+        // Skip soft hyphens, zero-width spaces, and SafeScreenPaginator continuation hyphens
+        if (codeUnit == 0x00AD || codeUnit == 0x200B || codeUnit == 0x2010) {
           processedIdx++;
           continue;
         }
@@ -522,6 +636,7 @@ class HtmlTtsHighlightHelper {
     // Resolve sentence bounds in DOM space if sentence context is provided
     int? domSentenceStart;
     int? domSentenceEnd;
+    int sentencePrefixTrimmed = 0;
     if (sentenceText != null && sentenceText.trim().isNotEmpty) {
       final bounds = _findSentenceBounds(
         flatNorm: flatNorm,
@@ -536,29 +651,53 @@ class HtmlTtsHighlightHelper {
       if (bounds != null) {
         domSentenceStart = bounds.start;
         domSentenceEnd = bounds.end;
+        sentencePrefixTrimmed = bounds.prefixTrimmed;
       }
     }
 
-    final sentenceFloor = (minForwardDomOffset != null && (domSentenceStart == null || minForwardDomOffset > domSentenceStart))
-        ? minForwardDomOffset
-        : (domSentenceStart ?? minForwardDomOffset ?? 0);
-    final sentenceCeil = domSentenceEnd;
+    final bool hasSentenceBounds =
+        domSentenceStart != null && domSentenceEnd != null && domSentenceEnd > domSentenceStart;
+    final int? sentStart = hasSentenceBounds ? domSentenceStart : null;
+    final int? sentEnd = hasSentenceBounds ? domSentenceEnd : null;
 
-    int effectiveExpectedPos = (minForwardDomOffset != null && minForwardDomOffset > rawStart)
-        ? minForwardDomOffset
-        : rawStart;
-    if (domSentenceStart != null && domSentenceEnd != null) {
-      effectiveExpectedPos = effectiveExpectedPos.clamp(
-        sentenceFloor,
-        (sentenceCeil! - 1).clamp(sentenceFloor, totalDomLen),
-      );
+    // Anchor unanchored search strictly to rawStart (never to a potentially runaway cursor).
+    final int anchorPos = rawStart.clamp(0, totalDomLen);
+
+    // If minForwardDomOffset lies outside the resolved sentence or past the unanchored forward
+    // window, treat it as stale so it cannot empty the candidate set or stall-lock highlighting.
+    int? effectiveMinForward = minForwardDomOffset;
+    if (effectiveMinForward != null) {
+      if (sentEnd != null && effectiveMinForward >= sentEnd) {
+        effectiveMinForward = null;
+      } else if (sentEnd == null && effectiveMinForward > anchorPos + 45) {
+        effectiveMinForward = null;
+      }
+    }
+
+    // When sentence bounds and wordOffsetInSentence are known, anchor effectiveExpectedPos
+    // relative to sentStart rather than clamping drifted rawStart to sentence end.
+    final int effectiveExpectedPos;
+    if (sentStart != null && sentEnd != null) {
+      final sentMax = math.max(sentStart, sentEnd - 1);
+      if (wordOffsetInSentence != null) {
+        final adjustedWordOffset = math.max(0, wordOffsetInSentence - sentencePrefixTrimmed);
+        effectiveExpectedPos =
+            (sentStart + adjustedWordOffset).clamp(sentStart, sentMax);
+      } else {
+        final floor = (effectiveMinForward != null && effectiveMinForward > sentStart)
+            ? effectiveMinForward
+            : sentStart;
+        effectiveExpectedPos = anchorPos.clamp(floor, math.max(floor, sentMax));
+      }
+    } else {
+      effectiveExpectedPos = anchorPos;
     }
 
     int targetIdx = -1;
     for (var i = 0; i < nodeInfos.length; i++) {
       final info = nodeInfos[i];
       if (info.isBlockSeparator || info.cleanToProcessed.isEmpty) continue;
-      if (rawEnd > info.nodeStart && effectiveExpectedPos < info.nodeEnd) {
+      if (effectiveExpectedPos >= info.nodeStart && effectiveExpectedPos < info.nodeEnd) {
         targetIdx = i;
         break;
       }
@@ -584,96 +723,134 @@ class HtmlTtsHighlightHelper {
 
     if (query != null && query.isNotEmpty) {
       final nodesToSearch = <int>[];
-      if (domSentenceStart != null && domSentenceEnd != null) {
+      if (sentStart != null && sentEnd != null) {
         for (var i = 0; i < nodeInfos.length; i++) {
           final info = nodeInfos[i];
           if (info.isBlockSeparator || info.cleanToProcessed.isEmpty) continue;
-          if (info.nodeEnd > domSentenceStart && info.nodeStart < domSentenceEnd) {
+          if (info.nodeEnd > sentStart && info.nodeStart < sentEnd) {
             nodesToSearch.add(i);
           }
         }
       } else {
+        final unanchoredMin = math.max(0, anchorPos - 30);
+        final unanchoredMax = anchorPos + 45;
         nodesToSearch.add(targetIdx);
 
-        // Search backwards within the same block (never cross block boundaries backwards)
+        // Search backwards within the same block inside [anchorPos - 30, anchorPos]
         for (var i = targetIdx - 1; i >= 0; i--) {
           if (nodeInfos[i].isBlockSeparator) break;
+          if (nodeInfos[i].nodeEnd < unanchoredMin) break;
           nodesToSearch.add(i);
         }
 
-        // Search forwards (capped window ~60 chars from effectiveExpectedPos)
+        // Search forwards strictly capped relative to anchorPos (never minForwardDomOffset)
         for (var i = targetIdx + 1; i < nodeInfos.length; i++) {
-          if (nodeInfos[i].nodeStart > effectiveExpectedPos + 60) break;
+          if (nodeInfos[i].nodeStart > unanchoredMax) break;
           if (nodeInfos[i].isBlockSeparator) continue;
           nodesToSearch.add(i);
         }
       }
 
-      for (final i in nodesToSearch) {
-        final info = nodeInfos[i];
-        if (info.isBlockSeparator || info.cleanToProcessed.isEmpty) continue;
-        final cleanText = info.cleanText;
+      List<_MatchCandidate> collectCandidates({
+        required int? minForwardFloor,
+        required int minRequiredScore,
+      }) {
+        final found = <_MatchCandidate>[];
+        final unanchoredMin = math.max(0, anchorPos - 30);
+        final unanchoredMax = anchorPos + 45;
 
-        for (var pos = 0; pos + query.length <= cleanText.length; pos++) {
-          if (_matchesWord(cleanText.substring(pos, pos + query.length), query) &&
-              _isWordBoundary(cleanText, pos, query.length)) {
-            final domOffset = info.cleanStartOffset + pos;
+        for (final i in nodesToSearch) {
+          final info = nodeInfos[i];
+          if (info.isBlockSeparator || info.cleanToProcessed.isEmpty) continue;
+          final cleanText = info.cleanText;
 
-            // Enforce monotonic forward cursor: disallow backward jumps before minForwardDomOffset
-            if (minForwardDomOffset != null && domOffset < minForwardDomOffset) {
-              continue;
+          for (var pos = 0; pos + query.length <= cleanText.length; pos++) {
+            if (_matchesWord(cleanText.substring(pos, pos + query.length), query) &&
+                _isWordBoundary(cleanText, pos, query.length)) {
+              final domOffset = info.cleanStartOffset + pos;
+
+              if (minForwardFloor != null && domOffset < minForwardFloor) {
+                continue;
+              }
+
+              if (sentStart != null && sentEnd != null) {
+                if (domOffset < sentStart || domOffset >= sentEnd) {
+                  continue;
+                }
+              } else {
+                if (domOffset < unanchoredMin || domOffset > unanchoredMax) {
+                  continue;
+                }
+              }
+
+              // Extract DOM neighbor words using node-local sentence bounds
+              final candPrev = _extractCandPrevWord(
+                nodeInfos,
+                i,
+                pos,
+                domSentenceStart: sentStart,
+              );
+              final candNext = _extractCandNextWord(
+                nodeInfos,
+                i,
+                pos + query.length,
+                domSentenceEnd: sentEnd,
+              );
+
+              int score = 0;
+              if (cleanPrevWord != null &&
+                  candPrev != null &&
+                  _matchesWord(candPrev, cleanPrevWord)) {
+                score += 100;
+              }
+              if (cleanNextWord != null &&
+                  candNext != null &&
+                  _matchesWord(candNext, cleanNextWord)) {
+                score += 100;
+              }
+
+              if (score < minRequiredScore) {
+                continue;
+              }
+
+              final dist = (domOffset - effectiveExpectedPos).abs();
+
+              found.add(_MatchCandidate(
+                nodeIndex: i,
+                localStart: pos,
+                localEnd: pos + query.length,
+                domOffset: domOffset,
+                score: score,
+                dist: dist,
+              ));
             }
-
-            // Enforce sentence boundaries: candidate MUST be inside [domSentenceStart..domSentenceEnd]
-            if (domSentenceStart != null && domOffset < domSentenceStart) {
-              continue;
-            }
-            if (domSentenceEnd != null && domOffset >= domSentenceEnd) {
-              continue;
-            }
-
-            // Cap forward search window when sentence bounds are not available
-            if (domSentenceEnd == null && domOffset > effectiveExpectedPos + 60) {
-              continue;
-            }
-
-            // Extract DOM neighbor words across inline nodes in the same block/sentence
-            String? candPrev = extractPrevWord(cleanText, pos, sentenceStart: domSentenceStart);
-            if (candPrev == null && i > 0 && !nodeInfos[i - 1].isBlockSeparator) {
-              candPrev = extractPrevWord(nodeInfos[i - 1].cleanText, nodeInfos[i - 1].cleanText.length, sentenceStart: domSentenceStart);
-            }
-
-            String? candNext = extractNextWord(cleanText, pos + query.length, sentenceEnd: domSentenceEnd);
-            if (candNext == null && i + 1 < nodeInfos.length && !nodeInfos[i + 1].isBlockSeparator) {
-              candNext = extractNextWord(nodeInfos[i + 1].cleanText, 0, sentenceEnd: domSentenceEnd);
-            }
-
-            int score = 0;
-            if (cleanPrevWord != null && candPrev != null && _matchesWord(candPrev, cleanPrevWord)) {
-              score += 100;
-            }
-            if (cleanNextWord != null && candNext != null && _matchesWord(candNext, cleanNextWord)) {
-              score += 100;
-            }
-
-            final dist = (domOffset - effectiveExpectedPos).abs();
-
-            candidates.add(_MatchCandidate(
-              nodeIndex: i,
-              localStart: pos,
-              localEnd: pos + query.length,
-              domOffset: domOffset,
-              score: score,
-              dist: dist,
-            ));
           }
         }
+        return found;
+      }
+
+      candidates.addAll(
+        collectCandidates(minForwardFloor: effectiveMinForward, minRequiredScore: 0),
+      );
+
+      // Self-healing retry: if an over-advanced cursor emptied candidates inside the
+      // resolved sentence (or a neighbor-verified match exists in the unanchored window),
+      // recover immediately instead of freezing until the voice catches up.
+      if (candidates.isEmpty && effectiveMinForward != null) {
+        candidates.addAll(
+          collectCandidates(
+            minForwardFloor: null,
+            minRequiredScore: hasSentenceBounds ? 0 : 100,
+          ),
+        );
       }
     }
 
     int exactCleanStart = 0;
     int exactCleanEnd = 0;
     int matchedDomOffset = -1;
+    int bestScore = 0;
+    bool usedFallback = false;
 
     if (candidates.isNotEmpty) {
       candidates.sort((a, b) {
@@ -694,12 +871,16 @@ class HtmlTtsHighlightHelper {
       exactCleanStart = best.localStart;
       exactCleanEnd = best.localEnd;
       matchedDomOffset = best.domOffset;
+      bestScore = best.score;
     } else {
-      // Fallback: snap to whole-word boundaries around effectiveExpectedPos in activeInfo
+      usedFallback = true;
+      // Fallback: snap to whole-word boundaries around effectiveExpectedPos in activeInfo.
+      // Never update the monotonic cursor from fallback snaps so unmatchable tokens cannot poison it.
       final cleanText = activeInfo.cleanText;
       int clampedPos = effectiveExpectedPos;
-      if (domSentenceStart != null && domSentenceEnd != null) {
-        clampedPos = clampedPos.clamp(sentenceFloor, (sentenceCeil! - 1).clamp(sentenceFloor, totalDomLen));
+      if (sentStart != null && sentEnd != null) {
+        final sentMax = math.max(sentStart, sentEnd - 1);
+        clampedPos = clampedPos.clamp(sentStart, sentMax);
       }
       int wStart = (clampedPos - activeInfo.cleanStartOffset).clamp(0, cleanText.length);
       if (wStart < cleanText.length && !_isWordChar(cleanText[wStart])) {
@@ -741,13 +922,6 @@ class HtmlTtsHighlightHelper {
         exactCleanStart = (clampedPos - activeInfo.cleanStartOffset).clamp(0, activeInfo.cleanToProcessed.length);
         final desiredLen = (rawEnd - rawStart).clamp(1, double.maxFinite.toInt());
         exactCleanEnd = (exactCleanStart + desiredLen).clamp(exactCleanStart + 1, activeInfo.cleanToProcessed.length);
-      }
-      matchedDomOffset = activeInfo.cleanStartOffset + exactCleanStart;
-      if (domSentenceStart != null && matchedDomOffset < domSentenceStart) {
-        matchedDomOffset = domSentenceStart;
-      }
-      if (domSentenceEnd != null && matchedDomOffset >= domSentenceEnd) {
-        matchedDomOffset = domSentenceEnd - 1;
       }
     }
 
@@ -792,8 +966,13 @@ class HtmlTtsHighlightHelper {
       'Injected highlight for "${mid.trim()}" at clean [$exactCleanStart..$exactCleanEnd] (domOffset: $matchedDomOffset)',
     );
 
-    if (matchedDomOffset >= 0) {
+    if (!usedFallback && matchedDomOffset >= 0) {
       onMatchedDomOffset?.call(matchedDomOffset);
+      onMatchedDomResult?.call(
+        matchedDomOffset,
+        score: bestScore,
+        sentenceAnchored: hasSentenceBounds,
+      );
     }
 
     final hasHeadContent = document.head != null && document.head!.nodes.isNotEmpty;
