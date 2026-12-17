@@ -17,9 +17,7 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.annotation.RequiresApi
 import androidx.lifecycle.Lifecycle
-import androidx.annotation.RequiresApi
 import androidx.lifecycle.LifecycleOwner
-import androidx.annotation.RequiresApi
 import androidx.lifecycle.LifecycleRegistry
 import io.flutter.embedding.android.ExclusiveAppComponent
 import io.flutter.embedding.android.FlutterSurfaceView
