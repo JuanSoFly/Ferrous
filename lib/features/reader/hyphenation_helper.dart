@@ -115,6 +115,14 @@ class HyphenationHelper {
     return preserveExistingHyphens ? text : stripSoftHyphens(text);
   }
 
+  /// Mutates [root] in-place to inject `<p-indent></p-indent>` tags into all
+  /// eligible paragraph elements, allowing callers to extract `plainText` from
+  /// the exact post-indent DOM without re-parsing HTML.
+  static void injectIndentTagsInDom(dom.Node? root, {Map<String, ResolvedCssRule>? cssRules}) {
+    if (root == null) return;
+    _injectIndentTagsRecursive(root, cssRules: cssRules);
+  }
+
   /// Injects `<p-indent></p-indent>` tags into all eligible paragraph elements,
   /// skipping elements matching CSS rules with zero indent, margins, or alignments.
   static String injectIndentTags(String html, {Map<String, ResolvedCssRule>? cssRules}) {

@@ -386,20 +386,26 @@ class SafeScreenPaginator {
           return;
         }
 
-        // End-of-chapter: only splice into pages.last if there is an anchor target to preserve
-        if (pages.isNotEmpty && testContainer.querySelector('[id], [name]') != null) {
+        // End-of-chapter: splice into pages.last if there is an anchor target to preserve,
+        // and always advance pages.last.endCharOffset to cover trailing non-substantive text/closers.
+        if (pages.isNotEmpty) {
           final lastSlice = pages.last;
-          final updatedHtml = lastSlice.html.replaceFirst(
-            '</body>',
-            '$wellFormedFragmentHtml</body>',
-          );
-          pages[pages.length - 1] = PageSlice(
-            html: updatedHtml,
-            startCharOffset: lastSlice.startCharOffset,
-            endCharOffset: runningCharOffset,
-            pageIndex: lastSlice.pageIndex,
-            estimatedHeight: lastSlice.estimatedHeight,
-          );
+          final hasAnchor = testContainer.querySelector('[id], [name]') != null;
+          if (hasAnchor || runningCharOffset > lastSlice.endCharOffset) {
+            final updatedHtml = hasAnchor
+                ? lastSlice.html.replaceFirst(
+                    '</body>',
+                    '$wellFormedFragmentHtml</body>',
+                  )
+                : lastSlice.html;
+            pages[pages.length - 1] = PageSlice(
+              html: updatedHtml,
+              startCharOffset: lastSlice.startCharOffset,
+              endCharOffset: math.max(lastSlice.endCharOffset, runningCharOffset),
+              pageIndex: lastSlice.pageIndex,
+              estimatedHeight: lastSlice.estimatedHeight,
+            );
+          }
         }
         currentBuffer.clear();
         currentContentBottom = 0.0;
@@ -452,10 +458,15 @@ class SafeScreenPaginator {
 
     late final void Function(List<dom.Node>) processNodes;
 
-    void processBlockElement(dom.Element node, {bool isAnonymous = false}) {
+    void processBlockElement(
+      dom.Element node, {
+      bool isAnonymous = false,
+      int? rawTextLenOverride,
+    }) {
       // Intercept explicit MOBI / EPUB pagebreaks
       if (node.classes.contains('ferrous-pagebreak') ||
           node.attributes['data-pagebreak'] == 'true') {
+        runningCharOffset += rawTextLenOverride ?? DomTextUtils.extractPlainText(node).length;
         flushPage();
         return;
       }
@@ -524,6 +535,9 @@ class SafeScreenPaginator {
             pendingBottomMargin = math.max(pendingBottomMargin, containerBox.marginBottom);
           }
         }
+        if (DomTextUtils.isBlockTag(tag)) {
+          runningCharOffset += 1;
+        }
         return;
       }
 
@@ -532,6 +546,10 @@ class SafeScreenPaginator {
           tag == 'svg' ||
           tag == 'image' ||
           node.querySelector('img, svg, image') != null;
+
+      // Measure plain-text length from the pre-processed DOM node so space-collapsing
+      // inside HyphenationHelper.processElement cannot drift slice offsets behind chapterPlainText.
+      final textLen = rawTextLenOverride ?? DomTextUtils.extractPlainText(node).length;
 
       final dom.Element targetElement;
       if (!hasImage && !isHeading) {
@@ -549,7 +567,6 @@ class SafeScreenPaginator {
       }
 
       final nodeText = _extractMeasurementText(targetElement, isPre: tag == 'pre');
-      final textLen = DomTextUtils.extractPlainText(targetElement).length;
 
       // Always evaluate inline style="..." + CSS rules even when cssRules is empty (TXT & Publisher Styles OFF)
       double lateralInsets = CssRuleResolver.resolveLateralInsets(
@@ -835,6 +852,7 @@ class SafeScreenPaginator {
           bottomChromeHeight: verticalBox.paddingBottom + verticalBox.borderBottom,
           cssRules: cssRules,
           isPre: tag == 'pre',
+          rawTotalTextLen: textLen,
         );
 
         if (splitParts.isEmpty && currentContentBottom > 0.0) {
@@ -865,6 +883,7 @@ class SafeScreenPaginator {
             bottomChromeHeight: verticalBox.paddingBottom + verticalBox.borderBottom,
             cssRules: cssRules,
             isPre: tag == 'pre',
+            rawTotalTextLen: textLen,
           );
         }
 
@@ -915,6 +934,10 @@ class SafeScreenPaginator {
             anonBlock.nodes.add(n.clone(true));
           }
 
+          final rawInlineLen = inlineRun.fold<int>(
+            0,
+            (sum, n) => sum + DomTextUtils.extractPlainText(n).length,
+          );
           final plainText =
               DomTextUtils.extractPlainText(anonBlock);
           final hasVisibleText = plainText.replaceAll('\u00A0', ' ').trim().isNotEmpty;
@@ -938,7 +961,7 @@ class SafeScreenPaginator {
                 final addedH = lines * (fontSize * scale * lineHeight);
                 currentContentBottom += addedH;
               }
-            } else if (plainText.isNotEmpty &&
+            } else if (rawInlineLen > 0 &&
                 currentBuffer.isNotEmpty &&
                 !currentBuffer.toString().endsWith(' ')) {
               final isAdjoiningBlock = i < nodes.length &&
@@ -948,12 +971,12 @@ class SafeScreenPaginator {
                 currentBuffer.write(' ');
               }
             }
-            runningCharOffset += plainText.length;
+            runningCharOffset += rawInlineLen;
             continue;
           }
 
           // Measure and paginate the aggregated inline run as an anonymous block
-          processBlockElement(anonBlock, isAnonymous: true);
+          processBlockElement(anonBlock, isAnonymous: true, rawTextLenOverride: rawInlineLen);
           continue;
         }
 
@@ -1248,12 +1271,13 @@ class SafeScreenPaginator {
     required double bottomChromeHeight,
     required Map<String, ResolvedCssRule> cssRules,
     bool isPre = false,
+    int? rawTotalTextLen,
   }) {
     // Normalize text nodes first so DOM offsets and extractMeasurementText are 1:1
     normalizeBlockTextNodes(node, isPre: isPre);
 
     final rawText = extractMeasurementText(node, isPre: isPre);
-    final totalBlockTextLen = DomTextUtils.extractPlainText(node).length;
+    final totalBlockTextLen = rawTotalTextLen ?? DomTextUtils.extractPlainText(node).length;
     if (rawText.trim().isEmpty) {
       // Match measureBlockHeight's empty path: <br> content occupies
       // brCount + 1 lines, not a single line.
@@ -1279,6 +1303,10 @@ class SafeScreenPaginator {
 
     final parts = <_BlockPart>[];
     int currentOffset = 0;
+    int consumedRawChars = 0;
+    final int effectiveBodyRawLen = (DomTextUtils.isBlockTag(tag) && totalBlockTextLen > 0)
+        ? totalBlockTextLen - 1
+        : totalBlockTextLen;
     double currentBudget = firstBudget;
     bool isFirstPart = true;
 
@@ -1336,10 +1364,12 @@ class SafeScreenPaginator {
                 extraClasses: const ['page-continuation'],
                 extraStyle: 'text-indent: 0px !important; margin-top: 0px !important;',
               );
+        final remainingRaw = math.max(0, totalBlockTextLen - consumedRawChars);
+        consumedRawChars = totalBlockTextLen;
         parts.add(_BlockPart(
           html: '<$tag$mergedAttrs>$partInnerHtml</$tag>',
           height: fullContentHeight,
-          charLength: math.max(0, totalBlockTextLen - currentOffset),
+          charLength: remainingRaw,
         ));
         break;
       }
@@ -1563,10 +1593,23 @@ class SafeScreenPaginator {
         chunkHeight += lineMetrics[i].height;
       }
 
+      final remainingRaw = math.max(0, totalBlockTextLen - consumedRawChars);
+      final int partRawLen;
+      if (chunkEndOffset >= rawText.length) {
+        partRawLen = remainingRaw;
+      } else if (rawText.isNotEmpty && effectiveBodyRawLen != rawText.length) {
+        partRawLen = ((splitLength / rawText.length) * effectiveBodyRawLen)
+            .round()
+            .clamp(0, remainingRaw);
+      } else {
+        partRawLen = splitLength.clamp(0, remainingRaw);
+      }
+      consumedRawChars += partRawLen;
+
       parts.add(_BlockPart(
         html: partHtml,
         height: chunkHeight,
-        charLength: splitLength,
+        charLength: partRawLen,
       ));
 
       currentOffset = chunkEndOffset;
@@ -1574,7 +1617,17 @@ class SafeScreenPaginator {
       currentBudget = maxPageHeight;
     }
 
-    if (parts.isNotEmpty) return parts;
+    if (parts.isNotEmpty) {
+      if (consumedRawChars < totalBlockTextLen) {
+        final last = parts.removeLast();
+        parts.add(_BlockPart(
+          html: last.html,
+          height: last.height,
+          charLength: last.charLength + (totalBlockTextLen - consumedRawChars),
+        ));
+      }
+      return parts;
+    }
     final fallbackBrCount = node.querySelectorAll('br').length;
     final fallbackLines = math.max(1, fallbackBrCount > 0 ? fallbackBrCount + 1 : 1);
     return [

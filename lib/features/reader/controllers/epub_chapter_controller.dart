@@ -469,11 +469,11 @@ class EpubChapterController extends ChangeNotifier {
       }
 
       _stampProseMarkers(doc.body, rules);
+      HyphenationHelper.injectIndentTagsInDom(doc.body ?? doc.documentElement, cssRules: rules);
 
       final plainText = DomTextUtils.extractPlainText(doc.body ?? doc.documentElement);
       final spans = splitIntoSentences(plainText);
-      final defragmentedHtml = doc.body?.innerHtml ?? content;
-      final contentWithIndent = HyphenationHelper.injectIndentTags(defragmentedHtml, cssRules: rules);
+      final contentWithIndent = doc.body?.innerHtml ?? content;
 
       final bodyAttrs = (doc.body != null && doc.body!.attributes.isNotEmpty)
           ? ' ${doc.body!.attributes.entries.map((e) => '${e.key}="${e.value}"').join(' ')}'

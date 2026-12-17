@@ -513,10 +513,10 @@ class TxtChapterController extends ChangeNotifier {
 
       final doc = html_parser.parse(content);
       HtmlDefragmenter.defragmentDocument(doc);
+      HyphenationHelper.injectIndentTagsInDom(doc.body ?? doc.documentElement);
       final plainText = DomTextUtils.extractPlainText(doc.body ?? doc.documentElement);
       final spans = splitIntoSentences(plainText);
-      final defragmentedHtml = doc.body?.innerHtml ?? content;
-      final contentWithIndent = HyphenationHelper.injectIndentTags(defragmentedHtml);
+      final contentWithIndent = doc.body?.innerHtml ?? content;
       final chunkResult = DomChunker.split(contentWithIndent);
 
       result[index] = ParsedChapterArtifact(

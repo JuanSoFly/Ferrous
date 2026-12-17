@@ -102,7 +102,9 @@ NormalizedTextMap buildNormalizedTextMap(String raw) {
     }
 
     buffer.write(ch);
-    map.add(i);
+    for (var k = 0; k < codeUnitLen; k++) {
+      map.add(i + k);
+    }
     runeToCodeUnit.add(currentCodeUnitOffset);
     inWhitespace = false;
     i += codeUnitLen;

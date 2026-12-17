@@ -4,6 +4,7 @@ import 'package:ferrous/src/rust/api/pdf.dart';
 import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
 import 'package:ferrous/data/services/tts_service.dart';
+import 'package:ferrous/core/utils/normalized_text_map.dart';
 import 'package:ferrous/core/utils/sentence_utils.dart';
 import 'pdf_page_controller.dart';
 import 'pdf_document_text.dart';
@@ -67,11 +68,30 @@ class PdfTtsController extends ChangeNotifier {
     if (wordStart != null && wordEnd != null && wordEnd > wordStart) {
       final sanitized = pageController.sanitizedTextCache[_speakingPage];
       final bounds = pageController.pageCharBoundsCache[_speakingPage];
+      final normMap = _currentSentenceNormMap;
       if (sanitized != null && bounds != null) {
         final sentenceOffset = _currentSentence!.pageCleanStartOffset;
-        final cleanStart = sentenceOffset + wordStart;
-        final cleanEnd = sentenceOffset + wordEnd;
-        final wordRects = _computeSentenceRectsFromCleanOffsets(bounds, sanitized.cleanToPdfMap, cleanStart, cleanEnd);
+        int cleanStart;
+        int cleanEnd;
+        if (normMap != null && normMap.isNotEmpty) {
+          final rawRange = normMap.rawRange(wordStart, wordEnd);
+          if (rawRange != null) {
+            cleanStart = sentenceOffset + rawRange.start;
+            cleanEnd = sentenceOffset + rawRange.end;
+          } else {
+            cleanStart = sentenceOffset + wordStart;
+            cleanEnd = sentenceOffset + wordEnd;
+          }
+        } else {
+          cleanStart = sentenceOffset + wordStart;
+          cleanEnd = sentenceOffset + wordEnd;
+        }
+        final wordRects = _computeSentenceRectsFromCleanOffsets(
+          bounds,
+          sanitized.cleanToPdfMap,
+          cleanStart,
+          cleanEnd,
+        );
         if (wordRects.isNotEmpty) {
           _ttsHighlightRects = wordRects;
           highlightRectsNotifier.value = wordRects;
@@ -105,6 +125,7 @@ class PdfTtsController extends ChangeNotifier {
   int _speakingPage = -1;
   int _speakingSentenceIndex = -1;
   PdfSentence? _currentSentence;
+  NormalizedTextMap? _currentSentenceNormMap;
   List<PdfTextRect> _ttsHighlightRects = const [];
   final ValueNotifier<List<PdfTextRect>> highlightRectsNotifier =
       ValueNotifier<List<PdfTextRect>>(const []);
@@ -194,8 +215,10 @@ class PdfTtsController extends ChangeNotifier {
         final span = spans[i];
         if (span.start >= cleanText.length || span.end <= span.start) continue;
 
-        final sentenceClean = cleanText.substring(span.start, span.end.clamp(span.start, cleanText.length)).trim();
+        final sentenceRaw = cleanText.substring(span.start, span.end.clamp(span.start, cleanText.length));
+        final sentenceClean = sentenceRaw.trim();
         if (sentenceClean.isEmpty) continue;
+        final leadingTrim = sentenceRaw.length - sentenceRaw.trimLeft().length;
 
         final lineRects = _computeSentenceRectsFromCleanOffsets(bounds, map, span.start, span.end);
 
@@ -204,7 +227,7 @@ class PdfTtsController extends ChangeNotifier {
           sentenceIndex: sentences.length,
           charStart: span.start,
           charEnd: span.end,
-          pageCleanStartOffset: span.start,
+          pageCleanStartOffset: span.start + leadingTrim,
           rawText: sentenceClean,
           cleanText: sentenceClean,
           rects: lineRects,
@@ -477,6 +500,7 @@ class PdfTtsController extends ChangeNotifier {
     _speakingPage = pageIndex;
     _speakingSentenceIndex = targetIndex;
     _currentSentence = sentence;
+    _currentSentenceNormMap = buildNormalizedTextMap(sentence.cleanText);
     _ttsHighlightRects = sentence.rects;
     highlightRectsNotifier.value = sentence.rects;
 
@@ -484,7 +508,10 @@ class PdfTtsController extends ChangeNotifier {
     notifyListeners();
 
     _maybeAutoPanToHighlight(sentence);
-    await _ttsService.speak(sentence.cleanText);
+    final speakText = _currentSentenceNormMap!.normalized.isNotEmpty
+        ? _currentSentenceNormMap!.normalized
+        : sentence.cleanText;
+    await _ttsService.speak(speakText);
   }
 
   void _handleTtsFinished() {
@@ -577,6 +604,7 @@ class PdfTtsController extends ChangeNotifier {
     _playbackGeneration++;
     _isSessionActive = false;
     saveCurrentTtsSentence();
+    _currentSentenceNormMap = null;
     _ttsHighlightRects = const [];
     highlightRectsNotifier.value = const [];
     await _ttsService.stop();

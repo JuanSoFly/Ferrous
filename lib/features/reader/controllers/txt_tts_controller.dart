@@ -10,6 +10,7 @@ import 'package:ferrous/core/utils/text_offset_resolver.dart';
 import 'package:ferrous/features/reader/html_tts_highlight_helper.dart';
 import 'txt_chapter_controller.dart';
 import 'reader_mode_controller.dart';
+import 'tts_html_highlight_session.dart';
 
 class TxtTtsController extends ChangeNotifier {
   final Book book;
@@ -31,6 +32,9 @@ class TxtTtsController extends ChangeNotifier {
     _lastTtsSection = book.lastTtsSection;
   }
 
+  static const Duration _progressSaveInterval = Duration(seconds: 3);
+
+  bool _disposed = false;
   bool _showTtsControls = false;
   bool _ttsContinuous = true;
   bool _ttsFollowMode = true;
@@ -43,21 +47,19 @@ class TxtTtsController extends ChangeNotifier {
   final GlobalKey _ttsHighlightKey = GlobalKey();
   bool highlightKeyAssigned = false;
 
+  final TtsHtmlHighlightSession _highlightSession = TtsHtmlHighlightSession();
+  final ValueNotifier<TtsHighlightRange?> highlightNotifier =
+      ValueNotifier<TtsHighlightRange?>(null);
+
   int? _speakingChapterIndex;
   int? _lastHighlightStart;
   int? _lastHighlightEnd;
   int? _lastEnsuredStart;
   int? _lastEnsuredEnd;
-  String? _cachedHighlightedHtml;
-  String? _lastHighlightedSourceHtml;
-  int? _lastMatchedDomOffset;
-  int? _lastMatchedSourceHash;
-  int? _lastMatchedChapterIndex;
-  int? _lastMatchedSliceOffset;
-  int? _lastMatchedSentenceStart;
-  int? _lastMatchedChapterRawStart;
-  List<SentenceSpan>? _cachedChapterSentences;
-  int? _cachedChapterSentencesIndex;
+
+  Timer? _progressSaveTimer;
+  Timer? _ensureVisibleRetryTimer;
+  bool _hasUnsavedTtsProgress = false;
 
   late int _lastTtsSentenceStart;
   late int _lastTtsSentenceEnd;
@@ -73,15 +75,49 @@ class TxtTtsController extends ChangeNotifier {
   int? get speakingChapterIndex => _speakingChapterIndex;
   int? get lastHighlightStart => _lastHighlightStart;
   int? get lastHighlightEnd => _lastHighlightEnd;
-  int? get lastMatchedDomOffset => _lastMatchedDomOffset;
+  int? get lastMatchedDomOffset => _highlightSession.lastMatchedDomOffset;
 
   void resetDomCursor() {
-    _lastMatchedDomOffset = null;
-    _lastMatchedSourceHash = null;
-    _lastMatchedChapterIndex = null;
-    _lastMatchedSliceOffset = null;
-    _lastMatchedSentenceStart = null;
-    _lastMatchedChapterRawStart = null;
+    _highlightSession.resetCursor();
+  }
+
+  void _setHighlightRange(int? start, int? end, {int? chapterIndex}) {
+    _lastHighlightStart = start;
+    _lastHighlightEnd = end;
+    _highlightSession.invalidateCache();
+    highlightNotifier.value = (start != null && end != null)
+        ? TtsHighlightRange(
+            chapterIndex: chapterIndex ?? _speakingChapterIndex,
+            start: start,
+            end: end,
+          )
+        : null;
+  }
+
+  void _scheduleProgressSave() {
+    if (_progressSaveTimer != null || _disposed) return;
+    _progressSaveTimer = Timer(_progressSaveInterval, () {
+      _progressSaveTimer = null;
+      flushPendingTtsProgress();
+    });
+  }
+
+  void flushPendingTtsProgress() {
+    _progressSaveTimer?.cancel();
+    _progressSaveTimer = null;
+    if (!_hasUnsavedTtsProgress) return;
+    _hasUnsavedTtsProgress = false;
+
+    final targetSection = _speakingChapterIndex ??
+        (_lastTtsSection >= 0 ? _lastTtsSection : chapterController.currentChapterIndex);
+    unawaited(repository.updateReadingProgress(
+      book.id,
+      sectionIndex: chapterController.currentChapterIndex,
+      totalPages: chapterController.chapters?.length ?? 0,
+      lastTtsSentenceStart: _lastTtsSentenceStart,
+      lastTtsSentenceEnd: _lastTtsSentenceEnd,
+      lastTtsSection: targetSection,
+    ));
   }
 
   void setTtsContinuous(bool value) {
@@ -114,11 +150,9 @@ class TxtTtsController extends ChangeNotifier {
       saveCurrentTtsSentence();
       _isStartingSpeech = false;
       _ttsAdvanceRequestId++;
-      _cachedHighlightedHtml = null;
-      _lastHighlightStart = null;
-      _lastHighlightEnd = null;
       _speakingChapterIndex = null;
-      resetDomCursor();
+      _highlightSession.clear();
+      _setHighlightRange(null, null);
       unawaited(_ttsService.stop());
       return;
     }
@@ -133,19 +167,26 @@ class TxtTtsController extends ChangeNotifier {
   }
 
   void _handleTtsFinished() {
+    flushPendingTtsProgress();
     if (!_ttsContinuous) return;
     unawaited(advanceToNextReadableChapterAndSpeak());
   }
 
   void _handleTtsProgress() {
+    if (_disposed) return;
+
     if (_ttsService.state == TtsState.stopped) {
       if (_isStartingSpeech) return;
-      _cachedHighlightedHtml = null;
-      _lastHighlightStart = null;
-      _lastHighlightEnd = null;
+      flushPendingTtsProgress();
       _speakingChapterIndex = null;
-      resetDomCursor();
+      _highlightSession.clear();
+      _setHighlightRange(null, null);
       notifyListeners();
+      return;
+    }
+
+    if (_ttsService.state == TtsState.paused) {
+      flushPendingTtsProgress();
       return;
     }
 
@@ -182,31 +223,21 @@ class TxtTtsController extends ChangeNotifier {
       return;
     }
 
-    _lastHighlightStart = highlightStart;
-    _lastHighlightEnd = highlightEnd;
-    _cachedHighlightedHtml = null;
-
+    final savedSection = _speakingChapterIndex ?? chapterController.currentChapterIndex;
     _lastTtsSentenceStart = highlightStart;
     _lastTtsSentenceEnd = highlightEnd;
-    _lastTtsSection = chapterController.currentChapterIndex;
+    _lastTtsSection = savedSection;
+    _hasUnsavedTtsProgress = true;
+    _scheduleProgressSave();
 
-    unawaited(repository.updateReadingProgress(
-      book.id,
-      sectionIndex: chapterController.currentChapterIndex,
-      totalPages: chapterController.chapters?.length ?? 0,
-      lastTtsSentenceStart: highlightStart,
-      lastTtsSentenceEnd: highlightEnd,
-      lastTtsSection: chapterController.currentChapterIndex,
-    ));
-
-    notifyListeners();
-    maybeEnsureHighlightVisible();
+    _setHighlightRange(highlightStart, highlightEnd, chapterIndex: savedSection);
   }
 
   Future<void> advanceToNextReadableChapterAndSpeak() async {
+    flushPendingTtsProgress();
     if (chapterController.chapters == null) return;
 
-    final startIndex = chapterController.currentChapterIndex + 1;
+    final startIndex = (_speakingChapterIndex ?? chapterController.currentChapterIndex) + 1;
     if (startIndex >= chapterController.chapters!.length) return;
 
     final requestId = ++_ttsAdvanceRequestId;
@@ -214,30 +245,19 @@ class TxtTtsController extends ChangeNotifier {
     for (var index = startIndex; index < chapterController.chapters!.length; index++) {
       await chapterController.ensureChapterParsed(index);
       await chapterController.loadChapter(index, userInitiated: false);
-      if (requestId != _ttsAdvanceRequestId) return;
+      if (requestId != _ttsAdvanceRequestId || _disposed) return;
 
       final rawText = chapterController.currentPlainText;
       if (rawText.trim().isEmpty) continue;
 
-      // Set up for TTS with raw text starting from beginning
       _speakingChapterIndex = index;
       _ttsRawBaseOffset = 0;
-      resetDomCursor();
+      _highlightSession.clear();
       _ttsNormalizationMap = buildNormalizedTextMap(rawText);
 
       await _ttsService.speak(_ttsNormalizationMap!.normalized);
       return;
     }
-  }
-
-  List<SentenceSpan> _getChapterSentences(int chapterIndex, String chapterText) {
-    if (_cachedChapterSentencesIndex == chapterIndex && _cachedChapterSentences != null) {
-      return _cachedChapterSentences!;
-    }
-    final sentences = splitIntoSentences(chapterText);
-    _cachedChapterSentences = sentences;
-    _cachedChapterSentencesIndex = chapterIndex;
-    return sentences;
   }
 
   String buildTtsHighlightedHtml(
@@ -251,14 +271,11 @@ class TxtTtsController extends ChangeNotifier {
     final highlightEnd = overrideEnd ?? _lastHighlightEnd;
     if (highlightStart == null || highlightEnd == null) return html;
 
-    if (_cachedHighlightedHtml != null && _lastHighlightedSourceHtml == html) {
-      return _cachedHighlightedHtml!;
-    }
-
     final effectiveChapter = _speakingChapterIndex ?? chapterController.currentChapterIndex;
-    final chapterText = (effectiveChapter >= 0 && effectiveChapter < chapterController.allChapterPlainTexts.length)
-        ? chapterController.allChapterPlainTexts[effectiveChapter]
-        : chapterController.currentPlainText;
+    final chapterText =
+        (effectiveChapter >= 0 && effectiveChapter < chapterController.allChapterPlainTexts.length)
+            ? chapterController.allChapterPlainTexts[effectiveChapter]
+            : chapterController.currentPlainText;
 
     final rawWordStart = chapterRawStart ?? _lastHighlightStart ?? highlightStart;
     final rawWordEnd = chapterRawEnd ?? _lastHighlightEnd ?? highlightEnd;
@@ -267,92 +284,17 @@ class TxtTtsController extends ChangeNotifier {
         ? (chapterRawStart - overrideStart)
         : 0;
 
-    final sentences = _getChapterSentences(effectiveChapter, chapterText);
-    final sentenceSpan = sentenceForOffset(sentences, rawWordStart);
-
-    String? sentenceText;
-    int? sentenceLocalStart;
-    int? sentenceLocalEnd;
-    int? wordOffsetInSentence;
-
-    if (sentenceSpan != null) {
-      final safeStart = sentenceSpan.start.clamp(0, chapterText.length);
-      final safeEnd = sentenceSpan.end.clamp(safeStart, chapterText.length);
-      sentenceText = chapterText.substring(safeStart, safeEnd);
-      sentenceLocalStart = sentenceSpan.start - sliceStartOffset;
-      sentenceLocalEnd = sentenceSpan.end - sliceStartOffset;
-      wordOffsetInSentence = (rawWordStart - sentenceSpan.start).clamp(0, sentenceSpan.end - sentenceSpan.start);
-    }
-
-    final sourceHash = html.hashCode;
-    final chapterChanged = _lastMatchedChapterIndex != effectiveChapter;
-    final sliceChanged = _lastMatchedSliceOffset != sliceStartOffset;
-    final hashChanged = _lastMatchedSourceHash != sourceHash;
-    final backwardSeek = (_lastMatchedChapterRawStart != null && rawWordStart < _lastMatchedChapterRawStart!) ||
-        (_lastMatchedSentenceStart != null && sentenceSpan != null && sentenceSpan.start < _lastMatchedSentenceStart!);
-
-    if (chapterChanged || sliceChanged || hashChanged || backwardSeek) {
-      _lastMatchedDomOffset = null;
-      _lastMatchedSourceHash = sourceHash;
-      _lastMatchedChapterIndex = effectiveChapter;
-      _lastMatchedSliceOffset = sliceStartOffset;
-      _lastMatchedChapterRawStart = rawWordStart;
-      _lastMatchedSentenceStart = sentenceSpan?.start;
-    }
-
-    int? minForwardDomOffset;
-    if (_lastMatchedDomOffset != null) {
-      if (_lastMatchedChapterRawStart != null && rawWordStart > _lastMatchedChapterRawStart!) {
-        minForwardDomOffset = _lastMatchedDomOffset! + 1;
-      } else {
-        minForwardDomOffset = _lastMatchedDomOffset;
-      }
-    }
-
-    final targetWord = HtmlTtsHighlightHelper.resolveExpectedWord(
-      ttsServiceWord: _ttsService.currentWord,
-      chapterPlainText: chapterText,
+    return _highlightSession.buildHighlightedHtml(
+      html: html,
+      chapterIndex: effectiveChapter,
+      chapterText: chapterText,
+      highlightStart: highlightStart,
+      highlightEnd: highlightEnd,
       chapterRawStart: rawWordStart,
       chapterRawEnd: rawWordEnd,
+      sliceStartOffset: sliceStartOffset,
+      ttsServiceWord: _ttsService.currentWord,
     );
-
-    final prevWord = HtmlTtsHighlightHelper.extractPrevWord(
-      chapterText,
-      rawWordStart,
-      sentenceStart: sentenceSpan?.start,
-    );
-    final nextWord = HtmlTtsHighlightHelper.extractNextWord(
-      chapterText,
-      rawWordEnd,
-      sentenceEnd: sentenceSpan?.end,
-    );
-
-    final highlighted = HtmlTtsHighlightHelper.buildHighlightedHtml(
-      html: html,
-      rawStart: highlightStart,
-      rawEnd: highlightEnd,
-      expectedWord: targetWord,
-      prevWord: prevWord,
-      nextWord: nextWord,
-      minForwardDomOffset: minForwardDomOffset,
-      sentenceText: sentenceText,
-      sentenceLocalStart: sentenceLocalStart,
-      sentenceLocalEnd: sentenceLocalEnd,
-      wordOffsetInSentence: wordOffsetInSentence,
-      onMatchedDomOffset: (offset) {
-        if (_lastMatchedDomOffset == null || offset >= _lastMatchedDomOffset!) {
-          _lastMatchedDomOffset = offset;
-          _lastMatchedChapterRawStart = rawWordStart;
-          _lastMatchedChapterIndex = effectiveChapter;
-          _lastMatchedSliceOffset = sliceStartOffset;
-          _lastMatchedSentenceStart = sentenceSpan?.start;
-        }
-      },
-    );
-
-    _lastHighlightedSourceHtml = html;
-    _cachedHighlightedHtml = highlighted;
-    return highlighted;
   }
 
   String resolveTtsText({required ReaderModeController modeController}) {
@@ -380,7 +322,9 @@ class TxtTtsController extends ChangeNotifier {
     if (modeController.isPagedMode) {
       final rawStart = chapterController.activePageStartCharOffset >= 0
           ? chapterController.activePageStartCharOffset
-          : (chapterController.lastReadingSentenceStart >= 0 ? chapterController.lastReadingSentenceStart : 0);
+          : (chapterController.lastReadingSentenceStart >= 0
+              ? chapterController.lastReadingSentenceStart
+              : 0);
       final start = rawStart.clamp(0, rawText.length);
       _ttsRawBaseOffset = start;
       final textToSpeak = rawText.substring(start);
@@ -421,8 +365,10 @@ class TxtTtsController extends ChangeNotifier {
     final tap = position ?? details?.globalPosition;
     if (tap == null) return null;
 
-    final chapterIndex = _findChapterIndexAtTap(tap, modeController: modeController, context: context) ??
-        chapterController.currentChapterIndex.clamp(0, chapterController.allChapterPlainTexts.length - 1);
+    final chapterIndex =
+        _findChapterIndexAtTap(tap, modeController: modeController, context: context) ??
+            chapterController.currentChapterIndex
+                .clamp(0, chapterController.allChapterPlainTexts.length - 1);
 
     final chapterText = chapterController.allChapterPlainTexts[chapterIndex];
     if (chapterText.trim().isEmpty) return null;
@@ -468,7 +414,7 @@ class TxtTtsController extends ChangeNotifier {
     required int offset,
   }) async {
     _speakingChapterIndex = chapterIndex;
-    resetDomCursor();
+    _highlightSession.clear();
     await chapterController.ensureChapterParsed(chapterIndex);
     if (chapterIndex != chapterController.currentChapterIndex) {
       await chapterController.loadChapter(chapterIndex, userInitiated: false);
@@ -483,18 +429,17 @@ class TxtTtsController extends ChangeNotifier {
 
   Future<void> startPlayback({required ReaderModeController modeController}) async {
     _speakingChapterIndex = chapterController.currentChapterIndex;
-    resetDomCursor();
+    _highlightSession.clear();
     await chapterController.ensureChapterParsed(chapterController.currentChapterIndex);
     final text = resolveTtsText(modeController: modeController);
     if (text.trim().isEmpty) return;
 
     final wordEnd = _findWordEnd(chapterController.currentPlainText, _ttsRawBaseOffset);
-    _lastHighlightStart = _ttsRawBaseOffset;
-    _lastHighlightEnd = wordEnd > _ttsRawBaseOffset ? wordEnd : _ttsRawBaseOffset + 1;
-    _cachedHighlightedHtml = null;
+    final initEnd = wordEnd > _ttsRawBaseOffset ? wordEnd : _ttsRawBaseOffset + 1;
 
     _isStartingSpeech = true;
     _showTtsControls = true;
+    _setHighlightRange(_ttsRawBaseOffset, initEnd, chapterIndex: _speakingChapterIndex);
     notifyListeners();
 
     await _ttsService.speak(text);
@@ -503,7 +448,7 @@ class TxtTtsController extends ChangeNotifier {
   Future<void> _speakFromHere(String startText, {int? baseOffset}) async {
     if (startText.trim().isEmpty) return;
     _speakingChapterIndex ??= chapterController.currentChapterIndex;
-    resetDomCursor();
+    _highlightSession.clear();
 
     final map = buildNormalizedTextMap(startText);
     if (map.normalized.isEmpty) return;
@@ -520,18 +465,21 @@ class TxtTtsController extends ChangeNotifier {
     _ttsAdvanceRequestId++;
 
     final wordEnd = _findWordEnd(chapterController.currentPlainText, _ttsRawBaseOffset);
-    _lastHighlightStart = _ttsRawBaseOffset;
-    _lastHighlightEnd = wordEnd > _ttsRawBaseOffset ? wordEnd : _ttsRawBaseOffset + 1;
-    _cachedHighlightedHtml = null;
+    final initEnd = wordEnd > _ttsRawBaseOffset ? wordEnd : _ttsRawBaseOffset + 1;
 
     _isStartingSpeech = true;
     _showTtsControls = true;
+    _setHighlightRange(_ttsRawBaseOffset, initEnd, chapterIndex: _speakingChapterIndex);
     notifyListeners();
 
     await _ttsService.speak(map.normalized);
   }
 
-  int? _findChapterIndexAtTap(Offset globalPosition, {required ReaderModeController modeController, required BuildContext context}) {
+  int? _findChapterIndexAtTap(
+    Offset globalPosition, {
+    required ReaderModeController modeController,
+    required BuildContext context,
+  }) {
     if (modeController.isPagedMode) return chapterController.currentChapterIndex;
     if (chapterController.chapterKeys.isEmpty) return null;
 
@@ -546,7 +494,10 @@ class TxtTtsController extends ChangeNotifier {
     return null;
   }
 
-  ({String rawText, int rawOffset})? _hitTestTextAt(Offset globalPosition, {required BuildContext context}) {
+  ({String rawText, int rawOffset})? _hitTestTextAt(
+    Offset globalPosition, {
+    required BuildContext context,
+  }) {
     final viewId = View.of(context).viewId;
     const offsets = [
       Offset.zero,
@@ -575,13 +526,14 @@ class TxtTtsController extends ChangeNotifier {
   }
 
   void maybeEnsureHighlightVisible() {
-    if (!_ttsFollowMode) return;
+    if (_disposed || !_ttsFollowMode) return;
     if (_lastHighlightStart == null || _lastHighlightEnd == null) return;
     if (_lastEnsuredStart == _lastHighlightStart && _lastEnsuredEnd == _lastHighlightEnd) return;
 
+    _ensureVisibleRetryTimer?.cancel();
     final context = _ttsHighlightKey.currentContext;
     if (context == null) {
-      Future.delayed(const Duration(milliseconds: 50), _retryEnsureVisible);
+      _ensureVisibleRetryTimer = Timer(const Duration(milliseconds: 50), _retryEnsureVisible);
       return;
     }
 
@@ -589,7 +541,8 @@ class TxtTtsController extends ChangeNotifier {
   }
 
   void _retryEnsureVisible() {
-    if (!_ttsFollowMode) return;
+    _ensureVisibleRetryTimer = null;
+    if (_disposed || !_ttsFollowMode) return;
     final retryContext = _ttsHighlightKey.currentContext;
     if (retryContext == null) return;
     _performEnsureVisible(retryContext);
@@ -598,75 +551,79 @@ class TxtTtsController extends ChangeNotifier {
   void _performEnsureVisible(BuildContext context) {
     _lastEnsuredStart = _lastHighlightStart;
     _lastEnsuredEnd = _lastHighlightEnd;
-
-    Scrollable.ensureVisible(
-      context,
-      duration: const Duration(milliseconds: 150),
-      curve: Curves.easeOut,
-      alignment: 0.5,
-    );
+    TtsHtmlHighlightSession.ensureHighlightVisibleIfOutsideBand(context);
   }
 
   void saveCurrentTtsSentence() {
+    _progressSaveTimer?.cancel();
+    _progressSaveTimer = null;
+
+    final targetSection = _speakingChapterIndex ??
+        (_lastTtsSection >= 0 ? _lastTtsSection : chapterController.currentChapterIndex);
     final wordStart = _ttsService.currentWordStart;
     final wordEnd = _ttsService.currentWordEnd;
-    if (wordStart == null || wordEnd == null) return;
-    if (chapterController.currentPlainText.trim().isEmpty) return;
-
     final map = _ttsNormalizationMap;
-    if (map == null || map.normalizedToRaw.isEmpty) return;
 
-    final maxIdx = map.normalizedToRaw.length;
-    final clampedStart = wordStart.clamp(0, maxIdx - 1);
-    final clampedEnd = wordEnd.clamp(0, maxIdx);
-    if (clampedEnd <= clampedStart) return;
+    if (wordStart != null &&
+        wordEnd != null &&
+        map != null &&
+        map.normalizedToRaw.isNotEmpty) {
+      final maxIdx = map.normalizedToRaw.length;
+      final clampedStart = wordStart.clamp(0, maxIdx - 1);
+      final clampedEnd = wordEnd.clamp(0, maxIdx);
+      if (clampedEnd > clampedStart) {
+        final rawWordStart = map.normalizedToRaw[clampedStart];
+        final rawWordEnd = map.normalizedToRaw[clampedEnd - 1] + 1;
 
-    final rawWordStart = map.normalizedToRaw[clampedStart];
-    final rawWordEnd = map.normalizedToRaw[clampedEnd - 1] + 1;
+        _lastTtsSentenceStart = _ttsRawBaseOffset + rawWordStart;
+        _lastTtsSentenceEnd = _ttsRawBaseOffset + rawWordEnd;
+        _lastTtsSection = targetSection;
+        _hasUnsavedTtsProgress = true;
+      }
+    }
 
-    final absoluteStart = _ttsRawBaseOffset + rawWordStart;
-    final absoluteEnd = _ttsRawBaseOffset + rawWordEnd;
-
-    _lastTtsSentenceStart = absoluteStart;
-    _lastTtsSentenceEnd = absoluteEnd;
-    _lastTtsSection = chapterController.currentChapterIndex;
+    if (!_hasUnsavedTtsProgress) return;
+    _hasUnsavedTtsProgress = false;
 
     unawaited(repository.updateReadingProgress(
       book.id,
       sectionIndex: chapterController.currentChapterIndex,
       totalPages: chapterController.chapters?.length ?? 0,
-      lastTtsSentenceStart: absoluteStart,
-      lastTtsSentenceEnd: absoluteEnd,
-      lastTtsSection: chapterController.currentChapterIndex,
+      lastTtsSentenceStart: _lastTtsSentenceStart,
+      lastTtsSentenceEnd: _lastTtsSentenceEnd,
+      lastTtsSection: _lastTtsSection >= 0 ? _lastTtsSection : targetSection,
     ));
   }
 
   void clearHighlight() {
-    _cachedHighlightedHtml = null;
-    _lastHighlightStart = null;
-    _lastHighlightEnd = null;
+    flushPendingTtsProgress();
     _speakingChapterIndex = null;
-    resetDomCursor();
+    _highlightSession.clear();
+    _setHighlightRange(null, null);
     notifyListeners();
   }
 
   void closeTtsControls() {
+    saveCurrentTtsSentence();
     _ttsAdvanceRequestId++;
     _isStartingSpeech = false;
     _showTtsControls = false;
-    _cachedHighlightedHtml = null;
-    _lastHighlightStart = null;
-    _lastHighlightEnd = null;
     _speakingChapterIndex = null;
-    resetDomCursor();
+    _highlightSession.clear();
+    _setHighlightRange(null, null);
     notifyListeners();
   }
 
   @override
   void dispose() {
+    _disposed = true;
+    _ensureVisibleRetryTimer?.cancel();
+    flushPendingTtsProgress();
+    _progressSaveTimer?.cancel();
     _ttsService.setOnFinished(null);
     _ttsService.removeListener(_handleTtsProgress);
     unawaited(_ttsService.stop());
+    highlightNotifier.dispose();
     super.dispose();
   }
 }

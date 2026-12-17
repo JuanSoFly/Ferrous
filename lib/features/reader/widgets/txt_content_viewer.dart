@@ -47,6 +47,9 @@ class TxtContentViewer extends StatefulWidget {
 
 class _TxtContentViewerState extends State<TxtContentViewer> {
   static final Map<String, String> _chunkCache = {};
+  String? _lastSliceCacheKey;
+  String? _lastSliceRawHtml;
+  String? _lastFormattedSliceHtml;
 
   String _formatContinuousChunkHtml(
     String rawChunk, {
@@ -82,8 +85,19 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
     required List<Annotation> annotations,
   }) {
     if (widget.pageSlice != null) {
-      return PagedHtmlStyleContract.applyPagedStyles(
-        widget.pageSlice!.html,
+      final slice = widget.pageSlice!;
+      final key =
+          '${slice.pageIndex}:${slice.startCharOffset}:${slice.endCharOffset}:'
+          '${slice.html.length}:${slice.html.hashCode}:'
+          '${themeConfig.paragraphSpacing.toStringAsFixed(1)}:${themeConfig.textAlign}:'
+          '${themeConfig.fontSize.toStringAsFixed(1)}:${themeConfig.lineHeight.toStringAsFixed(2)}:${themeConfig.fontFamily}';
+      if (key == _lastSliceCacheKey &&
+          _lastSliceRawHtml == slice.html &&
+          _lastFormattedSliceHtml != null) {
+        return _lastFormattedSliceHtml!;
+      }
+      final formatted = PagedHtmlStyleContract.applyPagedStyles(
+        slice.html,
         usePublisherStyles: false,
         paragraphSpacing: themeConfig.paragraphSpacing,
         textAlign: themeConfig.textAlign,
@@ -91,6 +105,10 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
         lineHeight: themeConfig.lineHeight,
         fontFamily: themeConfig.fontFamily,
       );
+      _lastSliceCacheKey = key;
+      _lastSliceRawHtml = slice.html;
+      _lastFormattedSliceHtml = formatted;
+      return formatted;
     }
 
     final bookId = widget.chapterController.book.id;
@@ -420,7 +438,10 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
     );
 
     return ListenableBuilder(
-      listenable: widget.ttsController,
+      listenable: Listenable.merge([
+        widget.ttsController,
+        widget.ttsController.highlightNotifier,
+      ]),
       child: staticChild,
       builder: (context, child) {
         final isSpeakingChapter =
@@ -444,29 +465,27 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
         final highlightStart = widget.ttsController.lastHighlightStart!;
         final highlightEnd = widget.ttsController.lastHighlightEnd ?? highlightStart;
 
-        // Paged mode: single slice TTS highlight
+        // Paged mode: inject <tts-highlight> directly on the cached formatted slice HTML
         if (widget.pageSlice != null) {
           final slice = widget.pageSlice!;
           if (highlightStart >= slice.startCharOffset && highlightStart < slice.endCharOffset) {
-            final sliceCharLen = (slice.endCharOffset - slice.startCharOffset).clamp(0, double.maxFinite.toInt());
+            final sliceCharLen =
+                (slice.endCharOffset - slice.startCharOffset).clamp(0, double.maxFinite.toInt());
             final localStart = (highlightStart - slice.startCharOffset).clamp(0, sliceCharLen);
             final localEnd = (highlightEnd - slice.startCharOffset).clamp(localStart, sliceCharLen);
 
-            var sliceHtml = widget.ttsController.buildTtsHighlightedHtml(
+            final formattedSlice = _formatChunk(
               slice.html,
+              0,
+              themeConfig: themeConfig,
+              annotations: chapterAnnotations,
+            );
+            final sliceHtml = widget.ttsController.buildTtsHighlightedHtml(
+              formattedSlice,
               overrideStart: localStart,
               overrideEnd: localEnd,
               chapterRawStart: highlightStart,
               chapterRawEnd: highlightEnd,
-            );
-            sliceHtml = PagedHtmlStyleContract.applyPagedStyles(
-              sliceHtml,
-              usePublisherStyles: false,
-              paragraphSpacing: themeConfig.paragraphSpacing,
-              textAlign: themeConfig.textAlign,
-              fontSize: themeConfig.fontSize,
-              lineHeight: themeConfig.lineHeight,
-              fontFamily: themeConfig.fontFamily,
             );
             WidgetsBinding.instance.addPostFrameCallback((_) {
               widget.ttsController.maybeEnsureHighlightVisible();
@@ -490,41 +509,38 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
         int activeChunkIndex = 0;
         for (var i = 0; i < chunkOffsets.length; i++) {
           final start = chunkOffsets[i];
-          final nextStart = (i + 1 < chunkOffsets.length) ? chunkOffsets[i + 1] : double.maxFinite.toInt();
+          final nextStart =
+              (i + 1 < chunkOffsets.length) ? chunkOffsets[i + 1] : double.maxFinite.toInt();
           if (highlightStart >= start && highlightStart < nextStart) {
             activeChunkIndex = i;
             break;
           }
         }
 
-        final chunkStartOffset = chunkOffsets.length > activeChunkIndex ? chunkOffsets[activeChunkIndex] : 0;
-        final localStart = highlightStart - chunkStartOffset;
-        final localEnd = highlightEnd - chunkStartOffset;
+        final chunkStartOffset =
+            chunkOffsets.length > activeChunkIndex ? chunkOffsets[activeChunkIndex] : 0;
+        final localStart = (highlightStart - chunkStartOffset).clamp(0, double.maxFinite.toInt());
+        final localEnd =
+            (highlightEnd - chunkStartOffset).clamp(localStart, double.maxFinite.toInt());
 
         final ttsChunks = <String>[];
         for (var i = 0; i < baseChunks.length; i++) {
+          final formattedChunk = _formatChunk(
+            baseChunks[i],
+            i,
+            themeConfig: themeConfig,
+            annotations: chapterAnnotations,
+          );
           if (i == activeChunkIndex) {
-            var chunk = widget.ttsController.buildTtsHighlightedHtml(
-              baseChunks[i],
+            ttsChunks.add(widget.ttsController.buildTtsHighlightedHtml(
+              formattedChunk,
               overrideStart: localStart,
               overrideEnd: localEnd,
               chapterRawStart: highlightStart,
               chapterRawEnd: highlightEnd,
-            );
-            chunk = _formatContinuousChunkHtml(
-              chunk,
-              hyphenation: themeConfig.hyphenation,
-              paragraphIndent: themeConfig.paragraphIndent,
-              annotations: chapterAnnotations,
-            );
-            ttsChunks.add(chunk);
-          } else {
-            ttsChunks.add(_formatChunk(
-              baseChunks[i],
-              i,
-              themeConfig: themeConfig,
-              annotations: chapterAnnotations,
             ));
+          } else {
+            ttsChunks.add(formattedChunk);
           }
         }
 

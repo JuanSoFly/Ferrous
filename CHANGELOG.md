@@ -1,3 +1,10 @@
+## [1.4.8-alpha.1] - 2026-12-17
+
+### Improved
+- **Smoother read-aloud (Text-to-Speech) experience.** Sped up and stabilized read-aloud playback, sentence highlighting, and page turning across EPUB, MOBI, TXT, HTML, and PDF books.
+- **More accurate sentence highlighting.** Fixed cases where the highlighted text could drift or miss the spoken sentence, especially around special formatting or hyphenated words.
+- **Better page layout and scrolling.** Improved how pages are split and displayed in EPUB, MOBI, and TXT books so reading and jumping between pages feels smoother.
+
 ## [1.4.7] - 2026-12-13
 
 ### Added

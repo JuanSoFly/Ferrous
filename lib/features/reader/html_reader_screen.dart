@@ -195,8 +195,8 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
       final rawHtml = await loadContent(resolved.path);
       final html = HyphenationHelper.injectIndentTags(rawHtml);
 
-      // Run expensive text processing in background isolates
-      final plainTextFuture = compute(_htmlToPlainTextStatic, rawHtml);
+      // Run expensive text processing in background isolates on the post-indent HTML baseline
+      final plainTextFuture = compute(_htmlToPlainTextStatic, html);
       final sentenceSpansFuture = plainTextFuture.then(
         (plainText) => compute(splitIntoSentences, plainText),
       );
@@ -1246,7 +1246,10 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
             final staticChild = wrapWithCover(buildHtmlWidget(displayContent));
 
             return ListenableBuilder(
-              listenable: _ttsController,
+              listenable: Listenable.merge([
+                _ttsController,
+                _ttsController.highlightNotifier,
+              ]),
               child: staticChild,
               builder: (context, child) {
                 final isTtsActive = _ttsController.showTtsControls ||
@@ -1258,10 +1261,7 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                 }
 
                 _ttsController.highlightKeyAssigned = false;
-                final content = _ttsController.buildTtsHighlightedHtml(baseHtml);
-                final highlightedDisplay = bookAnnotations.isNotEmpty
-                    ? AnnotationHighlightHelper.applyHighlights(content, bookAnnotations)
-                    : content;
+                final highlightedDisplay = _ttsController.buildTtsHighlightedHtml(displayContent);
                 WidgetsBinding.instance.addPostFrameCallback((_) {
                   _ttsController.maybeEnsureHighlightVisible();
                 });
