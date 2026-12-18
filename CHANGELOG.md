@@ -1,3 +1,11 @@
+## [1.4.8-alpha.3] - 2026-12-18
+
+### Improved
+- **Smoother continuous scrolling and page turning.** Refined how pages and chapters load and scroll across EPUB, MOBI, TXT, and PDF books for a steadier reading experience.
+- **More reliable floating reading bubbles.** Improved how floating bubbles behave and stay responsive when switching between books or apps.
+- **Better read-aloud and hyphenation handling.** Polished read-aloud playback and word hyphenation across supported book formats.
+- **Cleaner DOCX and MOBI book loading.** Improved how DOCX and MOBI files are processed when opening books.
+
 ## [1.4.8-alpha.2] - 2026-12-17
 
 ### Added

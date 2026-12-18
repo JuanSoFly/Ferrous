@@ -31,6 +31,8 @@ class TxtContentViewer extends StatefulWidget {
   final TxtTtsController ttsController;
   final PageSlice? pageSlice;
   final bool useChunkKeys;
+  final int? singleChunkIndex;
+  final String? singleChunkHtml;
 
   const TxtContentViewer({
     super.key,
@@ -40,6 +42,8 @@ class TxtContentViewer extends StatefulWidget {
     required this.ttsController,
     this.pageSlice,
     this.useChunkKeys = false,
+    this.singleChunkIndex,
+    this.singleChunkHtml,
   });
 
   @override
@@ -62,19 +66,14 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
         ? AnnotationHighlightHelper.applyHighlights(rawChunk, annotations)
         : rawChunk;
 
-    if (hyphenation || paragraphIndent) {
-      processed = HyphenationHelper.processHtmlAndIndent(
-        processed,
-        applyHyphenation: hyphenation,
-        applyIndent: paragraphIndent,
-      );
-    } else {
-      processed = HyphenationHelper.processHtmlAndIndent(
-        processed,
-        applyHyphenation: false,
-        applyIndent: false,
-      );
-    }
+    final isParsed = widget.chapterController.isChapterParsed(widget.chapterIndex);
+    processed = HyphenationHelper.processHtmlAndIndent(
+      processed,
+      applyHyphenation: hyphenation,
+      applyIndent: paragraphIndent,
+      alreadyDefragmented: true,
+      alreadyIndentTagged: isParsed,
+    );
 
     return processed;
   }
@@ -113,11 +112,12 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
     }
 
     final bookId = widget.chapterController.book.id;
+    final isParsed = widget.chapterController.isChapterParsed(widget.chapterIndex);
     final annotationSig = annotations.isEmpty
         ? '0'
         : annotations.map((a) => '${a.id}:${a.color}').join(',');
     final key =
-        '$bookId:${widget.chapterIndex}:$chunkIndex:${themeConfig.hyphenation}:${themeConfig.paragraphIndent}:$annotationSig';
+        '$bookId:${widget.chapterIndex}:$chunkIndex:$isParsed:${themeConfig.hyphenation}:${themeConfig.paragraphIndent}:$annotationSig';
 
     final cached = _chunkCache[key];
     if (cached != null) return cached;
@@ -154,6 +154,28 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
     required ReaderThemeConfig themeConfig,
     List<Annotation> annotations = const [],
   }) {
+    if (widget.singleChunkIndex != null && widget.pageSlice == null) {
+      final chunkIdx = widget.singleChunkIndex!;
+      final rawChunk = widget.singleChunkHtml ??
+          (() {
+            final all = _getChapterChunks();
+            return (chunkIdx >= 0 && chunkIdx < all.length) ? all[chunkIdx] : widget.htmlContent;
+          })();
+      final formatted = _formatChunk(
+        rawChunk,
+        chunkIdx,
+        themeConfig: themeConfig,
+        annotations: annotations,
+      );
+      return _buildHtmlWidget(
+        [formatted],
+        chunkIndices: [chunkIdx],
+        extensions: extensions,
+        horizontalMargin: horizontalMargin,
+        themeConfig: themeConfig,
+      );
+    }
+
     final baseChunks = _getChapterChunks();
     final displayChunks = <String>[];
     for (int i = 0; i < baseChunks.length; i++) {
@@ -175,6 +197,7 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
 
   Widget _buildHtmlWidget(
     List<String> chunks, {
+    List<int>? chunkIndices,
     required List<HtmlExtension> extensions,
     required double horizontalMargin,
     required ReaderThemeConfig themeConfig,
@@ -213,50 +236,62 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
       color: effectiveTextColor,
     );
 
-    return Padding(
-      key: ValueKey('txt-html-pad-${widget.chapterIndex}'),
-      padding: EdgeInsets.symmetric(horizontal: horizontalMargin),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (int i = 0; i < chunks.length; i++)
-            RepaintBoundary(
-              key: widget.useChunkKeys
-                  ? widget.chapterController.chunkKey(widget.chapterIndex, i)
-                  : ValueKey('txt_chunk_rb_${widget.chapterIndex}_$i'),
-              child: Theme(
-                data: Theme.of(context).copyWith(
-                  textTheme: Theme.of(context).textTheme.copyWith(
-                    bodyMedium: resolvedTextStyle,
-                  ),
-                ),
-                child: DefaultTextStyle(
-                  style: resolvedTextStyle,
-                  child: MediaQuery(
-                    data: MediaQuery.of(context).copyWith(textScaler: TextScaler.noScaling),
-                    child: Html(
-                      key: ValueKey('txt-html-chunk-${widget.chapterIndex}-$i'),
-                      data: chunks[i],
-                      extensions: extensions,
-                      style: PagedHtmlStyleContract.buildHtmlStyleMap(
-                        themeConfig: themeConfig,
-                        fontData: fontData,
-                        boldFontData: boldFontData,
-                        effectiveTextColor: effectiveTextColor,
-                        linkColor: isEInk
-                            ? const Color(0xFF1A1A18)
-                            : Theme.of(context).colorScheme.primary,
-                        isEInk: isEInk,
-                        isPaged: isPaged,
-                        forcePlainParagraphMargin: true,
-                      ),
-                    ),
-                  ),
+    Widget buildChunkWidget(int localIdx) {
+      final actualIdx = (chunkIndices != null && localIdx < chunkIndices.length)
+          ? chunkIndices[localIdx]
+          : localIdx;
+      return RepaintBoundary(
+        key: widget.useChunkKeys
+            ? widget.chapterController.chunkKey(widget.chapterIndex, actualIdx)
+            : ValueKey('txt_chunk_rb_${widget.chapterIndex}_$actualIdx'),
+        child: Theme(
+          data: Theme.of(context).copyWith(
+            textTheme: Theme.of(context).textTheme.copyWith(
+              bodyMedium: resolvedTextStyle,
+            ),
+          ),
+          child: DefaultTextStyle(
+            style: resolvedTextStyle,
+            child: MediaQuery(
+              data: MediaQuery.of(context).copyWith(textScaler: TextScaler.noScaling),
+              child: Html(
+                key: ValueKey('txt-html-chunk-${widget.chapterIndex}-$actualIdx'),
+                data: chunks[localIdx],
+                extensions: extensions,
+                style: PagedHtmlStyleContract.buildHtmlStyleMap(
+                  themeConfig: themeConfig,
+                  fontData: fontData,
+                  boldFontData: boldFontData,
+                  effectiveTextColor: effectiveTextColor,
+                  linkColor: isEInk
+                      ? const Color(0xFF1A1A18)
+                      : Theme.of(context).colorScheme.primary,
+                  isEInk: isEInk,
+                  isPaged: isPaged,
+                  forcePlainParagraphMargin: true,
                 ),
               ),
             ),
-        ],
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      key: ValueKey(
+        widget.singleChunkIndex != null
+            ? 'txt-html-pad-${widget.chapterIndex}-${widget.singleChunkIndex}'
+            : 'txt-html-pad-${widget.chapterIndex}',
       ),
+      padding: EdgeInsets.symmetric(horizontal: horizontalMargin),
+      child: chunks.length == 1
+          ? buildChunkWidget(0)
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (int i = 0; i < chunks.length; i++) buildChunkWidget(i),
+              ],
+            ),
     );
   }
 
@@ -534,6 +569,40 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
         final localStart = (highlightStart - chunkStartOffset).clamp(0, double.maxFinite.toInt());
         final localEnd =
             (highlightEnd - chunkStartOffset).clamp(localStart, double.maxFinite.toInt());
+
+        // Single-chunk virtualized continuous mode: only rebuild the one chunk containing the active TTS word
+        if (widget.singleChunkIndex != null) {
+          final targetIdx = widget.singleChunkIndex!;
+          if (targetIdx != activeChunkIndex) {
+            return child!;
+          }
+          final rawChunk = widget.singleChunkHtml ??
+              (targetIdx < baseChunks.length ? baseChunks[targetIdx] : widget.htmlContent);
+          final formattedChunk = _formatChunk(
+            rawChunk,
+            targetIdx,
+            themeConfig: themeConfig,
+            annotations: chapterAnnotations,
+          );
+          final highlighted = widget.ttsController.buildTtsHighlightedHtml(
+            formattedChunk,
+            overrideStart: localStart,
+            overrideEnd: localEnd,
+            chapterRawStart: highlightStart,
+            chapterRawEnd: highlightEnd,
+            highlightMode: highlightMode,
+          );
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            widget.ttsController.maybeEnsureHighlightVisible();
+          });
+          return _buildHtmlWidget(
+            [highlighted],
+            chunkIndices: [targetIdx],
+            extensions: liveExtensions,
+            horizontalMargin: horizontalMargin,
+            themeConfig: themeConfig,
+          );
+        }
 
         final ttsChunks = <String>[];
         for (var i = 0; i < baseChunks.length; i++) {

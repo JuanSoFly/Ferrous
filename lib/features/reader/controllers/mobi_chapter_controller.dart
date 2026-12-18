@@ -13,7 +13,6 @@ import 'package:ferrous/core/utils/sentence_utils.dart';
 import 'package:html/parser.dart' as html_parser;
 import 'package:html/dom.dart' as dom;
 import 'package:path_provider/path_provider.dart';
-import 'package:ferrous/core/utils/dom_text_utils.dart';
 import 'package:ferrous/features/reader/hyphenation_helper.dart';
 import 'package:ferrous/core/utils/html_defragmenter.dart';
 import 'package:ferrous/core/utils/xml_html_normalizer.dart';
@@ -55,6 +54,60 @@ class ParsedMobiBook {
   });
 }
 
+class _ParsedMobiChapterArtifact {
+  final String title;
+  final String fullDocumentHtml;
+  final String plainText;
+  final List<SentenceSpan> sentenceSpans;
+  final List<String> chunks;
+  final List<int> chunkOffsets;
+  final String cssStr;
+  final Map<String, ResolvedCssRule> cssRules;
+
+  const _ParsedMobiChapterArtifact({
+    required this.title,
+    required this.fullDocumentHtml,
+    required this.plainText,
+    required this.sentenceSpans,
+    required this.chunks,
+    required this.chunkOffsets,
+    required this.cssStr,
+    required this.cssRules,
+  });
+}
+
+class _MobiStage1Params {
+  final List<rust_mobi.MobiChapter> rawChapters;
+  final int targetChapter;
+  const _MobiStage1Params({
+    required this.rawChapters,
+    required this.targetChapter,
+  });
+}
+
+class _MobiStage1Result {
+  final List<MobiChapterInfo> chapters;
+  final List<String> rawHtmls;
+  final int parsedTargetIndex;
+  final _ParsedMobiChapterArtifact parsedTarget;
+
+  const _MobiStage1Result({
+    required this.chapters,
+    required this.rawHtmls,
+    required this.parsedTargetIndex,
+    required this.parsedTarget,
+  });
+}
+
+class _MobiBatchParseParams {
+  final Map<int, ({String rawHtml, String title})> items;
+  final bool computeSentences;
+  const _MobiBatchParseParams({
+    required this.items,
+    this.computeSentences = false,
+  });
+}
+
 class MobiChapterController extends ChangeNotifier {
   final Book book;
   final BookRepository repository;
@@ -64,16 +117,17 @@ class MobiChapterController extends ChangeNotifier {
     required this.book,
     required this.repository,
     this.previewJump,
-  }) : _scrollController = ScrollController(
-         initialScrollOffset: (previewJump == null &&
-                 book.readingMode == ReadingMode.verticalContinuous &&
-                 book.scrollPosition.isFinite &&
-                 book.scrollPosition > 0)
-             ? book.scrollPosition
-             : 0.0,
-       );
+  }) : _scrollController = ScrollController(initialScrollOffset: 0.0),
+       _lastReadingSentenceStart = book.lastReadingSentenceStart,
+       _lastReadingSentenceEnd = book.lastReadingSentenceEnd,
+       _lastScrollPosition = book.scrollPosition;
 
   List<MobiChapterInfo>? _chapters;
+  List<String> _rawChapterHtmls = const [];
+  List<bool> _parsedChapterFlags = const [];
+  final Set<int> _inFlightChapterParses = {};
+  int _backgroundParseEpoch = 0;
+
   List<String> _allChapterContents = const [];
   List<String> _allChapterPlainTexts = const [];
   List<List<SentenceSpan>> _allChapterSentenceSpans = const [];
@@ -91,6 +145,10 @@ class MobiChapterController extends ChangeNotifier {
 
   ScrollController _scrollController;
   int _scrollEpoch = 0;
+  int _continuousAnchorChapter = 0;
+  int _continuousAnchorChunk = 0;
+  bool _isCenteredContinuousActive = false;
+  ContinuousChunkPlan? _cachedChunkPlan;
   bool _isTransitioningMode = false;
   double _chapterProgress = 0.0;
   final Map<int, double> _chapterHeights = {};
@@ -132,9 +190,9 @@ class MobiChapterController extends ChangeNotifier {
       ContinuousScrollHelper.topReadingAnchorOffset(viewportHeight);
 
   // Trackers from book model
-  late int _lastReadingSentenceStart;
-  late int _lastReadingSentenceEnd;
-  late double _lastScrollPosition;
+  int _lastReadingSentenceStart;
+  int _lastReadingSentenceEnd;
+  double _lastScrollPosition;
 
   // Getters
   List<MobiChapterInfo>? get chapters => _chapters;
@@ -155,11 +213,85 @@ class MobiChapterController extends ChangeNotifier {
   int get currentChapterIndex => _currentChapterIndex;
   String? get currentContent => _currentContent;
   String get currentPlainText => _currentPlainText;
-  List<SentenceSpan> get sentenceSpans => _sentenceSpans;
+  List<SentenceSpan> get sentenceSpans {
+    if (_sentenceSpans.isEmpty && _currentPlainText.isNotEmpty) {
+      return getSentenceSpansForChapter(_currentChapterIndex);
+    }
+    return _sentenceSpans;
+  }
   bool get isLoading => _isLoading;
   String? get error => _error;
   ScrollController get scrollController => _scrollController;
   int get scrollEpoch => _scrollEpoch;
+  int get continuousAnchorChapter => _continuousAnchorChapter;
+  int get continuousAnchorChunk => _continuousAnchorChunk;
+  bool get isCenteredContinuousActive => _isCenteredContinuousActive;
+
+  void setCenteredContinuousActive(bool active) {
+    _isCenteredContinuousActive = active;
+  }
+
+  void _invalidateChunkPlan() {
+    _cachedChunkPlan = null;
+  }
+
+  ContinuousChunkPlan get continuousChunkPlan {
+    final existing = _cachedChunkPlan;
+    if (existing != null) return existing;
+    final chapterCount = _chapters?.length ?? _allChapterContents.length;
+    final counts = List<int>.generate(chapterCount, (i) {
+      if (i < _allChapterChunks.length && _allChapterChunks[i].isNotEmpty) {
+        return _allChapterChunks[i].length;
+      }
+      return 1;
+    }, growable: false);
+    final plan = ContinuousChunkPlan(
+      chapterChunkCounts: counts,
+      anchorChapter: _continuousAnchorChapter,
+      anchorChunk: _continuousAnchorChunk,
+    );
+    _cachedChunkPlan = plan;
+    return plan;
+  }
+
+  bool isChapterParsed(int chapterIndex) {
+    if (chapterIndex < 0 || chapterIndex >= _parsedChapterFlags.length) {
+      return true;
+    }
+    return _parsedChapterFlags[chapterIndex];
+  }
+
+  List<SentenceSpan> getSentenceSpansForChapter(int chapterIndex) {
+    if (chapterIndex < 0 || chapterIndex >= _allChapterSentenceSpans.length) {
+      return const [];
+    }
+    var spans = _allChapterSentenceSpans[chapterIndex];
+    if (spans.isEmpty &&
+        chapterIndex < _allChapterPlainTexts.length &&
+        _allChapterPlainTexts[chapterIndex].isNotEmpty) {
+      spans = splitIntoSentences(_allChapterPlainTexts[chapterIndex]);
+      _allChapterSentenceSpans[chapterIndex] = spans;
+      if (chapterIndex == _currentChapterIndex) {
+        _sentenceSpans = spans;
+      }
+    }
+    return spans;
+  }
+
+  int? findMountedChunkChapterAtGlobalPosition(Offset globalPosition) {
+    for (final entry in _chapterChunkKeys.entries) {
+      for (final key in entry.value) {
+        final box = key.currentContext?.findRenderObject() as RenderBox?;
+        if (box == null || !box.attached || !box.hasSize) continue;
+        final rect = box.localToGlobal(Offset.zero) & box.size;
+        if (rect.contains(globalPosition)) {
+          return entry.key;
+        }
+      }
+    }
+    return null;
+  }
+
   bool get isTransitioningMode => _isTransitioningMode;
   bool get isRestoringPosition => _isRestoringPosition;
   bool get isProgrammaticScroll => _isProgrammaticScroll;
@@ -238,17 +370,19 @@ class MobiChapterController extends ChangeNotifier {
         // Fetch chapters from Rust backend
         final rustChapters = await rust_mobi.getMobiChapters(path: resolved.path);
 
-        // Lazily heal author/title in database if book was imported with defaults
+        // Defer metadata healing to post-frame background (avoids 2 blocking full-file reads before Frame 1)
         if (book.author == 'Unknown Author' || book.title.isEmpty) {
-          try {
-            final realTitle = await rust_mobi.getMobiTitle(path: resolved.path);
-            final realAuthor = await rust_mobi.getMobiAuthor(path: resolved.path);
-            final updatedTitle = (realTitle.isNotEmpty && realTitle != 'Unknown Title') ? realTitle : book.title;
-            final updatedAuthor = (realAuthor.isNotEmpty && realAuthor != 'Unknown Author') ? realAuthor : book.author;
-            if (updatedTitle != book.title || updatedAuthor != book.author) {
-              await repository.updateBook(book.copyWith(title: updatedTitle, author: updatedAuthor));
-            }
-          } catch (_) {}
+          unawaited(() async {
+            try {
+              final realTitle = await rust_mobi.getMobiTitle(path: resolved.path);
+              final realAuthor = await rust_mobi.getMobiAuthor(path: resolved.path);
+              final updatedTitle = (realTitle.isNotEmpty && realTitle != 'Unknown Title') ? realTitle : book.title;
+              final updatedAuthor = (realAuthor.isNotEmpty && realAuthor != 'Unknown Author') ? realAuthor : book.author;
+              if (updatedTitle != book.title || updatedAuthor != book.author) {
+                await repository.updateBook(book.copyWith(title: updatedTitle, author: updatedAuthor));
+              }
+            } catch (_) {}
+          }());
         }
 
         // If the book does not have an existing cover file, extract in background
@@ -279,45 +413,70 @@ class MobiChapterController extends ChangeNotifier {
           return;
         }
 
-        // Run CPU-intensive HTML/sentence parsing in isolate
-        final parsedBook = await compute(_parseMobiIsolated, rustChapters);
+        // Stage 1: Parse ONLY targetChapter in background isolate for fast Frame 1
+        final stage1 = await compute(
+          _parseMobiStage1Isolated,
+          _MobiStage1Params(
+            rawChapters: rustChapters,
+            targetChapter: _currentChapterIndex,
+          ),
+        );
 
-        final allKeys = List.generate(parsedBook.chapters.length, (_) => GlobalKey());
+        final total = stage1.chapters.length;
+        final safeIndex = stage1.parsedTargetIndex.clamp(0, total - 1);
+        _currentChapterIndex = safeIndex;
 
-        if (_currentChapterIndex >= parsedBook.chapters.length) {
-          _currentChapterIndex = 0;
-        }
+        _chapters = List<MobiChapterInfo>.from(stage1.chapters);
+        _rawChapterHtmls = List<String>.from(stage1.rawHtmls);
+        _parsedChapterFlags = List<bool>.filled(total, false);
+        _inFlightChapterParses.clear();
 
-        _chapters = parsedBook.chapters;
-        _allChapterContents = parsedBook.contents;
-        _allChapterPlainTexts = parsedBook.plainTexts;
-        _allChapterSentenceSpans = parsedBook.sentenceSpans;
-        _allChapterChunks = parsedBook.chapterChunks;
-        _allChapterChunkOffsets = parsedBook.chapterChunkOffsets;
-        _allChapterCss = parsedBook.chapterCss;
-        _allChapterCssRules = parsedBook.chapterCssRules;
-        _chapterKeys = allKeys;
+        _allChapterContents = List<String>.from(stage1.rawHtmls);
+        _allChapterPlainTexts = List<String>.filled(total, '');
+        _allChapterSentenceSpans = List<List<SentenceSpan>>.filled(total, const []);
+        _allChapterChunks = List<List<String>>.generate(total, (i) => [stage1.rawHtmls[i]]);
+        _allChapterChunkOffsets = List<List<int>>.generate(total, (_) => const [0]);
+        _allChapterCss = List<String>.filled(total, _mobiCss);
+        _allChapterCssRules = List<Map<String, ResolvedCssRule>>.filled(
+          total,
+          stage1.parsedTarget.cssRules,
+        );
+        _chapterKeys = List.generate(total, (_) => GlobalKey());
         _chapterChunkKeys.clear();
-        _currentContent = parsedBook.contents[_currentChapterIndex];
-        _currentPlainText = parsedBook.plainTexts[_currentChapterIndex];
-        _sentenceSpans = parsedBook.sentenceSpans[_currentChapterIndex];
+
+        _applyParsedMobiChapter(safeIndex, stage1.parsedTarget);
+        _currentContent = _allChapterContents[safeIndex];
+        _currentPlainText = _allChapterPlainTexts[safeIndex];
+        _sentenceSpans = getSentenceSpansForChapter(safeIndex);
+
         if (previewJump != null && previewJump!.targetText.isNotEmpty) {
-          final resolved = resolveAnnotationOffset(
+          final resolvedJump = resolveAnnotationOffset(
             _currentPlainText,
             previewJump!.targetOffset,
             previewJump!.targetText,
           );
-          _lastReadingSentenceStart = resolved.start;
-          _lastReadingSentenceEnd = resolved.end;
+          _lastReadingSentenceStart = resolvedJump.start;
+          _lastReadingSentenceEnd = resolvedJump.end;
           _lastScrollPosition = 0.0;
-          book.lastReadingSentenceStart = resolved.start;
-          book.lastReadingSentenceEnd = resolved.end;
+          book.lastReadingSentenceStart = resolvedJump.start;
+          book.lastReadingSentenceEnd = resolvedJump.end;
           book.scrollPosition = 0.0;
         }
         final anchor = _readingAnchorOffset();
         _chapterProgress = anchor >= 0 ? _fractionForTextOffset(_currentChapterIndex, anchor) : 0.0;
+
+        _continuousAnchorChapter = safeIndex;
+        _continuousAnchorChunk = ContinuousChunkPlan.findChunkIndexForCharOffset(
+          _allChapterChunkOffsets[safeIndex],
+          anchor >= 0 ? anchor : 0,
+        );
+        _invalidateChunkPlan();
+
         _isLoading = false;
         notifyListeners();
+
+        // Stage 2: warm adjacent chapters first, then remaining chapters in background batches
+        _scheduleBackgroundMobiParsing(safeIndex);
       } catch (e, stack) {
         DiagnosticLogger.instance.logError('MOBI', e, stack);
         _error = e.toString();
@@ -325,6 +484,282 @@ class MobiChapterController extends ChangeNotifier {
         notifyListeners();
       }
     }, metadata: {'book_id': book.id});
+  }
+
+  static const String _mobiCss =
+      '.ferrous-attribution { text-align: right; font-style: italic; margin-right: 2em; margin-bottom: 1em; }\n'
+      '.ferrous-blockquote { margin-left: 2em; margin-right: 2em; font-style: italic; }';
+
+  void _applyParsedMobiChapter(int index, _ParsedMobiChapterArtifact artifact) {
+    if (index < 0 || index >= _allChapterContents.length) return;
+    if (_chapters != null && index < _chapters!.length && artifact.title.isNotEmpty) {
+      _chapters![index] = MobiChapterInfo(title: artifact.title);
+    }
+    _parsedChapterFlags[index] = true;
+    _allChapterContents[index] = artifact.fullDocumentHtml;
+    _allChapterPlainTexts[index] = artifact.plainText;
+    _allChapterSentenceSpans[index] = artifact.sentenceSpans;
+    _allChapterChunks[index] = artifact.chunks;
+    _allChapterChunkOffsets[index] = artifact.chunkOffsets;
+    _allChapterCss[index] = artifact.cssStr;
+    _allChapterCssRules[index] = artifact.cssRules;
+    _invalidateChunkPlan();
+
+    if (index == _currentChapterIndex) {
+      _currentContent = artifact.fullDocumentHtml;
+      _currentPlainText = artifact.plainText;
+      if (artifact.sentenceSpans.isNotEmpty) {
+        _sentenceSpans = artifact.sentenceSpans;
+      }
+    }
+  }
+
+  void ensureChapterPrefetched(int chapterIndex) {
+    final total = _rawChapterHtmls.length;
+    if (total == 0) return;
+    final candidates = <int>[
+      chapterIndex,
+      if (chapterIndex - 1 >= 0) chapterIndex - 1,
+      if (chapterIndex + 1 < total) chapterIndex + 1,
+    ];
+    for (final idx in candidates) {
+      if (!isChapterParsed(idx) && !_inFlightChapterParses.contains(idx)) {
+        unawaited(ensureChapterParsed(idx));
+      }
+    }
+  }
+
+  Future<void> ensureChapterParsed(int index) async {
+    final total = _rawChapterHtmls.length;
+    if (index < 0 || index >= total) return;
+    if (isChapterParsed(index) || _inFlightChapterParses.contains(index)) return;
+    _inFlightChapterParses.add(index);
+
+    try {
+      final parsedMap = await compute(
+        _parseMobiChapterBatchIsolated,
+        _MobiBatchParseParams(
+          items: {
+            index: (
+              rawHtml: _rawChapterHtmls[index],
+              title: (_chapters != null && index < _chapters!.length)
+                  ? (_chapters![index].title ?? '')
+                  : '',
+            ),
+          },
+          computeSentences: index == _currentChapterIndex,
+        ),
+      );
+      final artifact = parsedMap[index];
+      if (artifact != null) {
+        _applyParsedMobiChapter(index, artifact);
+        notifyListeners();
+      }
+    } catch (e) {
+      debugPrint('Failed on-demand MOBI parse for chapter $index: $e');
+    } finally {
+      _inFlightChapterParses.remove(index);
+    }
+  }
+
+  void _scheduleBackgroundMobiParsing(int targetIndex) {
+    final epoch = ++_backgroundParseEpoch;
+    final total = _rawChapterHtmls.length;
+    if (total <= 1) return;
+
+    unawaited(() async {
+      final order = <int>[];
+      if (targetIndex + 1 < total) order.add(targetIndex + 1);
+      if (targetIndex - 1 >= 0) order.add(targetIndex - 1);
+      for (int delta = 2; delta < total; delta++) {
+        if (targetIndex + delta < total) order.add(targetIndex + delta);
+        if (targetIndex - delta >= 0) order.add(targetIndex - delta);
+      }
+
+      const batchSize = 5;
+      for (int i = 0; i < order.length; i += batchSize) {
+        if (i > 0) {
+          await Future.delayed(const Duration(milliseconds: 24));
+        }
+        if (epoch != _backgroundParseEpoch) return;
+
+        final batchItems = <int, ({String rawHtml, String title})>{};
+        final end = math.min(i + batchSize, order.length);
+        for (int j = i; j < end; j++) {
+          final idx = order[j];
+          if (!isChapterParsed(idx) && !_inFlightChapterParses.contains(idx)) {
+            _inFlightChapterParses.add(idx);
+            batchItems[idx] = (
+              rawHtml: _rawChapterHtmls[idx],
+              title: (_chapters != null && idx < _chapters!.length)
+                  ? (_chapters![idx].title ?? '')
+                  : '',
+            );
+          }
+        }
+        if (batchItems.isEmpty) continue;
+
+        try {
+          final parsedBatch = await compute(
+            _parseMobiChapterBatchIsolated,
+            _MobiBatchParseParams(items: batchItems, computeSentences: false),
+          );
+          for (final idx in batchItems.keys) {
+            _inFlightChapterParses.remove(idx);
+          }
+          if (epoch != _backgroundParseEpoch) return;
+          if (parsedBatch.isNotEmpty) {
+            for (final entry in parsedBatch.entries) {
+              _applyParsedMobiChapter(entry.key, entry.value);
+            }
+            notifyListeners();
+          }
+        } catch (_) {
+          for (final idx in batchItems.keys) {
+            _inFlightChapterParses.remove(idx);
+          }
+        }
+      }
+    }());
+  }
+
+  static _ParsedMobiChapterArtifact _parseSingleMobiChapter({
+    required int chapterIndex,
+    required String rawHtml,
+    required String initialTitle,
+    required Map<String, ResolvedCssRule> mobiRules,
+    required bool computeSentences,
+  }) {
+    var title = initialTitle.trim();
+    var cleanContent = sanitizeMobiSpecialTags(rawHtml);
+    cleanContent = XmlHtmlNormalizer.normalizeXmlSelfClosingTags(cleanContent);
+
+    final doc = html_parser.parse(cleanContent);
+    HtmlDefragmenter.defragmentDocument(doc);
+    if (title.isEmpty) {
+      final heading = doc.querySelector('h1, h2, h3, h4, title')?.text.trim();
+      if (heading != null && heading.isNotEmpty) {
+        title = heading;
+      } else {
+        title = 'Section ${chapterIndex + 1}';
+      }
+    }
+
+    final body = doc.body ?? doc.documentElement;
+    if (body != null) {
+      for (final el in body.querySelectorAll('p, div, blockquote')) {
+        final tag = el.localName?.toLowerCase() ?? '';
+        if (tag == 'blockquote' || (el.attributes['style'] ?? '').contains('margin-left')) {
+          el.classes.add('ferrous-blockquote');
+        }
+
+        final txt = el.text.trim();
+        if (txt.startsWith('—') || txt.startsWith('–') || txt.startsWith('--')) {
+          final hasQuotes = txt.contains('"') ||
+              txt.contains('”') ||
+              txt.contains('“') ||
+              txt.contains('‘') ||
+              txt.contains('’');
+          final isShort = txt.length <= 80;
+          final endsWithPeriod = txt.endsWith('.');
+          if (!hasQuotes && isShort && !endsWithPeriod) {
+            el.classes.add('ferrous-attribution');
+          }
+        }
+      }
+      _stampProseMarkers(body, mobiRules);
+    }
+
+    HyphenationHelper.injectIndentTagsInDom(doc.body ?? doc.documentElement, cssRules: mobiRules);
+    final contentWithIndent = doc.body?.innerHtml ?? rawHtml;
+    final bodyAttrs = (doc.body != null && doc.body!.attributes.isNotEmpty)
+        ? ' ${doc.body!.attributes.entries.map((e) => '${e.key}="${e.value}"').join(' ')}'
+        : '';
+    const headContent =
+        '<head><meta charset="utf-8"><style type="text/css" id="epub-publisher-styles">$_mobiCss</style></head>';
+    final fullDocumentHtml = '<!DOCTYPE html><html>$headContent<body$bodyAttrs>$contentWithIndent</body></html>';
+
+    // Single-DOM-pass chunking + plainText extraction (eliminates 2nd DOM parse)
+    final chunkResult = DomChunker.splitDocument(
+      doc,
+      headContent: headContent,
+      bodyAttrs: bodyAttrs,
+      fallbackFullHtml: fullDocumentHtml,
+    );
+    final plainText = chunkResult.plainText;
+    final spans = computeSentences ? splitIntoSentences(plainText) : const <SentenceSpan>[];
+
+    return _ParsedMobiChapterArtifact(
+      title: title,
+      fullDocumentHtml: fullDocumentHtml,
+      plainText: plainText,
+      sentenceSpans: spans,
+      chunks: chunkResult.chunks,
+      chunkOffsets: chunkResult.chunkStartOffsets,
+      cssStr: _mobiCss,
+      cssRules: mobiRules,
+    );
+  }
+
+  static Map<int, _ParsedMobiChapterArtifact> _parseMobiChapterBatchIsolated(
+    _MobiBatchParseParams params,
+  ) {
+    final mobiRules = CssRuleResolver.parse(_mobiCss, baseFontSize: 12.0);
+    final out = <int, _ParsedMobiChapterArtifact>{};
+    for (final entry in params.items.entries) {
+      out[entry.key] = _parseSingleMobiChapter(
+        chapterIndex: entry.key,
+        rawHtml: entry.value.rawHtml,
+        initialTitle: entry.value.title,
+        mobiRules: mobiRules,
+        computeSentences: params.computeSentences,
+      );
+    }
+    return out;
+  }
+
+  static _MobiStage1Result _parseMobiStage1Isolated(_MobiStage1Params params) {
+    final mobiRules = CssRuleResolver.parse(_mobiCss, baseFontSize: 12.0);
+    final chapters = <MobiChapterInfo>[];
+    final rawHtmls = <String>[];
+    String? previousContent;
+
+    for (var i = 0; i < params.rawChapters.length; i++) {
+      final rawChapter = params.rawChapters[i];
+      final content = rawChapter.htmlContent;
+      final trimmed = content.trim();
+      if (trimmed.isEmpty) continue;
+      if (trimmed == previousContent) continue;
+      previousContent = trimmed;
+
+      final title = rawChapter.title.trim();
+      chapters.add(MobiChapterInfo(
+        title: title.isNotEmpty ? title : 'Section ${chapters.length + 1}',
+      ));
+      rawHtmls.add(content);
+    }
+
+    if (chapters.isEmpty && params.rawChapters.isNotEmpty) {
+      final first = params.rawChapters.first;
+      chapters.add(MobiChapterInfo(title: first.title));
+      rawHtmls.add(first.htmlContent);
+    }
+
+    final safeTarget = params.targetChapter.clamp(0, chapters.length - 1);
+    final parsedTarget = _parseSingleMobiChapter(
+      chapterIndex: safeTarget,
+      rawHtml: rawHtmls[safeTarget],
+      initialTitle: chapters[safeTarget].title ?? '',
+      mobiRules: mobiRules,
+      computeSentences: true,
+    );
+
+    return _MobiStage1Result(
+      chapters: chapters,
+      rawHtmls: rawHtmls,
+      parsedTargetIndex: safeTarget,
+      parsedTarget: parsedTarget,
+    );
   }
 
   static final RegExp _mobiPagebreakHint = RegExp(
@@ -347,127 +782,6 @@ class MobiChapterController extends ChangeNotifier {
       '<div class="ferrous-pagebreak" data-pagebreak="true"></div>',
     );
     return replaced.replaceAll(_mobiPagebreakOrphanCloseRegex, '');
-  }
-
-  static ParsedMobiBook _parseMobiIsolated(List<rust_mobi.MobiChapter> rawChapters) {
-    const mobiCss =
-        '.ferrous-attribution { text-align: right; font-style: italic; margin-right: 2em; margin-bottom: 1em; }\n'
-        '.ferrous-blockquote { margin-left: 2em; margin-right: 2em; font-style: italic; }';
-    final mobiRules = CssRuleResolver.parse(mobiCss, baseFontSize: 12.0);
-
-    final chapters = <MobiChapterInfo>[];
-    final contents = <String>[];
-    final plainTexts = <String>[];
-    final sentenceSpans = <List<SentenceSpan>>[];
-    final chapterChunks = <List<String>>[];
-    final chapterChunkOffsets = <List<int>>[];
-    final chapterCss = <String>[];
-    final chapterCssRules = <Map<String, ResolvedCssRule>>[];
-    String? previousContent;
-
-    for (var i = 0; i < rawChapters.length; i++) {
-      final rawChapter = rawChapters[i];
-      var title = rawChapter.title.trim();
-      final content = rawChapter.htmlContent;
-      final trimmed = content.trim();
-      if (trimmed.isEmpty) continue;
-      if (trimmed == previousContent) continue;
-      previousContent = trimmed;
-      
-      // 1. Sanitize MOBI-specific pagebreak tags FIRST to prevent unnecessary XML rewriting
-      var cleanContent = sanitizeMobiSpecialTags(content);
-
-      // 2. Expand remaining self-closing XML tags (e.g., <a name="filepos..."/> -> <a name="..."></a>)
-      cleanContent = XmlHtmlNormalizer.normalizeXmlSelfClosingTags(cleanContent);
-
-      final doc = html_parser.parse(cleanContent);
-      HtmlDefragmenter.defragmentDocument(doc);
-      if (title.isEmpty) {
-        final heading = doc.querySelector('h1, h2, h3, h4, title')?.text.trim();
-        if (heading != null && heading.isNotEmpty) {
-          title = heading;
-        } else {
-          title = 'Section ${i + 1}';
-        }
-      }
-
-      // Semantic heuristic pass for MOBI:
-      final body = doc.body ?? doc.documentElement;
-      if (body != null) {
-        for (final el in body.querySelectorAll('p, div, blockquote')) {
-          final tag = el.localName?.toLowerCase() ?? '';
-          if (tag == 'blockquote' || (el.attributes['style'] ?? '').contains('margin-left')) {
-            el.classes.add('ferrous-blockquote');
-          }
-
-          final txt = el.text.trim();
-          if (txt.startsWith('—') || txt.startsWith('–') || txt.startsWith('--')) {
-            // Dialogue-safe check: only mark as attribution if not narrative dialogue
-            final hasQuotes = txt.contains('"') || txt.contains('”') || txt.contains('“') || txt.contains('‘') || txt.contains('’');
-            final isShort = txt.length <= 80;
-            final endsWithPeriod = txt.endsWith('.');
-            if (!hasQuotes && isShort && !endsWithPeriod) {
-              el.classes.add('ferrous-attribution');
-            }
-          }
-        }
-        _stampProseMarkers(body, mobiRules);
-      }
-
-      HyphenationHelper.injectIndentTagsInDom(doc.body ?? doc.documentElement, cssRules: mobiRules);
-      final plainText = DomTextUtils.extractPlainText(doc.body ?? doc.documentElement);
-      final spans = splitIntoSentences(plainText);
-      final contentWithIndent = doc.body?.innerHtml ?? content;
-
-      final bodyAttrs = (doc.body != null && doc.body!.attributes.isNotEmpty)
-          ? ' ${doc.body!.attributes.entries.map((e) => '${e.key}="${e.value}"').join(' ')}'
-          : '';
-      final fullDocumentHtml = '<!DOCTYPE html><html><head><meta charset="utf-8"><style type="text/css" id="epub-publisher-styles">$mobiCss</style></head><body$bodyAttrs>$contentWithIndent</body></html>';
-
-      // DOM-Level Chunking to keep GPU textures bounded (<4,096px)
-      final chunkResult = DomChunker.split(fullDocumentHtml);
-
-      chapters.add(MobiChapterInfo(title: title));
-      contents.add(fullDocumentHtml);
-      plainTexts.add(plainText);
-      sentenceSpans.add(spans);
-      chapterChunks.add(chunkResult.chunks);
-      chapterChunkOffsets.add(chunkResult.chunkStartOffsets);
-      chapterCss.add(mobiCss);
-      chapterCssRules.add(mobiRules);
-    }
-
-    if (chapters.isEmpty && rawChapters.isNotEmpty) {
-      final first = rawChapters.first;
-      final doc = html_parser.parse(first.htmlContent);
-      HtmlDefragmenter.defragmentDocument(doc);
-      _stampProseMarkers(doc.body, mobiRules);
-      HyphenationHelper.injectIndentTagsInDom(doc.body ?? doc.documentElement, cssRules: mobiRules);
-      final plainText = DomTextUtils.extractPlainText(doc.body ?? doc.documentElement);
-      final spans = splitIntoSentences(plainText);
-      final firstWithIndent = doc.body?.innerHtml ?? first.htmlContent;
-      final fullDocumentHtml = '<!DOCTYPE html><html><head><meta charset="utf-8"><style type="text/css" id="epub-publisher-styles">$mobiCss</style></head><body>$firstWithIndent</body></html>';
-      final chunkResult = DomChunker.split(fullDocumentHtml);
-      chapters.add(MobiChapterInfo(title: first.title));
-      contents.add(fullDocumentHtml);
-      plainTexts.add(plainText);
-      sentenceSpans.add(spans);
-      chapterChunks.add(chunkResult.chunks);
-      chapterChunkOffsets.add(chunkResult.chunkStartOffsets);
-      chapterCss.add(mobiCss);
-      chapterCssRules.add(mobiRules);
-    }
-
-    return ParsedMobiBook(
-      chapters: chapters,
-      contents: contents,
-      plainTexts: plainTexts,
-      sentenceSpans: sentenceSpans,
-      chapterChunks: chapterChunks,
-      chapterChunkOffsets: chapterChunkOffsets,
-      chapterCss: chapterCss,
-      chapterCssRules: chapterCssRules,
-    );
   }
 
   static void _stampProseMarkers(dom.Element? body, Map<String, ResolvedCssRule> rules) {
@@ -563,18 +877,27 @@ class MobiChapterController extends ChangeNotifier {
     required List<String> contents,
     required List<String> plainTexts,
     List<List<SentenceSpan>>? sentenceSpans,
+    List<List<String>>? chunks,
+    List<List<int>>? chunkOffsets,
   }) {
     _chapters = List.generate(
       contents.length,
       (i) => MobiChapterInfo(title: 'Chapter ${i + 1}'),
     );
+    _rawChapterHtmls = List<String>.from(contents);
+    _parsedChapterFlags = List<bool>.filled(contents.length, true);
     _allChapterContents = contents;
     _allChapterPlainTexts = plainTexts;
     _allChapterSentenceSpans = sentenceSpans ?? List.generate(contents.length, (_) => []);
+    _allChapterChunks = chunks ?? List.generate(contents.length, (i) => [contents[i]]);
+    _allChapterChunkOffsets = chunkOffsets ?? List.generate(contents.length, (_) => const [0]);
     _chapterKeys = List.generate(contents.length, (i) => GlobalKey(debugLabel: 'mock-mobi-chapter-$i'));
     _chapterChunkKeys.clear();
     _currentContent = contents.isNotEmpty ? contents[_currentChapterIndex.clamp(0, contents.length - 1)] : '';
     _currentPlainText = plainTexts.isNotEmpty ? plainTexts[_currentChapterIndex.clamp(0, plainTexts.length - 1)] : '';
+    _continuousAnchorChapter = contents.isEmpty ? 0 : _currentChapterIndex.clamp(0, contents.length - 1);
+    _continuousAnchorChunk = 0;
+    _invalidateChunkPlan();
   }
 
   double estimateScrollOffsetForChapter(int chapterIndex, [double progress = 0.0]) {
@@ -597,25 +920,39 @@ class MobiChapterController extends ChangeNotifier {
     _restoreGeneration++;
     _scrollSeekGeneration++;
     _isProgrammaticScroll = false;
-    _currentChapterIndex = targetChapter;
+    final maxIdx = (_chapters?.length ?? _allChapterContents.length) - 1;
+    final safeTarget = maxIdx >= 0
+        ? targetChapter.clamp(0, maxIdx)
+        : (targetChapter < 0 ? 0 : targetChapter);
+    _currentChapterIndex = safeTarget;
     if (progress != null) {
       _chapterProgress = progress.clamp(0.0, 1.0);
     }
 
-    final targetOffset = estimateScrollOffsetForChapter(targetChapter, _chapterProgress);
-    _lastScrollPosition = targetOffset;
-    book.sectionIndex = targetChapter;
+    if (!isChapterParsed(safeTarget)) {
+      unawaited(ensureChapterParsed(safeTarget));
+    }
+
+    final chunkOffsets = safeTarget < _allChapterChunkOffsets.length
+        ? _allChapterChunkOffsets[safeTarget]
+        : const <int>[0];
+    final anchorChar = _lastReadingSentenceStart >= 0 ? _lastReadingSentenceStart : 0;
+    _continuousAnchorChapter = safeTarget;
+    _continuousAnchorChunk = ContinuousChunkPlan.findChunkIndexForCharOffset(
+      chunkOffsets,
+      anchorChar,
+    );
+    _invalidateChunkPlan();
+
+    final targetOffset = estimateScrollOffsetForChapter(safeTarget, _chapterProgress);
+    _lastScrollPosition = 0.0;
+    book.sectionIndex = safeTarget;
     book.scrollPosition = targetOffset;
 
-    if (_scrollController.hasClients) {
-      _scrollController.dispose();
-      _scrollController = ScrollController(initialScrollOffset: targetOffset);
-      _scrollEpoch++;
-      notifyListeners();
-    } else {
-      _scrollController.dispose();
-      _scrollController = ScrollController(initialScrollOffset: targetOffset);
-    }
+    _scrollController.dispose();
+    _scrollController = ScrollController(initialScrollOffset: 0.0);
+    _scrollEpoch++;
+    notifyListeners();
   }
 
   void prepareForPagedMode(int targetChapter, {double? progress}) {
@@ -646,10 +983,14 @@ class MobiChapterController extends ChangeNotifier {
 
     onBeforeLoad?.call();
 
+    if (!isChapterParsed(index)) {
+      await ensureChapterParsed(index);
+    }
+
     _currentChapterIndex = index;
     _currentContent = _allChapterContents[index];
     _currentPlainText = _allChapterPlainTexts[index];
-    _sentenceSpans = _allChapterSentenceSpans[index];
+    _sentenceSpans = getSentenceSpansForChapter(index);
 
     SentenceSpan? resetSpan;
     if (_currentPlainText.trim().isNotEmpty) {
@@ -672,6 +1013,35 @@ class MobiChapterController extends ChangeNotifier {
       if (pagedController != null && pagedController.hasClients) {
         pagedController.jumpTo(0.0);
       }
+
+      if (_isCenteredContinuousActive && _scrollController.hasClients) {
+        _restoreGeneration++;
+        _continuousAnchorChapter = index;
+        _continuousAnchorChunk = 0;
+        _invalidateChunkPlan();
+        _scrollController.dispose();
+        _scrollController = ScrollController(initialScrollOffset: 0.0);
+        _scrollEpoch++;
+        _isProgrammaticScroll = false;
+        _isRestoringPosition = false;
+        _isTransitioningMode = false;
+        _lastScrollPosition = 0.0;
+        book.sectionIndex = index;
+        book.scrollPosition = 0.0;
+        book.lastReadingSentenceStart = _lastReadingSentenceStart;
+        book.lastReadingSentenceEnd = _lastReadingSentenceEnd;
+        notifyListeners();
+        ensureChapterPrefetched(index);
+        unawaited(repository.updateReadingProgress(
+          book.id,
+          sectionIndex: index,
+          totalPages: _chapters!.length,
+          scrollPosition: 0.0,
+          lastReadingSentenceStart: resetSpan?.start ?? -1,
+          lastReadingSentenceEnd: resetSpan?.end ?? -1,
+        ));
+        return;
+      }
     }
     _lastScrollPosition = estimateScrollOffsetForChapter(index, 0.0);
     book.sectionIndex = index;
@@ -680,6 +1050,7 @@ class MobiChapterController extends ChangeNotifier {
     book.lastReadingSentenceEnd = _lastReadingSentenceEnd;
 
     notifyListeners();
+    ensureChapterPrefetched(index);
 
     unawaited(repository.updateReadingProgress(
       book.id,
@@ -751,7 +1122,7 @@ class MobiChapterController extends ChangeNotifier {
           if (targetIndex < _allChapterContents.length) {
             _currentContent = _allChapterContents[targetIndex];
             _currentPlainText = _allChapterPlainTexts[targetIndex];
-            _sentenceSpans = _allChapterSentenceSpans[targetIndex];
+            _sentenceSpans = getSentenceSpansForChapter(targetIndex);
           }
           if (_scrollController.hasClients) {
             _lastScrollPosition = _scrollController.offset;
@@ -787,6 +1158,7 @@ class MobiChapterController extends ChangeNotifier {
 
         final scrollableTop = ContinuousScrollHelper.resolveScrollableTop(_scrollController);
         final currentOffset = _scrollController.offset;
+        final minExtent = _scrollController.position.minScrollExtent;
         final maxExtent = _scrollController.position.maxScrollExtent;
         final viewportHeight = _scrollController.position.viewportDimension;
         final anchorY = currentOffset + _topReadingAnchorOffset(viewportHeight);
@@ -825,7 +1197,7 @@ class MobiChapterController extends ChangeNotifier {
             scrollableTop: scrollableTop,
             currentOffset: currentOffset,
           );
-          final clampedTarget = idealOffset.clamp(0.0, maxExtent);
+          final clampedTarget = idealOffset.clamp(minExtent, maxExtent);
           final delta = (currentOffset - clampedTarget).abs();
 
           if (delta > 1.5 && attempt < 40) {
@@ -915,6 +1287,61 @@ class MobiChapterController extends ChangeNotifier {
     final viewportHeight = _scrollController.position.viewportDimension;
     final anchorY = viewportTop + _topReadingAnchorOffset(viewportHeight);
     final scrollableTop = ContinuousScrollHelper.resolveScrollableTop(_scrollController);
+
+    // Chunk-first coordinate-agnostic resolution (works across negative centered scroll offsets
+    // and deep inside multi-chunk chapters).
+    if (_chapterChunkKeys.isNotEmpty) {
+      final chunkAnchor = ContinuousScrollHelper.resolveAnchorPositionFromMountedChunks(
+        chapterChunkKeys: _chapterChunkKeys,
+        scrollableTop: scrollableTop,
+        viewportHeight: viewportHeight,
+        plainTextLengthAt: (i) =>
+            (i >= 0 && i < _allChapterPlainTexts.length) ? _allChapterPlainTexts[i].length : 0,
+        chunkOffsetsAt: (i) =>
+            (i >= 0 && i < _allChapterChunkOffsets.length) ? _allChapterChunkOffsets[i] : const [0],
+      );
+      if (chunkAnchor != null &&
+          chunkAnchor.chapterIndex >= 0 &&
+          chunkAnchor.chapterIndex < _allChapterContents.length) {
+        final visibleChapter = chunkAnchor.chapterIndex;
+        final plainLen = (visibleChapter < _allChapterPlainTexts.length)
+            ? _allChapterPlainTexts[visibleChapter].length
+            : 0;
+        _chapterProgress = chunkAnchor.fraction;
+        if (plainLen > 0 && chunkAnchor.charOffset >= 0) {
+          final span = _sentenceSpanForFraction(visibleChapter, chunkAnchor.fraction);
+          final charPos = chunkAnchor.charOffset.clamp(0, plainLen - 1);
+          _lastReadingSentenceStart = charPos;
+          _lastReadingSentenceEnd = span.end > charPos ? span.end : charPos + 1;
+        } else {
+          _lastReadingSentenceStart = -1;
+          _lastReadingSentenceEnd = -1;
+        }
+        _lastScrollPosition = viewportTop;
+        book.sectionIndex = visibleChapter;
+        book.scrollPosition = _lastScrollPosition;
+        book.lastReadingSentenceStart = _lastReadingSentenceStart;
+        book.lastReadingSentenceEnd = _lastReadingSentenceEnd;
+
+        if (visibleChapter != _currentChapterIndex) {
+          _currentChapterIndex = visibleChapter;
+          _currentContent = _allChapterContents[visibleChapter];
+          _currentPlainText = _allChapterPlainTexts[visibleChapter];
+          _sentenceSpans = getSentenceSpansForChapter(visibleChapter);
+          notifyListeners();
+          ensureChapterPrefetched(visibleChapter);
+          unawaited(repository.updateReadingProgress(
+            book.id,
+            sectionIndex: visibleChapter,
+            totalPages: _chapters?.length ?? 0,
+            scrollPosition: _lastScrollPosition,
+            lastReadingSentenceStart: _lastReadingSentenceStart,
+            lastReadingSentenceEnd: _lastReadingSentenceEnd,
+          ));
+        }
+        return;
+      }
+    }
 
     // Fast Path (O(1)): Reading anchor is still inside the tracked chapter bounds.
     if (_lastTrackedChapter == _currentChapterIndex &&
@@ -1016,7 +1443,7 @@ class MobiChapterController extends ChangeNotifier {
       _currentChapterIndex = visibleChapter;
       _currentContent = _allChapterContents[visibleChapter];
       _currentPlainText = _allChapterPlainTexts[visibleChapter];
-      _sentenceSpans = _allChapterSentenceSpans[visibleChapter];
+      _sentenceSpans = getSentenceSpansForChapter(visibleChapter);
       notifyListeners();
 
       unawaited(repository.updateReadingProgress(
@@ -1078,6 +1505,58 @@ class MobiChapterController extends ChangeNotifier {
     if (_isTransitioningMode || _isRestoringPosition || _isProgrammaticScroll) return;
     if (!_scrollController.hasClients) return;
     if (_currentChapterIndex < 0 || _currentChapterIndex >= _allChapterPlainTexts.length) return;
+
+    if (_chapterChunkKeys.isNotEmpty) {
+      final scrollableTop = ContinuousScrollHelper.resolveScrollableTop(_scrollController);
+      final chunkAnchor = ContinuousScrollHelper.resolveAnchorPositionFromMountedChunks(
+        chapterChunkKeys: _chapterChunkKeys,
+        scrollableTop: scrollableTop,
+        viewportHeight: _scrollController.position.viewportDimension,
+        plainTextLengthAt: (i) =>
+            (i >= 0 && i < _allChapterPlainTexts.length) ? _allChapterPlainTexts[i].length : 0,
+        chunkOffsetsAt: (i) =>
+            (i >= 0 && i < _allChapterChunkOffsets.length) ? _allChapterChunkOffsets[i] : const [0],
+      );
+      if (chunkAnchor != null &&
+          chunkAnchor.chapterIndex >= 0 &&
+          chunkAnchor.chapterIndex < _allChapterPlainTexts.length) {
+        final activeIdx = chunkAnchor.chapterIndex;
+        if (activeIdx != _currentChapterIndex) {
+          _currentChapterIndex = activeIdx;
+          _currentContent = _allChapterContents[activeIdx];
+          _currentPlainText = _allChapterPlainTexts[activeIdx];
+          _sentenceSpans = getSentenceSpansForChapter(activeIdx);
+          notifyListeners();
+        }
+        final text = _allChapterPlainTexts[activeIdx];
+        _chapterProgress = chunkAnchor.fraction;
+        _lastScrollPosition = _scrollController.offset;
+        if (text.trim().isEmpty || chunkAnchor.charOffset < 0) {
+          _lastReadingSentenceStart = -1;
+          _lastReadingSentenceEnd = -1;
+        } else {
+          final span = _sentenceSpanForFraction(activeIdx, chunkAnchor.fraction);
+          final charPos = chunkAnchor.charOffset.clamp(0, text.length - 1);
+          _lastReadingSentenceStart = charPos;
+          _lastReadingSentenceEnd = span.end > charPos
+              ? span.end
+              : (charPos + 1).clamp(0, text.length);
+        }
+        book.sectionIndex = activeIdx;
+        book.scrollPosition = _lastScrollPosition;
+        book.lastReadingSentenceStart = _lastReadingSentenceStart;
+        book.lastReadingSentenceEnd = _lastReadingSentenceEnd;
+        unawaited(repository.updateReadingProgress(
+          book.id,
+          sectionIndex: activeIdx,
+          totalPages: _chapters?.length ?? 0,
+          scrollPosition: _lastScrollPosition,
+          lastReadingSentenceStart: _lastReadingSentenceStart,
+          lastReadingSentenceEnd: _lastReadingSentenceEnd,
+        ));
+        return;
+      }
+    }
 
     final text = _allChapterPlainTexts[_currentChapterIndex];
     final resolved = _resolveAnchorInChapter(_currentChapterIndex);
@@ -1262,7 +1741,7 @@ class MobiChapterController extends ChangeNotifier {
     if (text.trim().isEmpty) return SentenceSpan(0, text.length);
     final maxIndex = text.length - 1;
     final approxIndex = maxIndex <= 0 ? 0 : (fraction * maxIndex).round().clamp(0, maxIndex);
-    final spans = _allChapterSentenceSpans[chapterIndex];
+    final spans = getSentenceSpansForChapter(chapterIndex);
     return sentenceForOffset(spans, approxIndex) ?? SentenceSpan(0, text.length);
   }
 
@@ -1292,12 +1771,93 @@ class MobiChapterController extends ChangeNotifier {
       invalidateScrollBounds();
       _isRestoringPosition = true;
       _restoreGeneration++;
-      if (_scrollController.offset > 0.0) {
-        _scrollController.jumpTo(0.0);
+      if (_scrollController.offset != 0.0) {
+        final pos = _scrollController.position;
+        _scrollController.jumpTo(0.0.clamp(pos.minScrollExtent, pos.maxScrollExtent));
       }
       _lastScrollPosition = _scrollController.offset;
       book.scrollPosition = _lastScrollPosition;
       _markRestoringPosition();
+      return;
+    }
+
+    // Fast 1-frame smart-position alignment when centered continuous viewer is active
+    if (_isCenteredContinuousActive) {
+      final gen = ++_scrollSeekGeneration;
+      _restoreGeneration++;
+      _isProgrammaticScroll = true;
+      _isRestoringPosition = true;
+      final anchorChunk = _continuousAnchorChunk;
+
+      void alignMountedAnchor(int attempt) {
+        WidgetsBinding.instance.ensureVisualUpdate();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (gen != _scrollSeekGeneration) return;
+          if (!_scrollController.hasClients) {
+            if (attempt < 5) {
+              alignMountedAnchor(attempt + 1);
+            } else {
+              _isProgrammaticScroll = false;
+              _isRestoringPosition = false;
+              _isTransitioningMode = false;
+              notifyListeners();
+            }
+            return;
+          }
+
+          final targetKey = chunkKey(chapterIndex, anchorChunk);
+          final chunkOffsets = chapterIndex < _allChapterChunkOffsets.length
+              ? _allChapterChunkOffsets[chapterIndex]
+              : const <int>[0];
+          final plainLen = chapterIndex < _allChapterPlainTexts.length
+              ? _allChapterPlainTexts[chapterIndex].length
+              : 0;
+          final chunkStart = anchorChunk < chunkOffsets.length ? chunkOffsets[anchorChunk] : 0;
+          final chunkEnd = (anchorChunk + 1 < chunkOffsets.length)
+              ? chunkOffsets[anchorChunk + 1]
+              : plainLen;
+
+          final pos = _scrollController.position;
+          final scrollableTop = ContinuousScrollHelper.resolveScrollableTop(_scrollController);
+          final targetOffset = ContinuousScrollHelper.resolveTargetOffsetInMountedChunk(
+            chunkKey: targetKey,
+            chunkIndex: anchorChunk,
+            targetCharOffset: targetCharOffset,
+            chunkStart: chunkStart,
+            chunkEnd: chunkEnd,
+            viewportHeight: pos.viewportDimension,
+            scrollableTop: scrollableTop,
+            currentOffset: _scrollController.offset,
+            minScrollExtent: pos.minScrollExtent,
+            maxScrollExtent: pos.maxScrollExtent,
+          );
+
+          if (targetOffset != null) {
+            if ((_scrollController.offset - targetOffset).abs() > 1.5) {
+              _scrollController.jumpTo(targetOffset);
+            }
+            _lastScrollPosition = _scrollController.offset;
+            book.sectionIndex = chapterIndex;
+            book.scrollPosition = _lastScrollPosition;
+            _isProgrammaticScroll = false;
+            _isRestoringPosition = false;
+            _isTransitioningMode = false;
+            notifyListeners();
+            return;
+          }
+
+          if (attempt < 4) {
+            alignMountedAnchor(attempt + 1);
+          } else {
+            _isProgrammaticScroll = false;
+            _isRestoringPosition = false;
+            _isTransitioningMode = false;
+            notifyListeners();
+          }
+        });
+      }
+
+      alignMountedAnchor(0);
       return;
     }
 
@@ -1374,6 +1934,7 @@ class MobiChapterController extends ChangeNotifier {
   }
 
   void cleanup() {
+    _backgroundParseEpoch++;
     final resolved = _resolvedFile;
     if (resolved != null) {
       _resolvedFile = null;

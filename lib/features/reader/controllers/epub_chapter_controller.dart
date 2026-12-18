@@ -16,7 +16,6 @@ import 'package:ferrous/core/utils/sentence_utils.dart';
 import 'package:html/parser.dart' as html_parser;
 import 'package:html/dom.dart' as dom;
 import 'package:path_provider/path_provider.dart';
-import 'package:ferrous/core/utils/dom_text_utils.dart';
 import 'package:ferrous/data/services/epub_cover_extractor.dart';
 import 'package:ferrous/features/reader/hyphenation_helper.dart';
 import 'package:ferrous/core/utils/html_defragmenter.dart';
@@ -60,10 +59,79 @@ class ParsedEpubBook {
   });
 }
 
-class _EpubParseParams {
+class _EpubStage1Params {
   final List<int> bytes;
   final String? cacheDir;
-  const _EpubParseParams({required this.bytes, this.cacheDir});
+  final int targetChapter;
+  const _EpubStage1Params({
+    required this.bytes,
+    this.cacheDir,
+    required this.targetChapter,
+  });
+}
+
+class _ParsedEpubChapterArtifact {
+  final String title;
+  final String fullDocumentHtml;
+  final String plainText;
+  final List<SentenceSpan> sentenceSpans;
+  final List<String> chunks;
+  final List<int> chunkOffsets;
+  final String cssStr;
+  final Map<String, ResolvedCssRule> cssRules;
+
+  const _ParsedEpubChapterArtifact({
+    required this.title,
+    required this.fullDocumentHtml,
+    required this.plainText,
+    required this.sentenceSpans,
+    required this.chunks,
+    required this.chunkOffsets,
+    required this.cssStr,
+    required this.cssRules,
+  });
+}
+
+class _EpubStage1Result {
+  final List<EpubChapterInfo> chapters;
+  final List<String> rawHtmls;
+  final List<String> chapterCss;
+  final Map<String, int> anchorToChapterIndex;
+  final List<String> chapterSourceFiles;
+  final Set<int> chaptersWithUnresolvedImages;
+  final int parsedTargetIndex;
+  final _ParsedEpubChapterArtifact parsedTarget;
+
+  const _EpubStage1Result({
+    required this.chapters,
+    required this.rawHtmls,
+    required this.chapterCss,
+    required this.anchorToChapterIndex,
+    required this.chapterSourceFiles,
+    required this.chaptersWithUnresolvedImages,
+    required this.parsedTargetIndex,
+    required this.parsedTarget,
+  });
+}
+
+class _EpubBatchParseParams {
+  final Map<int, ({String rawHtml, String cssStr, String? title})> items;
+  final bool computeSentences;
+  const _EpubBatchParseParams({
+    required this.items,
+    this.computeSentences = false,
+  });
+}
+
+class _EpubResolveImagesParams {
+  final String epubPath;
+  final Map<int, ({String html, String chapterPath})> chaptersByIndex;
+  final String? cacheDir;
+  const _EpubResolveImagesParams({
+    required this.epubPath,
+    required this.chaptersByIndex,
+    this.cacheDir,
+  });
 }
 
 class EpubChapterController extends ChangeNotifier {
@@ -75,16 +143,19 @@ class EpubChapterController extends ChangeNotifier {
     required this.book,
     required this.repository,
     this.previewJump,
-  }) : _scrollController = ScrollController(
-         initialScrollOffset: (previewJump == null &&
-                 book.readingMode == ReadingMode.verticalContinuous &&
-                 book.scrollPosition.isFinite &&
-                 book.scrollPosition > 0)
-             ? book.scrollPosition
-             : 0.0,
-       );
+  }) : _scrollController = ScrollController(initialScrollOffset: 0.0),
+       _lastReadingSentenceStart = book.lastReadingSentenceStart,
+       _lastReadingSentenceEnd = book.lastReadingSentenceEnd,
+       _lastScrollPosition = book.scrollPosition;
 
   List<EpubChapterInfo>? _chapters;
+  List<String> _rawChapterHtmls = const [];
+  List<bool> _parsedChapterFlags = const [];
+  final Set<int> _unresolvedImageChapters = {};
+  final Set<int> _inFlightChapterParses = {};
+  int _backgroundParseEpoch = 0;
+  String? _mediaCacheDir;
+
   List<String> _allChapterContents = const [];
   List<String> _allChapterPlainTexts = const [];
   List<List<SentenceSpan>> _allChapterSentenceSpans = const [];
@@ -102,6 +173,10 @@ class EpubChapterController extends ChangeNotifier {
 
   ScrollController _scrollController;
   int _scrollEpoch = 0;
+  int _continuousAnchorChapter = 0;
+  int _continuousAnchorChunk = 0;
+  bool _isCenteredContinuousActive = false;
+  ContinuousChunkPlan? _cachedChunkPlan;
   bool _isTransitioningMode = false;
   double _chapterProgress = 0.0;
   final Map<int, double> _chapterHeights = {};
@@ -146,9 +221,9 @@ class EpubChapterController extends ChangeNotifier {
       ContinuousScrollHelper.topReadingAnchorOffset(viewportHeight);
 
   // Trackers from book model
-  late int _lastReadingSentenceStart;
-  late int _lastReadingSentenceEnd;
-  late double _lastScrollPosition;
+  int _lastReadingSentenceStart;
+  int _lastReadingSentenceEnd;
+  double _lastScrollPosition;
 
   // Getters
   List<EpubChapterInfo>? get chapters => _chapters;
@@ -171,11 +246,85 @@ class EpubChapterController extends ChangeNotifier {
   int get currentChapterIndex => _currentChapterIndex;
   String? get currentContent => _currentContent;
   String get currentPlainText => _currentPlainText;
-  List<SentenceSpan> get sentenceSpans => _sentenceSpans;
+  List<SentenceSpan> get sentenceSpans {
+    if (_sentenceSpans.isEmpty && _currentPlainText.isNotEmpty) {
+      return getSentenceSpansForChapter(_currentChapterIndex);
+    }
+    return _sentenceSpans;
+  }
   bool get isLoading => _isLoading;
   String? get error => _error;
   ScrollController get scrollController => _scrollController;
   int get scrollEpoch => _scrollEpoch;
+  int get continuousAnchorChapter => _continuousAnchorChapter;
+  int get continuousAnchorChunk => _continuousAnchorChunk;
+  bool get isCenteredContinuousActive => _isCenteredContinuousActive;
+
+  void setCenteredContinuousActive(bool active) {
+    _isCenteredContinuousActive = active;
+  }
+
+  void _invalidateChunkPlan() {
+    _cachedChunkPlan = null;
+  }
+
+  ContinuousChunkPlan get continuousChunkPlan {
+    final existing = _cachedChunkPlan;
+    if (existing != null) return existing;
+    final chapterCount = _chapters?.length ?? _allChapterContents.length;
+    final counts = List<int>.generate(chapterCount, (i) {
+      if (i < _allChapterChunks.length && _allChapterChunks[i].isNotEmpty) {
+        return _allChapterChunks[i].length;
+      }
+      return 1;
+    }, growable: false);
+    final plan = ContinuousChunkPlan(
+      chapterChunkCounts: counts,
+      anchorChapter: _continuousAnchorChapter,
+      anchorChunk: _continuousAnchorChunk,
+    );
+    _cachedChunkPlan = plan;
+    return plan;
+  }
+
+  bool isChapterParsed(int chapterIndex) {
+    if (chapterIndex < 0 || chapterIndex >= _parsedChapterFlags.length) {
+      return true;
+    }
+    return _parsedChapterFlags[chapterIndex];
+  }
+
+  List<SentenceSpan> getSentenceSpansForChapter(int chapterIndex) {
+    if (chapterIndex < 0 || chapterIndex >= _allChapterSentenceSpans.length) {
+      return const [];
+    }
+    var spans = _allChapterSentenceSpans[chapterIndex];
+    if (spans.isEmpty &&
+        chapterIndex < _allChapterPlainTexts.length &&
+        _allChapterPlainTexts[chapterIndex].isNotEmpty) {
+      spans = splitIntoSentences(_allChapterPlainTexts[chapterIndex]);
+      _allChapterSentenceSpans[chapterIndex] = spans;
+      if (chapterIndex == _currentChapterIndex) {
+        _sentenceSpans = spans;
+      }
+    }
+    return spans;
+  }
+
+  int? findMountedChunkChapterAtGlobalPosition(Offset globalPosition) {
+    for (final entry in _chapterChunkKeys.entries) {
+      for (final key in entry.value) {
+        final box = key.currentContext?.findRenderObject() as RenderBox?;
+        if (box == null || !box.attached || !box.hasSize) continue;
+        final rect = box.localToGlobal(Offset.zero) & box.size;
+        if (rect.contains(globalPosition)) {
+          return entry.key;
+        }
+      }
+    }
+    return null;
+  }
+
   bool get isTransitioningMode => _isTransitioningMode;
   bool get isRestoringPosition => _isRestoringPosition;
   bool get isProgrammaticScroll => _isProgrammaticScroll;
@@ -256,48 +405,67 @@ class EpubChapterController extends ChangeNotifier {
           cacheDir = '${tempDir.path}/epub_media/${book.id}';
           BookFileResolver.retainMedia('epub_${book.id}');
         } catch (_) {}
+        _mediaCacheDir = cacheDir;
 
-        final parsedBook = await _readChaptersWithFallback(bytes, cacheDir);
+        final stage1 = await compute(
+          _parseEpubStage1Isolated,
+          _EpubStage1Params(
+            bytes: bytes,
+            cacheDir: cacheDir,
+            targetChapter: _currentChapterIndex,
+          ),
+        );
 
-        if (parsedBook.chapters.isEmpty) {
+        if (stage1.chapters.isEmpty) {
           _error = "No chapters found in EPUB";
           _isLoading = false;
           notifyListeners();
           return;
         }
 
-        final allKeys = List.generate(parsedBook.chapters.length, (_) => GlobalKey());
-
-        final safeIndex = _currentChapterIndex.clamp(0, parsedBook.chapters.length - 1);
+        final total = stage1.chapters.length;
+        final safeIndex = stage1.parsedTargetIndex.clamp(0, total - 1);
         _currentChapterIndex = safeIndex;
 
-        _chapters = parsedBook.chapters;
-        _allChapterContents = parsedBook.contents;
-        _allChapterPlainTexts = parsedBook.plainTexts;
-        _allChapterSentenceSpans = parsedBook.sentenceSpans;
-        _allChapterChunks = parsedBook.chapterChunks;
-        _allChapterChunkOffsets = parsedBook.chapterChunkOffsets;
-        _allChapterCss = parsedBook.chapterCss;
-        _allChapterCssRules = parsedBook.chapterCssRules;
-        _anchorToChapterIndex = parsedBook.anchorToChapterIndex;
-        _chapterSourceFiles = parsedBook.chapterSourceFiles;
+        _chapters = List<EpubChapterInfo>.from(stage1.chapters);
+        _rawChapterHtmls = List<String>.from(stage1.rawHtmls);
+        _parsedChapterFlags = List<bool>.filled(total, false);
+        _unresolvedImageChapters
+          ..clear()
+          ..addAll(stage1.chaptersWithUnresolvedImages);
+        _inFlightChapterParses.clear();
+
+        _allChapterContents = List<String>.from(stage1.rawHtmls);
+        _allChapterPlainTexts = List<String>.filled(total, '');
+        _allChapterSentenceSpans = List<List<SentenceSpan>>.filled(total, const []);
+        _allChapterChunks = List<List<String>>.generate(total, (i) => [stage1.rawHtmls[i]]);
+        _allChapterChunkOffsets = List<List<int>>.generate(total, (_) => const [0]);
+        _allChapterCss = List<String>.from(stage1.chapterCss);
+        _allChapterCssRules = List<Map<String, ResolvedCssRule>>.filled(
+          total,
+          const <String, ResolvedCssRule>{},
+        );
+        _anchorToChapterIndex = stage1.anchorToChapterIndex;
+        _chapterSourceFiles = stage1.chapterSourceFiles;
         _chapterChunkKeys.clear();
-        _chapterKeys = allKeys;
-        _currentContent = parsedBook.contents[safeIndex];
-        _currentPlainText = parsedBook.plainTexts[safeIndex];
-        _sentenceSpans = parsedBook.sentenceSpans[safeIndex];
+        _chapterKeys = List.generate(total, (_) => GlobalKey());
+
+        _applyParsedEpubChapter(safeIndex, stage1.parsedTarget);
+        _currentContent = _allChapterContents[safeIndex];
+        _currentPlainText = _allChapterPlainTexts[safeIndex];
+        _sentenceSpans = getSentenceSpansForChapter(safeIndex);
 
         if (previewJump != null && previewJump!.targetText.isNotEmpty) {
-          final resolved = resolveAnnotationOffset(
+          final resolvedJump = resolveAnnotationOffset(
             _currentPlainText,
             previewJump!.targetOffset,
             previewJump!.targetText,
           );
-          _lastReadingSentenceStart = resolved.start;
-          _lastReadingSentenceEnd = resolved.end;
+          _lastReadingSentenceStart = resolvedJump.start;
+          _lastReadingSentenceEnd = resolvedJump.end;
           _lastScrollPosition = 0.0;
-          book.lastReadingSentenceStart = resolved.start;
-          book.lastReadingSentenceEnd = resolved.end;
+          book.lastReadingSentenceStart = resolvedJump.start;
+          book.lastReadingSentenceEnd = resolvedJump.end;
           book.scrollPosition = 0.0;
         }
 
@@ -312,8 +480,20 @@ class EpubChapterController extends ChangeNotifier {
 
         final anchor = _readingAnchorOffset();
         _chapterProgress = anchor >= 0 ? _fractionForTextOffset(_currentChapterIndex, anchor) : 0.0;
+
+        _continuousAnchorChapter = safeIndex;
+        _continuousAnchorChunk = ContinuousChunkPlan.findChunkIndexForCharOffset(
+          _allChapterChunkOffsets[safeIndex],
+          anchor >= 0 ? anchor : 0,
+        );
+        _invalidateChunkPlan();
+
+        // Stage 1 complete: reveal Frame 1 immediately
         _isLoading = false;
         notifyListeners();
+
+        // Stage 2: warm adjacent chapters first, then remaining chapters in background batches
+        _scheduleBackgroundEpubParsing(resolved.path, cacheDir, safeIndex);
 
         // If the book does not have an existing cover file, extract in background
         final currentCover = book.coverPath;
@@ -339,57 +519,328 @@ class EpubChapterController extends ChangeNotifier {
     }, metadata: {'book_id': book.id});
   }
 
-  static Future<ParsedEpubBook> _readChaptersWithFallback(
-    List<int> bytes, [
+  void _applyParsedEpubChapter(int index, _ParsedEpubChapterArtifact artifact) {
+    if (index < 0 || index >= _allChapterContents.length) return;
+    if (_chapters != null && index < _chapters!.length && artifact.title.isNotEmpty) {
+      _chapters![index] = EpubChapterInfo(title: artifact.title);
+    }
+    _parsedChapterFlags[index] = true;
+    _allChapterContents[index] = artifact.fullDocumentHtml;
+    _allChapterPlainTexts[index] = artifact.plainText;
+    _allChapterSentenceSpans[index] = artifact.sentenceSpans;
+    _allChapterChunks[index] = artifact.chunks;
+    _allChapterChunkOffsets[index] = artifact.chunkOffsets;
+    _allChapterCss[index] = artifact.cssStr;
+    _allChapterCssRules[index] = artifact.cssRules;
+    _invalidateChunkPlan();
+
+    if (index == _currentChapterIndex) {
+      _currentContent = artifact.fullDocumentHtml;
+      _currentPlainText = artifact.plainText;
+      if (artifact.sentenceSpans.isNotEmpty) {
+        _sentenceSpans = artifact.sentenceSpans;
+      }
+    }
+  }
+
+  void ensureChapterPrefetched(int chapterIndex) {
+    final total = _rawChapterHtmls.length;
+    if (total == 0) return;
+    final candidates = <int>[
+      chapterIndex,
+      if (chapterIndex - 1 >= 0) chapterIndex - 1,
+      if (chapterIndex + 1 < total) chapterIndex + 1,
+    ];
+    for (final idx in candidates) {
+      if (!isChapterParsed(idx) && !_inFlightChapterParses.contains(idx)) {
+        unawaited(ensureChapterParsed(idx));
+      }
+    }
+  }
+
+  Future<void> ensureChapterParsed(int index) async {
+    final total = _rawChapterHtmls.length;
+    if (index < 0 || index >= total) return;
+    if (isChapterParsed(index) && !_unresolvedImageChapters.contains(index)) return;
+    if (_inFlightChapterParses.contains(index)) return;
+    _inFlightChapterParses.add(index);
+
+    try {
+      String rawHtml = _rawChapterHtmls[index];
+      if (_unresolvedImageChapters.contains(index) && _resolvedFile != null) {
+        final resolvedMap = await compute(
+          _resolveEpubImagesIsolated,
+          _EpubResolveImagesParams(
+            epubPath: _resolvedFile!.path,
+            chaptersByIndex: {
+              index: (
+                html: rawHtml,
+                chapterPath: index < _chapterSourceFiles.length ? _chapterSourceFiles[index] : '',
+              ),
+            },
+            cacheDir: _mediaCacheDir,
+          ),
+        );
+        final withImages = resolvedMap[index];
+        if (withImages != null) {
+          rawHtml = withImages;
+          _rawChapterHtmls[index] = withImages;
+        }
+        _unresolvedImageChapters.remove(index);
+      }
+
+      final parsedMap = await compute(
+        _parseEpubChapterBatchIsolated,
+        _EpubBatchParseParams(
+          items: {
+            index: (
+              rawHtml: rawHtml,
+              cssStr: index < _allChapterCss.length ? _allChapterCss[index] : '',
+              title: (_chapters != null && index < _chapters!.length)
+                  ? _chapters![index].title
+                  : null,
+            ),
+          },
+          computeSentences: index == _currentChapterIndex,
+        ),
+      );
+      final artifact = parsedMap[index];
+      if (artifact != null) {
+        _applyParsedEpubChapter(index, artifact);
+        notifyListeners();
+      }
+    } catch (e) {
+      debugPrint('Failed on-demand EPUB parse for chapter $index: $e');
+    } finally {
+      _inFlightChapterParses.remove(index);
+    }
+  }
+
+  void _scheduleBackgroundEpubParsing(
+    String epubPath,
     String? cacheDir,
-  ]) async {
-    return compute(
-      _parseEpubIsolated,
-      _EpubParseParams(bytes: bytes, cacheDir: cacheDir),
+    int targetIndex,
+  ) {
+    final epoch = ++_backgroundParseEpoch;
+    final total = _rawChapterHtmls.length;
+    if (total <= 1) return;
+
+    unawaited(() async {
+      // 1. Resolve images in background once for any non-target chapters that have images
+      if (_unresolvedImageChapters.isNotEmpty) {
+        final pendingImages = Map<int, ({String html, String chapterPath})>.fromEntries(
+          _unresolvedImageChapters
+              .where((idx) => idx >= 0 && idx < total)
+              .map(
+                (idx) => MapEntry(
+                  idx,
+                  (
+                    html: _rawChapterHtmls[idx],
+                    chapterPath: idx < _chapterSourceFiles.length ? _chapterSourceFiles[idx] : '',
+                  ),
+                ),
+              ),
+        );
+        if (pendingImages.isNotEmpty) {
+          try {
+            final resolvedImages = await compute(
+              _resolveEpubImagesIsolated,
+              _EpubResolveImagesParams(
+                epubPath: epubPath,
+                chaptersByIndex: pendingImages,
+                cacheDir: cacheDir,
+              ),
+            );
+            if (epoch != _backgroundParseEpoch) return;
+            for (final entry in resolvedImages.entries) {
+              _rawChapterHtmls[entry.key] = entry.value;
+              _unresolvedImageChapters.remove(entry.key);
+              if (isChapterParsed(entry.key)) {
+                // Re-parse so resolved image URIs enter the chunk cache
+                _parsedChapterFlags[entry.key] = false;
+              }
+            }
+          } catch (_) {}
+        }
+      }
+
+      // 2. Build priority order: immediate neighbors first, then expanding outward
+      final order = <int>[];
+      if (targetIndex + 1 < total) order.add(targetIndex + 1);
+      if (targetIndex - 1 >= 0) order.add(targetIndex - 1);
+      for (int delta = 2; delta < total; delta++) {
+        if (targetIndex + delta < total) order.add(targetIndex + delta);
+        if (targetIndex - delta >= 0) order.add(targetIndex - delta);
+      }
+
+      const batchSize = 5;
+      for (int i = 0; i < order.length; i += batchSize) {
+        if (i > 0) {
+          await Future.delayed(const Duration(milliseconds: 24));
+        }
+        if (epoch != _backgroundParseEpoch) return;
+
+        final batchItems = <int, ({String rawHtml, String cssStr, String? title})>{};
+        final end = math.min(i + batchSize, order.length);
+        for (int j = i; j < end; j++) {
+          final idx = order[j];
+          if (!isChapterParsed(idx) && !_inFlightChapterParses.contains(idx)) {
+            _inFlightChapterParses.add(idx);
+            batchItems[idx] = (
+              rawHtml: _rawChapterHtmls[idx],
+              cssStr: idx < _allChapterCss.length ? _allChapterCss[idx] : '',
+              title: (_chapters != null && idx < _chapters!.length)
+                  ? _chapters![idx].title
+                  : null,
+            );
+          }
+        }
+        if (batchItems.isEmpty) continue;
+
+        try {
+          final parsedBatch = await compute(
+            _parseEpubChapterBatchIsolated,
+            _EpubBatchParseParams(items: batchItems, computeSentences: false),
+          );
+          for (final idx in batchItems.keys) {
+            _inFlightChapterParses.remove(idx);
+          }
+          if (epoch != _backgroundParseEpoch) return;
+          if (parsedBatch.isNotEmpty) {
+            for (final entry in parsedBatch.entries) {
+              _applyParsedEpubChapter(entry.key, entry.value);
+            }
+            notifyListeners();
+          }
+        } catch (_) {
+          for (final idx in batchItems.keys) {
+            _inFlightChapterParses.remove(idx);
+          }
+        }
+      }
+    }());
+  }
+
+  static Map<int, String> _resolveEpubImagesIsolated(_EpubResolveImagesParams params) {
+    final bytes = File(params.epubPath).readAsBytesSync();
+    return EpubFallbackParser.resolveImagesForChapters(
+      bytes: bytes,
+      chaptersByIndex: params.chaptersByIndex,
+      cacheDirectory: params.cacheDir,
     );
   }
 
-  static Future<ParsedEpubBook> _parseEpubIsolated(dynamic params) async {
-    final List<int> bytes;
-    final String? cacheDir;
-    if (params is _EpubParseParams) {
-      bytes = params.bytes;
-      cacheDir = params.cacheDir;
-    } else if (params is Map) {
-      bytes = params['bytes'] as List<int>;
-      cacheDir = params['cacheDir'] as String?;
-    } else {
-      bytes = params as List<int>;
-      cacheDir = null;
+  static _ParsedEpubChapterArtifact _parseSingleEpubChapter({
+    required int chapterIndex,
+    required String rawHtml,
+    required String cssStr,
+    required String? initialTitle,
+    required Map<String, Map<String, ResolvedCssRule>> cssRuleCache,
+    required bool computeSentences,
+  }) {
+    var title = initialTitle?.trim();
+    final content = XmlHtmlNormalizer.normalizeXmlSelfClosingTags(rawHtml);
+    final rules = cssRuleCache.putIfAbsent(
+      cssStr,
+      () => CssRuleResolver.parse(cssStr, baseFontSize: 12.0),
+    );
+
+    final doc = html_parser.parse(content);
+    HtmlDefragmenter.defragmentDocument(doc);
+    if (title == null || title.isEmpty) {
+      final heading = doc.querySelector('h1, h2, h3, h4, title')?.text.trim();
+      if (heading != null && heading.isNotEmpty) {
+        title = heading;
+      } else {
+        title = 'Chapter ${chapterIndex + 1}';
+      }
     }
+
+    _stampProseMarkers(doc.body, rules);
+    HyphenationHelper.injectIndentTagsInDom(doc.body ?? doc.documentElement, cssRules: rules);
+
+    final contentWithIndent = doc.body?.innerHtml ?? content;
+    final bodyAttrs = (doc.body != null && doc.body!.attributes.isNotEmpty)
+        ? ' ${doc.body!.attributes.entries.map((e) => '${e.key}="${e.value}"').join(' ')}'
+        : '';
+    final headContent = (cssStr.isNotEmpty)
+        ? '<head><meta charset="utf-8"><style type="text/css" id="epub-publisher-styles">$cssStr</style></head>'
+        : '<head><meta charset="utf-8"></head>';
+    final fullDocumentHtml = '<!DOCTYPE html><html>$headContent<body$bodyAttrs>$contentWithIndent</body></html>';
+
+    // Single-DOM-pass chunking + plainText extraction (no 2nd html_parser.parse!)
+    final chunkResult = DomChunker.splitDocument(
+      doc,
+      headContent: headContent,
+      bodyAttrs: bodyAttrs,
+      fallbackFullHtml: fullDocumentHtml,
+    );
+    final plainText = chunkResult.plainText;
+    final spans = computeSentences ? splitIntoSentences(plainText) : const <SentenceSpan>[];
+
+    return _ParsedEpubChapterArtifact(
+      title: title,
+      fullDocumentHtml: fullDocumentHtml,
+      plainText: plainText,
+      sentenceSpans: spans,
+      chunks: chunkResult.chunks,
+      chunkOffsets: chunkResult.chunkStartOffsets,
+      cssStr: cssStr,
+      cssRules: rules,
+    );
+  }
+
+  static Map<int, _ParsedEpubChapterArtifact> _parseEpubChapterBatchIsolated(
+    _EpubBatchParseParams params,
+  ) {
+    final cssRuleCache = <String, Map<String, ResolvedCssRule>>{};
+    final out = <int, _ParsedEpubChapterArtifact>{};
+    for (final entry in params.items.entries) {
+      out[entry.key] = _parseSingleEpubChapter(
+        chapterIndex: entry.key,
+        rawHtml: entry.value.rawHtml,
+        cssStr: entry.value.cssStr,
+        initialTitle: entry.value.title,
+        cssRuleCache: cssRuleCache,
+        computeSentences: params.computeSentences,
+      );
+    }
+    return out;
+  }
+
+  static Future<_EpubStage1Result> _parseEpubStage1Isolated(_EpubStage1Params params) async {
+    final bytes = params.bytes;
+    final cacheDir = params.cacheDir;
 
     List<EpubChapter> rawChapters = [];
     Map<String, int> anchorMap = {};
     List<String> sourceFiles = [];
     List<String> rawChapterCssList = [];
+    Set<int> unresolvedImages = {};
 
-    // 1. Primary: Use the spine-based parser which strictly follows the EPUB
-    // reading order and eliminates duplicate chapters from TOC subchapters.
+    // 1. Primary: spine-based parser resolving images ONLY for targetChapter in Stage 1
     try {
       final parseResult = EpubFallbackParser.parseBookResult(
         bytes,
         cacheDirectory: cacheDir,
+        priorityChapterIndex: params.targetChapter,
       );
       rawChapters = parseResult.chapters;
       anchorMap = parseResult.anchorToChapterIndex;
       sourceFiles = parseResult.chapterSourceFiles;
       rawChapterCssList = parseResult.chapterCss;
+      unresolvedImages = Set<int>.from(parseResult.chaptersWithUnresolvedImages);
     } catch (e) {
       debugPrint('Spine parser failed: $e. Falling back to epubx...');
     }
 
-    // 2. Fallback: If spine parsing failed or produced no chapters, try epubx with deduplication.
+    // 2. Fallback: epubx if spine parser produced no chapters
     if (rawChapters.isEmpty) {
       try {
-        final book = await EpubReader.readBook(bytes);
-        rawChapters = _flattenAndDeduplicateChapters(book.Chapters ?? []);
-        if (book.Content?.Images != null && book.Content!.Images!.isNotEmpty) {
-          final images = book.Content!.Images!;
+        final epubBook = await EpubReader.readBook(bytes);
+        rawChapters = _flattenAndDeduplicateChapters(epubBook.Chapters ?? []);
+        if (epubBook.Content?.Images != null && epubBook.Content!.Images!.isNotEmpty) {
+          final images = epubBook.Content!.Images!;
           for (final ch in rawChapters) {
             var html = ch.HtmlContent ?? '';
             if (html.contains('<img') || html.contains('<image')) {
@@ -418,95 +869,85 @@ class EpubChapterController extends ChangeNotifier {
       throw Exception('No chapters found in EPUB');
     }
 
-    final chapterToCss = <EpubChapter, String>{};
-    for (var i = 0; i < rawChapters.length; i++) {
-      chapterToCss[rawChapters[i]] = i < rawChapterCssList.length ? rawChapterCssList[i] : '';
-    }
-
-    // 3. Final deduplication safety pass: ensure no consecutive chapters have identical content (never drop image chapters).
-    final deduplicatedChapters = <EpubChapter>[];
+    // 3. Final deduplication safety pass while tracking index remapping for CSS/sourceFiles/unresolvedImages
+    final keptIndices = <int>[];
     String? lastContent;
-    for (final ch in rawChapters) {
+    for (var i = 0; i < rawChapters.length; i++) {
+      final ch = rawChapters[i];
       final content = ch.HtmlContent?.trim() ?? '';
       if (content.isEmpty) continue;
-      final hasImage = content.toLowerCase().contains('<img') ||
-          content.toLowerCase().contains('<image') ||
-          content.toLowerCase().contains('<svg') ||
-          content.toLowerCase().contains('<object');
+      final lower = content.toLowerCase();
+      final hasImage = lower.contains('<img') ||
+          lower.contains('<image') ||
+          lower.contains('<svg') ||
+          lower.contains('<object');
       if (!hasImage && content == lastContent) continue;
       lastContent = content;
-      deduplicatedChapters.add(ch);
+      keptIndices.add(i);
     }
 
-    final finalChapters = deduplicatedChapters.isNotEmpty ? deduplicatedChapters : rawChapters;
+    final finalIndices = keptIndices.isNotEmpty
+        ? keptIndices
+        : List<int>.generate(rawChapters.length, (i) => i);
 
     final chapters = <EpubChapterInfo>[];
-    final contents = <String>[];
-    final plainTexts = <String>[];
-    final sentenceSpans = <List<SentenceSpan>>[];
-    final chapterChunks = <List<String>>[];
-    final chapterChunkOffsets = <List<int>>[];
+    final rawHtmls = <String>[];
     final chapterCss = <String>[];
-    final chapterCssRules = <Map<String, ResolvedCssRule>>[];
+    final remappedSources = <String>[];
+    final remappedUnresolved = <int>{};
 
-    for (var i = 0; i < finalChapters.length; i++) {
-      final rawChapter = finalChapters[i];
-      var title = rawChapter.Title?.trim();
-      final rawContent = rawChapter.HtmlContent ?? '';
-      final content = XmlHtmlNormalizer.normalizeXmlSelfClosingTags(rawContent);
-      final cssStr = chapterToCss[rawChapter] ?? '';
-      final rules = CssRuleResolver.parse(cssStr, baseFontSize: 12.0);
-      
-      final doc = html_parser.parse(content);
-      HtmlDefragmenter.defragmentDocument(doc);
-      if (title == null || title.isEmpty) {
-        final heading = doc.querySelector('h1, h2, h3, h4, title')?.text.trim();
-        if (heading != null && heading.isNotEmpty) {
-          title = heading;
-        } else {
-          title = 'Chapter ${i + 1}';
-        }
+    for (var newIdx = 0; newIdx < finalIndices.length; newIdx++) {
+      final oldIdx = finalIndices[newIdx];
+      final ch = rawChapters[oldIdx];
+      final title = ch.Title?.trim();
+      chapters.add(EpubChapterInfo(
+        title: (title != null && title.isNotEmpty) ? title : 'Chapter ${newIdx + 1}',
+      ));
+      rawHtmls.add(ch.HtmlContent ?? '');
+      chapterCss.add(oldIdx < rawChapterCssList.length ? rawChapterCssList[oldIdx] : '');
+      remappedSources.add(oldIdx < sourceFiles.length ? sourceFiles[oldIdx] : '');
+      if (unresolvedImages.contains(oldIdx)) {
+        remappedUnresolved.add(newIdx);
       }
-
-      _stampProseMarkers(doc.body, rules);
-      HyphenationHelper.injectIndentTagsInDom(doc.body ?? doc.documentElement, cssRules: rules);
-
-      final plainText = DomTextUtils.extractPlainText(doc.body ?? doc.documentElement);
-      final spans = splitIntoSentences(plainText);
-      final contentWithIndent = doc.body?.innerHtml ?? content;
-
-      final bodyAttrs = (doc.body != null && doc.body!.attributes.isNotEmpty)
-          ? ' ${doc.body!.attributes.entries.map((e) => '${e.key}="${e.value}"').join(' ')}'
-          : '';
-      final headContent = (cssStr.isNotEmpty)
-          ? '<head><meta charset="utf-8"><style type="text/css" id="epub-publisher-styles">$cssStr</style></head>'
-          : '<head><meta charset="utf-8"></head>';
-      final fullDocumentHtml = '<!DOCTYPE html><html>$headContent<body$bodyAttrs>$contentWithIndent</body></html>';
-
-      // DOM-Level Chunking to keep GPU textures bounded (<4,096px)
-      final chunkResult = DomChunker.split(fullDocumentHtml);
-
-      chapters.add(EpubChapterInfo(title: title));
-      contents.add(fullDocumentHtml);
-      plainTexts.add(plainText);
-      sentenceSpans.add(spans);
-      chapterChunks.add(chunkResult.chunks);
-      chapterChunkOffsets.add(chunkResult.chunkStartOffsets);
-      chapterCss.add(cssStr);
-      chapterCssRules.add(rules);
     }
 
-    return ParsedEpubBook(
+    final safeTarget = params.targetChapter.clamp(0, chapters.length - 1);
+    if (remappedUnresolved.contains(safeTarget)) {
+      final resolvedTargetMap = EpubFallbackParser.resolveImagesForChapters(
+        bytes: bytes,
+        chaptersByIndex: {
+          safeTarget: (
+            html: rawHtmls[safeTarget],
+            chapterPath: remappedSources[safeTarget],
+          ),
+        },
+        cacheDirectory: cacheDir,
+      );
+      if (resolvedTargetMap[safeTarget] != null) {
+        rawHtmls[safeTarget] = resolvedTargetMap[safeTarget]!;
+      }
+      remappedUnresolved.remove(safeTarget);
+    }
+
+    final cssRuleCache = <String, Map<String, ResolvedCssRule>>{};
+    final parsedTarget = _parseSingleEpubChapter(
+      chapterIndex: safeTarget,
+      rawHtml: rawHtmls[safeTarget],
+      cssStr: chapterCss[safeTarget],
+      initialTitle: chapters[safeTarget].title,
+      cssRuleCache: cssRuleCache,
+      computeSentences: true,
+    );
+
+    return _EpubStage1Result(
       chapters: chapters,
-      contents: contents,
-      plainTexts: plainTexts,
-      sentenceSpans: sentenceSpans,
-      anchorToChapterIndex: anchorMap,
-      chapterSourceFiles: sourceFiles,
-      chapterChunks: chapterChunks,
-      chapterChunkOffsets: chapterChunkOffsets,
+      rawHtmls: rawHtmls,
       chapterCss: chapterCss,
-      chapterCssRules: chapterCssRules,
+      anchorToChapterIndex: anchorMap,
+      chapterSourceFiles: remappedSources,
+      chaptersWithUnresolvedImages: remappedUnresolved,
+      parsedTargetIndex: safeTarget,
+      parsedTarget: parsedTarget,
     );
   }
 
@@ -643,18 +1084,27 @@ class EpubChapterController extends ChangeNotifier {
     required List<String> contents,
     required List<String> plainTexts,
     List<List<SentenceSpan>>? sentenceSpans,
+    List<List<String>>? chunks,
+    List<List<int>>? chunkOffsets,
   }) {
     _chapters = List.generate(
       contents.length,
       (i) => EpubChapterInfo(title: 'Chapter ${i + 1}'),
     );
+    _rawChapterHtmls = List<String>.from(contents);
+    _parsedChapterFlags = List<bool>.filled(contents.length, true);
     _allChapterContents = contents;
     _allChapterPlainTexts = plainTexts;
     _allChapterSentenceSpans = sentenceSpans ?? List.generate(contents.length, (_) => []);
+    _allChapterChunks = chunks ?? List.generate(contents.length, (i) => [contents[i]]);
+    _allChapterChunkOffsets = chunkOffsets ?? List.generate(contents.length, (_) => const [0]);
     _chapterChunkKeys.clear();
     _chapterKeys = List.generate(contents.length, (i) => GlobalKey(debugLabel: 'mock-chapter-$i'));
     _currentContent = contents.isNotEmpty ? contents[_currentChapterIndex.clamp(0, contents.length - 1)] : '';
     _currentPlainText = plainTexts.isNotEmpty ? plainTexts[_currentChapterIndex.clamp(0, plainTexts.length - 1)] : '';
+    _continuousAnchorChapter = contents.isEmpty ? 0 : _currentChapterIndex.clamp(0, contents.length - 1);
+    _continuousAnchorChunk = 0;
+    _invalidateChunkPlan();
   }
 
   double estimateScrollOffsetForChapter(int chapterIndex, [double progress = 0.0]) {
@@ -675,25 +1125,39 @@ class EpubChapterController extends ChangeNotifier {
     _isRestoringPosition = true;
     _restoreGeneration++;
     _scrollSeekGeneration++;
-    _currentChapterIndex = targetChapter;
+    final maxIdx = (_chapters?.length ?? _allChapterContents.length) - 1;
+    final safeTarget = maxIdx >= 0
+        ? targetChapter.clamp(0, maxIdx)
+        : (targetChapter < 0 ? 0 : targetChapter);
+    _currentChapterIndex = safeTarget;
     if (progress != null) {
       _chapterProgress = progress.clamp(0.0, 1.0);
     }
 
-    final targetOffset = estimateScrollOffsetForChapter(targetChapter, _chapterProgress);
-    _lastScrollPosition = targetOffset;
-    book.sectionIndex = targetChapter;
+    if (!isChapterParsed(safeTarget)) {
+      unawaited(ensureChapterParsed(safeTarget));
+    }
+
+    final chunkOffsets = safeTarget < _allChapterChunkOffsets.length
+        ? _allChapterChunkOffsets[safeTarget]
+        : const <int>[0];
+    final anchorChar = _lastReadingSentenceStart >= 0 ? _lastReadingSentenceStart : 0;
+    _continuousAnchorChapter = safeTarget;
+    _continuousAnchorChunk = ContinuousChunkPlan.findChunkIndexForCharOffset(
+      chunkOffsets,
+      anchorChar,
+    );
+    _invalidateChunkPlan();
+
+    final targetOffset = estimateScrollOffsetForChapter(safeTarget, _chapterProgress);
+    _lastScrollPosition = 0.0;
+    book.sectionIndex = safeTarget;
     book.scrollPosition = targetOffset;
 
-    if (_scrollController.hasClients) {
-      _scrollController.dispose();
-      _scrollController = ScrollController(initialScrollOffset: targetOffset);
-      _scrollEpoch++;
-      notifyListeners();
-    } else {
-      _scrollController.dispose();
-      _scrollController = ScrollController(initialScrollOffset: targetOffset);
-    }
+    _scrollController.dispose();
+    _scrollController = ScrollController(initialScrollOffset: 0.0);
+    _scrollEpoch++;
+    notifyListeners();
   }
 
   void prepareForPagedMode(int targetChapter, {double? progress}) {
@@ -722,10 +1186,14 @@ class EpubChapterController extends ChangeNotifier {
 
     onBeforeLoad?.call();
 
+    if (!isChapterParsed(index)) {
+      await ensureChapterParsed(index);
+    }
+
     _currentChapterIndex = index;
     _currentContent = _allChapterContents[index];
     _currentPlainText = _allChapterPlainTexts[index];
-    _sentenceSpans = _allChapterSentenceSpans[index];
+    _sentenceSpans = getSentenceSpansForChapter(index);
 
     SentenceSpan? resetSpan;
     if (_currentPlainText.trim().isNotEmpty) {
@@ -752,6 +1220,32 @@ class EpubChapterController extends ChangeNotifier {
       book.scrollPosition = _lastScrollPosition;
       book.lastReadingSentenceStart = _lastReadingSentenceStart;
       book.lastReadingSentenceEnd = _lastReadingSentenceEnd;
+
+      // O(1) centered re-anchor for TOC jumps when centered continuous viewer is mounted
+      if (_isCenteredContinuousActive && _scrollController.hasClients) {
+        _scrollSeekGeneration++;
+        _restoreGeneration++;
+        _continuousAnchorChapter = index;
+        _continuousAnchorChunk = 0;
+        _invalidateChunkPlan();
+        _scrollController.dispose();
+        _scrollController = ScrollController(initialScrollOffset: 0.0);
+        _scrollEpoch++;
+        _isProgrammaticScroll = false;
+        _isRestoringPosition = false;
+        _isTransitioningMode = false;
+        notifyListeners();
+        ensureChapterPrefetched(index);
+        unawaited(repository.updateReadingProgress(
+          book.id,
+          sectionIndex: index,
+          totalPages: _chapters!.length,
+          scrollPosition: 0.0,
+          lastReadingSentenceStart: resetSpan?.start ?? -1,
+          lastReadingSentenceEnd: resetSpan?.end ?? -1,
+        ));
+        return;
+      }
     } else {
       _chapterProgress = 0.0;
       _lastScrollPosition = estimateScrollOffsetForChapter(index, 0.0);
@@ -760,6 +1254,7 @@ class EpubChapterController extends ChangeNotifier {
     }
 
     notifyListeners();
+    ensureChapterPrefetched(index);
 
     unawaited(repository.updateReadingProgress(
       book.id,
@@ -872,7 +1367,7 @@ class EpubChapterController extends ChangeNotifier {
       if (targetIndex < _allChapterContents.length) {
         _currentContent = _allChapterContents[targetIndex];
         _currentPlainText = _allChapterPlainTexts[targetIndex];
-        _sentenceSpans = _allChapterSentenceSpans[targetIndex];
+        _sentenceSpans = getSentenceSpansForChapter(targetIndex);
       }
 
       if (primeBounds && chapterTop != null && chapterHeight != null) {
@@ -936,6 +1431,7 @@ class EpubChapterController extends ChangeNotifier {
       try {
         final scrollableTop = ContinuousScrollHelper.resolveScrollableTop(_scrollController);
         final currentOffset = _scrollController.offset;
+        final minExtent = _scrollController.position.minScrollExtent;
         final maxExtent = _scrollController.position.maxScrollExtent;
         final viewportHeight = _scrollController.position.viewportDimension;
 
@@ -972,7 +1468,7 @@ class EpubChapterController extends ChangeNotifier {
             currentOffset: currentOffset,
           );
 
-          final clampedTarget = idealOffset.clamp(0.0, maxExtent);
+          final clampedTarget = idealOffset.clamp(minExtent, maxExtent);
           final needsJump = (currentOffset - clampedTarget).abs() > 2.0;
 
           if (needsJump) {
@@ -1101,6 +1597,63 @@ class EpubChapterController extends ChangeNotifier {
     final viewportHeight = _scrollController.position.viewportDimension;
     final anchorY = viewportTop + _topReadingAnchorOffset(viewportHeight);
 
+    // Chunk-first coordinate-agnostic resolution (handles centered negative offsets
+    // and deep mid-chapter scroll where chunk 0 / chapterKey is scrolled off-screen).
+    if (_chapterChunkKeys.isNotEmpty) {
+      try {
+        final scrollableTop = ContinuousScrollHelper.resolveScrollableTop(_scrollController);
+        final chunkAnchor = ContinuousScrollHelper.resolveAnchorPositionFromMountedChunks(
+          chapterChunkKeys: _chapterChunkKeys,
+          scrollableTop: scrollableTop,
+          viewportHeight: viewportHeight,
+          plainTextLengthAt: (i) =>
+              (i >= 0 && i < _allChapterPlainTexts.length) ? _allChapterPlainTexts[i].length : 0,
+          chunkOffsetsAt: (i) =>
+              (i >= 0 && i < _allChapterChunkOffsets.length) ? _allChapterChunkOffsets[i] : const [0],
+        );
+        if (chunkAnchor != null &&
+            chunkAnchor.chapterIndex >= 0 &&
+            chunkAnchor.chapterIndex < _allChapterContents.length) {
+          final visibleChapter = chunkAnchor.chapterIndex;
+          final textLen = _allChapterPlainTexts[visibleChapter].length;
+          _chapterProgress = chunkAnchor.fraction;
+          if (textLen > 0 && chunkAnchor.charOffset >= 0) {
+            final charOffset = chunkAnchor.charOffset.clamp(0, math.max<int>(0, textLen - 1)).toInt();
+            final span = sentenceForOffset(getSentenceSpansForChapter(visibleChapter), charOffset) ??
+                SentenceSpan(0, textLen);
+            _lastReadingSentenceStart = charOffset;
+            _lastReadingSentenceEnd = span.end > charOffset ? span.end : charOffset + 1;
+          } else {
+            _lastReadingSentenceStart = -1;
+            _lastReadingSentenceEnd = -1;
+          }
+          _lastScrollPosition = viewportTop;
+          book.sectionIndex = visibleChapter;
+          book.scrollPosition = _lastScrollPosition;
+          book.lastReadingSentenceStart = _lastReadingSentenceStart;
+          book.lastReadingSentenceEnd = _lastReadingSentenceEnd;
+
+          if (visibleChapter != _currentChapterIndex) {
+            _currentChapterIndex = visibleChapter;
+            _currentContent = _allChapterContents[visibleChapter];
+            _currentPlainText = _allChapterPlainTexts[visibleChapter];
+            _sentenceSpans = getSentenceSpansForChapter(visibleChapter);
+            notifyListeners();
+            ensureChapterPrefetched(visibleChapter);
+            unawaited(repository.updateReadingProgress(
+              book.id,
+              sectionIndex: visibleChapter,
+              totalPages: _chapters?.length ?? 0,
+              scrollPosition: _lastScrollPosition,
+              lastReadingSentenceStart: _lastReadingSentenceStart,
+              lastReadingSentenceEnd: _lastReadingSentenceEnd,
+            ));
+          }
+          return;
+        }
+      } catch (_) {}
+    }
+
     // Fast Path (O(1)): Top reading line is still inside the tracked chapter bounds.
     if (_lastTrackedChapter == _currentChapterIndex &&
         _activeChapterBottom > _activeChapterTop &&
@@ -1130,7 +1683,7 @@ class EpubChapterController extends ChangeNotifier {
         );
         _chapterProgress = resolved.fraction;
         final charOffset = resolved.charOffset.clamp(0, math.max<int>(0, textLen - 1)).toInt();
-        final span = sentenceForOffset(_allChapterSentenceSpans[_currentChapterIndex], charOffset) ??
+        final span = sentenceForOffset(getSentenceSpansForChapter(_currentChapterIndex), charOffset) ??
             SentenceSpan(0, textLen);
         _lastReadingSentenceStart = charOffset;
         _lastReadingSentenceEnd = span.end > charOffset ? span.end : charOffset + 1;
@@ -1191,7 +1744,7 @@ class EpubChapterController extends ChangeNotifier {
           );
           _chapterProgress = resolved.fraction;
           final charOffset = resolved.charOffset.clamp(0, math.max<int>(0, textLen - 1)).toInt();
-          final span = sentenceForOffset(_allChapterSentenceSpans[visibleChapter], charOffset) ??
+          final span = sentenceForOffset(getSentenceSpansForChapter(visibleChapter), charOffset) ??
               SentenceSpan(0, textLen);
           _lastReadingSentenceStart = charOffset;
           _lastReadingSentenceEnd = span.end > charOffset ? span.end : charOffset + 1;
@@ -1209,7 +1762,7 @@ class EpubChapterController extends ChangeNotifier {
           _currentChapterIndex = visibleChapter;
           _currentContent = _allChapterContents[visibleChapter];
           _currentPlainText = _allChapterPlainTexts[visibleChapter];
-          _sentenceSpans = _allChapterSentenceSpans[visibleChapter];
+          _sentenceSpans = getSentenceSpansForChapter(visibleChapter);
           notifyListeners();
 
           unawaited(repository.updateReadingProgress(
@@ -1285,6 +1838,57 @@ class EpubChapterController extends ChangeNotifier {
       scrollableTop = ContinuousScrollHelper.resolveScrollableTop(_scrollController);
     } catch (_) {}
 
+    if (_chapterChunkKeys.isNotEmpty) {
+      final chunkAnchor = ContinuousScrollHelper.resolveAnchorPositionFromMountedChunks(
+        chapterChunkKeys: _chapterChunkKeys,
+        scrollableTop: scrollableTop,
+        viewportHeight: viewportHeight,
+        plainTextLengthAt: (i) =>
+            (i >= 0 && i < _allChapterPlainTexts.length) ? _allChapterPlainTexts[i].length : 0,
+        chunkOffsetsAt: (i) =>
+            (i >= 0 && i < _allChapterChunkOffsets.length) ? _allChapterChunkOffsets[i] : const [0],
+      );
+      if (chunkAnchor != null &&
+          chunkAnchor.chapterIndex >= 0 &&
+          chunkAnchor.chapterIndex < _allChapterPlainTexts.length) {
+        final activeIdx = chunkAnchor.chapterIndex;
+        if (activeIdx != _currentChapterIndex) {
+          _currentChapterIndex = activeIdx;
+          _currentContent = _allChapterContents[activeIdx];
+          _currentPlainText = _allChapterPlainTexts[activeIdx];
+          _sentenceSpans = getSentenceSpansForChapter(activeIdx);
+          notifyListeners();
+        }
+        final text = _allChapterPlainTexts[activeIdx];
+        _lastScrollPosition = currentOffset;
+        book.sectionIndex = activeIdx;
+        book.scrollPosition = _lastScrollPosition;
+        if (text.trim().isEmpty || chunkAnchor.charOffset < 0) {
+          _chapterProgress = 0.0;
+          _lastReadingSentenceStart = -1;
+          _lastReadingSentenceEnd = -1;
+        } else {
+          _chapterProgress = chunkAnchor.fraction;
+          final charOffset = chunkAnchor.charOffset.clamp(0, math.max<int>(0, text.length - 1)).toInt();
+          final span = sentenceForOffset(getSentenceSpansForChapter(activeIdx), charOffset) ??
+              SentenceSpan(0, text.length);
+          _lastReadingSentenceStart = charOffset;
+          _lastReadingSentenceEnd = span.end > charOffset ? span.end : charOffset + 1;
+        }
+        book.lastReadingSentenceStart = _lastReadingSentenceStart;
+        book.lastReadingSentenceEnd = _lastReadingSentenceEnd;
+        unawaited(repository.updateReadingProgress(
+          book.id,
+          sectionIndex: activeIdx,
+          totalPages: _chapters?.length ?? 0,
+          scrollPosition: _lastScrollPosition,
+          lastReadingSentenceStart: _lastReadingSentenceStart,
+          lastReadingSentenceEnd: _lastReadingSentenceEnd,
+        ));
+        return;
+      }
+    }
+
     final scan = ContinuousScrollHelper.scanMountedChapters(
       chapterKeys: _chapterKeys,
       scrollableTop: scrollableTop,
@@ -1300,7 +1904,7 @@ class EpubChapterController extends ChangeNotifier {
       _currentChapterIndex = activeIdx;
       _currentContent = _allChapterContents[activeIdx];
       _currentPlainText = _allChapterPlainTexts[activeIdx];
-      _sentenceSpans = _allChapterSentenceSpans[activeIdx];
+      _sentenceSpans = getSentenceSpansForChapter(activeIdx);
       notifyListeners();
     }
 
@@ -1343,7 +1947,7 @@ class EpubChapterController extends ChangeNotifier {
 
     _chapterProgress = resolved.fraction;
     final charOffset = resolved.charOffset.clamp(0, math.max<int>(0, text.length - 1)).toInt();
-    final span = sentenceForOffset(_allChapterSentenceSpans[activeIdx], charOffset) ??
+    final span = sentenceForOffset(getSentenceSpansForChapter(activeIdx), charOffset) ??
         SentenceSpan(0, text.length);
     _lastReadingSentenceStart = charOffset;
     _lastReadingSentenceEnd = span.end > charOffset ? span.end : charOffset + 1;
@@ -1462,7 +2066,7 @@ class EpubChapterController extends ChangeNotifier {
     if (text.trim().isEmpty) return SentenceSpan(0, text.length);
     final maxIndex = text.length - 1;
     final approxIndex = maxIndex <= 0 ? 0 : (fraction * maxIndex).round().clamp(0, maxIndex);
-    final spans = _allChapterSentenceSpans[chapterIndex];
+    final spans = getSentenceSpansForChapter(chapterIndex);
     return sentenceForOffset(spans, approxIndex) ?? SentenceSpan(0, text.length);
   }
 
@@ -1488,14 +2092,96 @@ class EpubChapterController extends ChangeNotifier {
       WidgetsBinding.instance.ensureVisualUpdate();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (gen != _scrollSeekGeneration) return;
-        if (_scrollController.hasClients && _scrollController.offset > 0.0) {
-          _scrollController.jumpTo(0.0);
+        if (_scrollController.hasClients && _scrollController.offset != 0.0) {
+          final pos = _scrollController.position;
+          _scrollController.jumpTo(0.0.clamp(pos.minScrollExtent, pos.maxScrollExtent));
         }
         _isProgrammaticScroll = false;
         _isRestoringPosition = false;
         _isTransitioningMode = false;
         notifyListeners();
       });
+      return;
+    }
+
+    // Fast 1-frame smart-position alignment when centered continuous viewer is active
+    if (_isCenteredContinuousActive) {
+      final gen = ++_scrollSeekGeneration;
+      _restoreGeneration++;
+      _isProgrammaticScroll = true;
+      _isRestoringPosition = true;
+      final anchorChunk = _continuousAnchorChunk;
+      final targetChar = _lastReadingSentenceStart >= 0 ? _lastReadingSentenceStart : null;
+
+      void alignMountedAnchor(int attempt) {
+        WidgetsBinding.instance.ensureVisualUpdate();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (gen != _scrollSeekGeneration) return;
+          if (!_scrollController.hasClients) {
+            if (attempt < 5) {
+              alignMountedAnchor(attempt + 1);
+            } else {
+              _isProgrammaticScroll = false;
+              _isRestoringPosition = false;
+              _isTransitioningMode = false;
+              notifyListeners();
+            }
+            return;
+          }
+
+          final targetKey = chunkKey(chapterIndex, anchorChunk);
+          final chunkOffsets = chapterIndex < _allChapterChunkOffsets.length
+              ? _allChapterChunkOffsets[chapterIndex]
+              : const <int>[0];
+          final plainLen = chapterIndex < _allChapterPlainTexts.length
+              ? _allChapterPlainTexts[chapterIndex].length
+              : 0;
+          final chunkStart = anchorChunk < chunkOffsets.length ? chunkOffsets[anchorChunk] : 0;
+          final chunkEnd = (anchorChunk + 1 < chunkOffsets.length)
+              ? chunkOffsets[anchorChunk + 1]
+              : plainLen;
+
+          final pos = _scrollController.position;
+          final scrollableTop = ContinuousScrollHelper.resolveScrollableTop(_scrollController);
+          final targetOffset = ContinuousScrollHelper.resolveTargetOffsetInMountedChunk(
+            chunkKey: targetKey,
+            chunkIndex: anchorChunk,
+            targetCharOffset: targetChar,
+            chunkStart: chunkStart,
+            chunkEnd: chunkEnd,
+            viewportHeight: pos.viewportDimension,
+            scrollableTop: scrollableTop,
+            currentOffset: _scrollController.offset,
+            minScrollExtent: pos.minScrollExtent,
+            maxScrollExtent: pos.maxScrollExtent,
+          );
+
+          if (targetOffset != null) {
+            if ((_scrollController.offset - targetOffset).abs() > 1.5) {
+              _scrollController.jumpTo(targetOffset);
+            }
+            _lastScrollPosition = _scrollController.offset;
+            book.sectionIndex = chapterIndex;
+            book.scrollPosition = _lastScrollPosition;
+            _isProgrammaticScroll = false;
+            _isRestoringPosition = false;
+            _isTransitioningMode = false;
+            notifyListeners();
+            return;
+          }
+
+          if (attempt < 4) {
+            alignMountedAnchor(attempt + 1);
+          } else {
+            _isProgrammaticScroll = false;
+            _isRestoringPosition = false;
+            _isTransitioningMode = false;
+            notifyListeners();
+          }
+        });
+      }
+
+      alignMountedAnchor(0);
       return;
     }
 
@@ -1573,6 +2259,7 @@ class EpubChapterController extends ChangeNotifier {
   }
 
   void cleanup() {
+    _backgroundParseEpoch++;
     final resolved = _resolvedFile;
     if (resolved != null) {
       _resolvedFile = null;

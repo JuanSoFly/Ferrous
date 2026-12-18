@@ -1,6 +1,140 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
+class ContinuousChunkRef {
+  final int chapterIndex;
+  final int chunkIndex;
+
+  const ContinuousChunkRef(this.chapterIndex, this.chunkIndex);
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is ContinuousChunkRef &&
+        other.chapterIndex == chapterIndex &&
+        other.chunkIndex == chunkIndex;
+  }
+
+  @override
+  int get hashCode => Object.hash(chapterIndex, chunkIndex);
+
+  @override
+  String toString() => 'ContinuousChunkRef($chapterIndex, $chunkIndex)';
+}
+
+/// Maps flat reverse/forward sliver indices around an `(anchorChapter, anchorChunk)`
+/// center point for O(1)-entry bidirectional `CustomScrollView` rendering.
+class ContinuousChunkPlan {
+  final List<int> chapterChunkCounts;
+  final int anchorChapter;
+  final int anchorChunk;
+  final List<int> _prefixSums;
+  final int anchorFlatIndex;
+
+  ContinuousChunkPlan._({
+    required this.chapterChunkCounts,
+    required this.anchorChapter,
+    required this.anchorChunk,
+    required List<int> prefixSums,
+    required this.anchorFlatIndex,
+  }) : _prefixSums = prefixSums;
+
+  factory ContinuousChunkPlan({
+    required List<int> chapterChunkCounts,
+    required int anchorChapter,
+    required int anchorChunk,
+  }) {
+    final normalizedCounts = List<int>.generate(
+      chapterChunkCounts.length,
+      (i) => math.max(1, chapterChunkCounts[i]),
+      growable: false,
+    );
+    final prefixSums = List<int>.filled(normalizedCounts.length + 1, 0);
+    for (int i = 0; i < normalizedCounts.length; i++) {
+      prefixSums[i + 1] = prefixSums[i] + normalizedCounts[i];
+    }
+
+    if (normalizedCounts.isEmpty) {
+      return ContinuousChunkPlan._(
+        chapterChunkCounts: const [],
+        anchorChapter: 0,
+        anchorChunk: 0,
+        prefixSums: prefixSums,
+        anchorFlatIndex: 0,
+      );
+    }
+
+    final safeChapter = anchorChapter.clamp(0, normalizedCounts.length - 1);
+    final safeChunk = anchorChunk.clamp(0, normalizedCounts[safeChapter] - 1);
+    final anchorFlat = prefixSums[safeChapter] + safeChunk;
+
+    return ContinuousChunkPlan._(
+      chapterChunkCounts: normalizedCounts,
+      anchorChapter: safeChapter,
+      anchorChunk: safeChunk,
+      prefixSums: prefixSums,
+      anchorFlatIndex: anchorFlat,
+    );
+  }
+
+  int get chapterCount => chapterChunkCounts.length;
+  int get totalChunks => _prefixSums.isEmpty ? 0 : _prefixSums.last;
+  int get reverseItemCount => anchorFlatIndex;
+  int get forwardItemCount => math.max(0, totalChunks - anchorFlatIndex);
+
+  int chunkCountForChapter(int chapterIndex) {
+    if (chapterIndex < 0 || chapterIndex >= chapterChunkCounts.length) return 1;
+    return chapterChunkCounts[chapterIndex];
+  }
+
+  ContinuousChunkRef resolveFlat(int flatIndex) {
+    if (chapterChunkCounts.isEmpty) {
+      return const ContinuousChunkRef(0, 0);
+    }
+    final clamped = flatIndex.clamp(0, totalChunks - 1);
+    int low = 0;
+    int high = chapterChunkCounts.length - 1;
+    while (low < high) {
+      final mid = (low + high + 1) >> 1;
+      if (_prefixSums[mid] <= clamped) {
+        low = mid;
+      } else {
+        high = mid - 1;
+      }
+    }
+    final chunkIdx = clamped - _prefixSums[low];
+    return ContinuousChunkRef(low, chunkIdx);
+  }
+
+  /// Resolves a reverse-sliver index (`0` = immediately before anchor,
+  /// `reverseItemCount - 1` = `(0, 0)`).
+  ContinuousChunkRef resolveReverse(int reverseIdx) {
+    return resolveFlat(anchorFlatIndex - 1 - reverseIdx);
+  }
+
+  /// Resolves a forward/center-sliver index (`0` = anchor chunk).
+  ContinuousChunkRef resolveForward(int forwardIdx) {
+    return resolveFlat(anchorFlatIndex + forwardIdx);
+  }
+
+  /// Binary-searches [chunkOffsets] for the largest chunk index whose start
+  /// offset is `<= charOffset`.
+  static int findChunkIndexForCharOffset(List<int> chunkOffsets, int charOffset) {
+    if (chunkOffsets.isEmpty || charOffset <= 0) return 0;
+    int low = 0;
+    int high = chunkOffsets.length - 1;
+    while (low < high) {
+      final mid = (low + high + 1) >> 1;
+      if (chunkOffsets[mid] <= charOffset) {
+        low = mid;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return low;
+  }
+}
+
 class MountedChaptersScan {
   final int? minMounted;
   final double minMountedTop;
@@ -418,6 +552,168 @@ class ContinuousScrollHelper {
             chapterHeight * targetFraction.clamp(0.0, 1.0) -
             anchorOffset)
         .clamp(chapterTop, chapterTop + chapterHeight);
+  }
+
+  /// Coordinate-system-agnostic viewport scan over mounted chunk keys (works
+  /// identically for negative, zero, and positive centered `ScrollController` offsets).
+  static ({
+    int chapterIndex,
+    int chunkIndex,
+    int charOffset,
+    double fraction,
+  })? resolveAnchorPositionFromMountedChunks({
+    required Map<int, List<GlobalKey>> chapterChunkKeys,
+    required double scrollableTop,
+    required double viewportHeight,
+    required int Function(int chapterIndex) plainTextLengthAt,
+    required List<int> Function(int chapterIndex) chunkOffsetsAt,
+  }) {
+    final anchorRelY = topReadingAnchorOffset(viewportHeight);
+
+    int? hitChapter;
+    int? hitChunk;
+    double hitTop = 0.0;
+    double hitHeight = 0.0;
+
+    int? lastAboveChapter;
+    int? lastAboveChunk;
+    double lastAboveBottom = double.negativeInfinity;
+
+    int? firstBelowChapter;
+    int? firstBelowChunk;
+    double firstBelowTop = double.infinity;
+
+    for (final entry in chapterChunkKeys.entries) {
+      final chapterIdx = entry.key;
+      final keys = entry.value;
+      for (int k = 0; k < keys.length; k++) {
+        final box = keys[k].currentContext?.findRenderObject() as RenderBox?;
+        if (box == null || !box.attached || !box.hasSize || box.size.height <= 0) {
+          continue;
+        }
+        final relTop = box.localToGlobal(Offset.zero).dy - scrollableTop;
+        final h = box.size.height;
+        final relBottom = relTop + h;
+
+        if (anchorRelY >= relTop && anchorRelY < relBottom) {
+          hitChapter = chapterIdx;
+          hitChunk = k;
+          hitTop = relTop;
+          hitHeight = h;
+          break;
+        } else if (relBottom <= anchorRelY && relBottom > lastAboveBottom) {
+          lastAboveBottom = relBottom;
+          lastAboveChapter = chapterIdx;
+          lastAboveChunk = k;
+        } else if (relTop > anchorRelY && relTop < firstBelowTop) {
+          firstBelowTop = relTop;
+          firstBelowChapter = chapterIdx;
+          firstBelowChunk = k;
+        }
+      }
+      if (hitChapter != null) break;
+    }
+
+    if (hitChapter == null) {
+      if (lastAboveChapter != null && firstBelowChapter != null) {
+        final distAbove = anchorRelY - lastAboveBottom;
+        final distBelow = firstBelowTop - anchorRelY;
+        if (distBelow <= distAbove) {
+          hitChapter = firstBelowChapter;
+          hitChunk = firstBelowChunk;
+          hitTop = firstBelowTop;
+          hitHeight = 1.0;
+        } else {
+          hitChapter = lastAboveChapter;
+          hitChunk = lastAboveChunk;
+          hitTop = lastAboveBottom - 1.0;
+          hitHeight = 1.0;
+        }
+      } else if (firstBelowChapter != null) {
+        hitChapter = firstBelowChapter;
+        hitChunk = firstBelowChunk;
+        hitTop = firstBelowTop;
+        hitHeight = 1.0;
+      } else if (lastAboveChapter != null) {
+        hitChapter = lastAboveChapter;
+        hitChunk = lastAboveChunk;
+        hitTop = lastAboveBottom - 1.0;
+        hitHeight = 1.0;
+      } else {
+        return null;
+      }
+    }
+
+    final chapterIdx = hitChapter;
+    final chunkIdx = hitChunk!;
+    final plainLen = plainTextLengthAt(chapterIdx);
+    if (plainLen <= 0) {
+      return (
+        chapterIndex: chapterIdx,
+        chunkIndex: chunkIdx,
+        charOffset: -1,
+        fraction: 0.0,
+      );
+    }
+
+    final maxSafeChar = math.max(0, plainLen - 1);
+    final offsets = chunkOffsetsAt(chapterIdx);
+    final chunkStart = (chunkIdx < offsets.length) ? offsets[chunkIdx] : 0;
+    final chunkEnd = (chunkIdx + 1 < offsets.length) ? offsets[chunkIdx + 1] : plainLen;
+    final inChunkFrac = hitHeight > 0
+        ? ((anchorRelY - hitTop) / hitHeight).clamp(0.0, 1.0)
+        : 0.0;
+    final charOffset = (chunkStart + (chunkEnd - chunkStart) * inChunkFrac)
+        .round()
+        .clamp(0, maxSafeChar);
+    final fraction = maxSafeChar > 0 ? (charOffset / maxSafeChar).clamp(0.0, 1.0) : 0.0;
+
+    return (
+      chapterIndex: chapterIdx,
+      chunkIndex: chunkIdx,
+      charOffset: charOffset,
+      fraction: fraction,
+    );
+  }
+
+  /// Computes the exact scroll offset required to align [targetCharOffset]
+  /// inside a mounted chunk to [topReadingAnchorOffset], clamped strictly to
+  /// `[minScrollExtent, maxScrollExtent]` (supporting negative centered offsets).
+  static double? resolveTargetOffsetInMountedChunk({
+    required GlobalKey chunkKey,
+    required int chunkIndex,
+    required int? targetCharOffset,
+    required int chunkStart,
+    required int chunkEnd,
+    required double viewportHeight,
+    required double scrollableTop,
+    required double currentOffset,
+    required double minScrollExtent,
+    required double maxScrollExtent,
+  }) {
+    final box = chunkKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.attached || !box.hasSize || box.size.height <= 0) {
+      return null;
+    }
+
+    final relTop = box.localToGlobal(Offset.zero).dy - scrollableTop;
+    final chunkTopOffset = currentOffset + relTop;
+
+    final double ideal;
+    if ((targetCharOffset == null || targetCharOffset <= 0) && chunkIndex == 0) {
+      ideal = chunkTopOffset;
+    } else {
+      final anchorOffset = topReadingAnchorOffset(viewportHeight);
+      final target = targetCharOffset ?? chunkStart;
+      final inChunkFrac = (chunkEnd > chunkStart)
+          ? ((target - chunkStart) / (chunkEnd - chunkStart)).clamp(0.0, 1.0)
+          : 0.0;
+      ideal = chunkTopOffset + box.size.height * inChunkFrac - anchorOffset;
+    }
+
+    final lower = math.min(minScrollExtent, maxScrollExtent);
+    final upper = math.max(minScrollExtent, maxScrollExtent);
+    return ideal.clamp(lower, upper);
   }
 
   static NextUnmountedJump computeNextUnmountedJump({

@@ -2,6 +2,7 @@
 import 'package:flutter/rendering.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
+import 'package:ferrous/features/reader/controllers/continuous_scroll_helper.dart';
 import 'package:ferrous/features/reader/controllers/epub_chapter_controller.dart';
 import 'package:ferrous/features/reader/controllers/epub_tts_controller.dart';
 import 'package:ferrous/features/reader/controllers/reader_mode_controller.dart';
@@ -56,6 +57,80 @@ class _EpubContinuousViewerState extends State<EpubContinuousViewer> {
   bool _hadSelectionOnTapDown = false;
 
   @override
+  void initState() {
+    super.initState();
+    widget.chapterController.setCenteredContinuousActive(true);
+  }
+
+  @override
+  void didUpdateWidget(EpubContinuousViewer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.chapterController != widget.chapterController) {
+      oldWidget.chapterController.setCenteredContinuousActive(false);
+      widget.chapterController.setCenteredContinuousActive(true);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.chapterController.setCenteredContinuousActive(false);
+    super.dispose();
+  }
+
+  Widget _buildChunkItem(
+    BuildContext context,
+    ContinuousChunkPlan plan,
+    ContinuousChunkRef ref,
+  ) {
+    final controller = widget.chapterController;
+    final totalChapters = controller.chapters?.length ?? 0;
+    if (ref.chapterIndex < 0 || ref.chapterIndex >= totalChapters) {
+      return const SizedBox.shrink();
+    }
+
+    controller.ensureChapterPrefetched(ref.chapterIndex);
+
+    final chunks = ref.chapterIndex < controller.allChapterChunks.length
+        ? controller.allChapterChunks[ref.chapterIndex]
+        : const <String>[];
+    final htmlContent = ref.chapterIndex < controller.allChapterContents.length
+        ? controller.allChapterContents[ref.chapterIndex]
+        : '';
+    final chunkHtml = (ref.chunkIndex >= 0 && ref.chunkIndex < chunks.length)
+        ? chunks[ref.chunkIndex]
+        : htmlContent;
+
+    final chapterChunkCount = plan.chunkCountForChapter(ref.chapterIndex);
+    final isFirstChunk = ref.chunkIndex == 0;
+    final isLastChunkOfBook =
+        ref.chapterIndex == totalChapters - 1 && ref.chunkIndex == chapterChunkCount - 1;
+    final outerKey = (isFirstChunk && ref.chapterIndex < controller.chapterKeys.length)
+        ? controller.chapterKeys[ref.chapterIndex]
+        : null;
+
+    return Padding(
+      key: outerKey,
+      padding: EdgeInsets.only(
+        left: 16.0,
+        right: 16.0,
+        top: isFirstChunk
+            ? (ref.chapterIndex == 0 ? widget.topPadding : widget.chapterSpacing)
+            : 0.0,
+        bottom: isLastChunkOfBook ? widget.bottomPadding : 0.0,
+      ),
+      child: EpubContentViewer(
+        chapterIndex: ref.chapterIndex,
+        htmlContent: htmlContent,
+        singleChunkIndex: ref.chunkIndex,
+        singleChunkHtml: chunkHtml,
+        chapterController: controller,
+        ttsController: widget.ttsController,
+        useChunkKeys: true,
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     if (widget.chapterController.chapters == null) return const SizedBox.shrink();
 
@@ -87,8 +162,6 @@ class _EpubContinuousViewerState extends State<EpubContinuousViewer> {
     }
     _lastLayoutConfig = layoutConfig;
     _lastScreenSize = screenSize;
-
-    final totalCount = widget.chapterController.chapters!.length;
 
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
@@ -145,32 +218,38 @@ class _EpubContinuousViewerState extends State<EpubContinuousViewer> {
             widget.onToggleChrome();
             widget.onTapUp(details);
           },
-          child: ListView.builder(
-            key: ValueKey('epub-continuous-${widget.chapterController.scrollEpoch}'),
-            controller: widget.chapterController.scrollController,
-            scrollCacheExtent: const ScrollCacheExtent.pixels(800.0),
-            addRepaintBoundaries: true,
-            itemCount: totalCount,
-            itemBuilder: (context, index) {
-              final chapterIndex = index;
-              final isLast = chapterIndex == widget.chapterController.chapters!.length - 1;
-              final htmlContent = widget.chapterController.allChapterContents[chapterIndex];
+          child: ListenableBuilder(
+            listenable: widget.chapterController,
+            builder: (context, _) {
+              final plan = widget.chapterController.continuousChunkPlan;
+              final epoch = widget.chapterController.scrollEpoch;
+              final centerKey = ValueKey('epub-continuous-center-$epoch');
 
-              return Padding(
-                key: widget.chapterController.chapterKeys[chapterIndex],
-                padding: EdgeInsets.only(
-                  left: 16.0,
-                  right: 16.0,
-                  top: chapterIndex == 0 ? widget.topPadding : widget.chapterSpacing,
-                  bottom: isLast ? widget.bottomPadding : 0.0,
-                ),
-                child: EpubContentViewer(
-                  chapterIndex: chapterIndex,
-                  htmlContent: htmlContent,
-                  chapterController: widget.chapterController,
-                  ttsController: widget.ttsController,
-                  useChunkKeys: true,
-                ),
+              return CustomScrollView(
+                key: ValueKey('epub-continuous-$epoch'),
+                center: centerKey,
+                controller: widget.chapterController.scrollController,
+                scrollCacheExtent: const ScrollCacheExtent.pixels(600.0),
+                slivers: [
+                  if (plan.reverseItemCount > 0)
+                    SliverList.builder(
+                      itemCount: plan.reverseItemCount,
+                      addRepaintBoundaries: true,
+                      itemBuilder: (context, reverseIdx) {
+                        final ref = plan.resolveReverse(reverseIdx);
+                        return _buildChunkItem(context, plan, ref);
+                      },
+                    ),
+                  SliverList.builder(
+                    key: centerKey,
+                    itemCount: plan.forwardItemCount,
+                    addRepaintBoundaries: true,
+                    itemBuilder: (context, forwardIdx) {
+                      final ref = plan.resolveForward(forwardIdx);
+                      return _buildChunkItem(context, plan, ref);
+                    },
+                  ),
+                ],
               );
             },
           ),

@@ -835,9 +835,14 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val listener = thermalListenerObj ?: return
         thermalListenerObj = null
-        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (powerManager != null) {
+            try {
+                Api29ThermalHelper.unregister(powerManager, listener)
+            } catch (_: Exception) {}
+        }
         try {
-            Api29ThermalHelper.unregister(powerManager, listener)
+            FerrousApplication.from(this).bubbleChannel?.notifyThermalStatusChanged(0)
         } catch (_: Exception) {}
     }
 

@@ -8,7 +8,9 @@ import 'package:flutter_html/flutter_html.dart';
 import 'package:flutter_html_table/flutter_html_table.dart';
 import 'package:ferrous/features/reader/widgets/html_table_viewer.dart';
 import 'package:html/parser.dart' as html_parser;
+import 'package:html/dom.dart' as dom;
 import 'package:uuid/uuid.dart';
+import 'package:ferrous/core/utils/dom_chunker.dart';
 import 'package:ferrous/core/models/annotation.dart';
 import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/core/utils/annotation_color_palette.dart';
@@ -35,7 +37,6 @@ import 'package:ferrous/features/reader/models/reader_host_context.dart';
 import 'package:ferrous/features/reader/tts_highlight_extension.dart';
 import 'package:ferrous/features/reader/tts_controls_sheet.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
-import 'package:ferrous/core/utils/dom_text_utils.dart';
 import 'package:ferrous/core/utils/reader_font_helper.dart';
 import 'package:ferrous/core/constants/book_textures.dart';
 import 'package:ferrous/features/reader/widgets/book_background_texture.dart';
@@ -104,10 +105,43 @@ class HtmlReaderConfig {
   );
 }
 
+/// Single-pass background processing payload for HTML/DOCX documents.
+class _HtmlDocProcessParams {
+  final String rawHtml;
+  final bool applyHyphenation;
+  final bool applyIndent;
+
+  const _HtmlDocProcessParams({
+    required this.rawHtml,
+    required this.applyHyphenation,
+    required this.applyIndent,
+  });
+}
+
+class _HtmlDocProcessResult {
+  final String htmlContent;
+  final List<String> chunks;
+  final List<int> chunkOffsets;
+  final String plainText;
+  final List<SentenceSpan> sentenceSpans;
+  final List<HtmlTocEntry> tocEntries;
+
+  const _HtmlDocProcessResult({
+    required this.htmlContent,
+    required this.chunks,
+    required this.chunkOffsets,
+    required this.plainText,
+    required this.sentenceSpans,
+    required this.tocEntries,
+  });
+}
+
 abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T>
     with WidgetsBindingObserver {
   String? _htmlContent;
-  String? _processedHtml;
+  List<String> _baseChunks = const [];
+  List<String>? _processedChunks;
+  List<int> _chunkStartOffsets = const [];
   bool _processedWithHyphenation = false;
   bool _processedWithIndent = false;
   bool _isLoading = true;
@@ -221,6 +255,16 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
   Future<void> _loadDocument() async {
     // Capture theme repository before async operations
     final themeRepo = context.read<ReaderThemeRepository>();
+    final shouldHyphenate = themeRepo.config.hyphenation;
+    final shouldIndent = themeRepo.config.paragraphIndent;
+    final fontFamily = themeRepo.config.fontFamily;
+    final fontWeight = themeRepo.config.fontWeight;
+    _lastLoadedFontKey = '$fontFamily:$fontWeight';
+
+    // Preload font asynchronously without blocking Frame 1
+    unawaited(_preloadFont(fontFamily, fontWeight).then((loaded) {
+      if (loaded && mounted) setState(() {});
+    }));
 
     try {
       final resolver = BookFileResolver();
@@ -228,51 +272,28 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
       _resolvedFile = resolved;
       BookFileResolver.retainMedia('docx_${resolved.path}');
       final rawHtml = await loadContent(resolved.path);
-      final html = HyphenationHelper.injectIndentTags(rawHtml);
 
-      // Run expensive text processing in background isolates on the post-indent HTML baseline
-      final plainTextFuture = compute(_htmlToPlainTextStatic, html);
-      final sentenceSpansFuture = plainTextFuture.then(
-        (plainText) => compute(splitIntoSentences, plainText),
+      // Single background isolate pass: parse DOM once -> TOC -> indent/hyphenation -> DomChunker.splitDocument -> plainText -> sentences
+      final processed = await compute(
+        _processHtmlDocumentIsolated,
+        _HtmlDocProcessParams(
+          rawHtml: rawHtml,
+          applyHyphenation: shouldHyphenate,
+          applyIndent: shouldIndent,
+        ),
       );
-      final tocEntriesFuture = compute(_htmlToTocStatic, html);
 
-      // Precompute hyphenation in background if enabled.
-      final shouldHyphenate = themeRepo.config.hyphenation;
-      final shouldIndent = themeRepo.config.paragraphIndent;
-      Future<String?> processedHtmlFuture;
-      if (shouldHyphenate || shouldIndent) {
-        processedHtmlFuture = compute(
-          HyphenationHelper.processHtmlAndIndentIsolated,
-          {
-            'html': html,
-            'hyphenation': shouldHyphenate,
-            'paragraphIndent': shouldIndent,
-          },
-        );
-      } else {
-        processedHtmlFuture = Future.value(null);
-      }
-
-      // Preload the current font family and weight before rendering
-      final fontFamily = themeRepo.config.fontFamily;
-      final fontWeight = themeRepo.config.fontWeight;
-      await _preloadFont(fontFamily, fontWeight);
-      _lastLoadedFontKey = '$fontFamily:$fontWeight';
-
-      final plainText = await plainTextFuture;
-      final sentenceSpans = await sentenceSpansFuture;
-      final processedHtml = await processedHtmlFuture;
-      final tocEntries = await tocEntriesFuture;
-
+      if (!mounted) return;
       setState(() {
-        _htmlContent = html;
-        _plainText = plainText;
-        _sentenceSpans = sentenceSpans;
-        _processedHtml = processedHtml;
+        _htmlContent = processed.htmlContent;
+        _baseChunks = processed.chunks;
+        _processedChunks = processed.chunks;
+        _chunkStartOffsets = processed.chunkOffsets;
+        _plainText = processed.plainText;
+        _sentenceSpans = processed.sentenceSpans;
         _processedWithHyphenation = shouldHyphenate;
         _processedWithIndent = shouldIndent;
-        _tocEntries = tocEntries;
+        _tocEntries = processed.tocEntries;
         _isLoading = false;
       });
 
@@ -281,6 +302,7 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
       });
     } catch (e, stack) {
       DiagnosticLogger.instance.logError(widget.book.format.toUpperCase(), e, stack);
+      if (!mounted) return;
       setState(() {
         _error = e.toString();
         _isLoading = false;
@@ -318,24 +340,23 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
 
       if (shouldHyphenate != _processedWithHyphenation ||
           shouldIndent != _processedWithIndent) {
-        if (!shouldHyphenate && !shouldIndent) {
+        if (!shouldHyphenate && _processedWithHyphenation == false) {
+          // <p-indent> visibility is already gated live in TagExtension; zero re-parse needed!
           setState(() {
-            _processedHtml = null;
-            _processedWithHyphenation = false;
-            _processedWithIndent = false;
+            _processedWithIndent = shouldIndent;
           });
         } else {
           compute(
-            HyphenationHelper.processHtmlAndIndentIsolated,
-            {
-              'html': _htmlContent!,
-              'hyphenation': shouldHyphenate,
-              'paragraphIndent': shouldIndent,
-            },
+            _reprocessChunksIsolated,
+            (
+              chunks: _baseChunks,
+              hyphenation: shouldHyphenate,
+              paragraphIndent: shouldIndent,
+            ),
           ).then((result) {
             if (mounted) {
               setState(() {
-                _processedHtml = result;
+                _processedChunks = result;
                 _processedWithHyphenation = shouldHyphenate;
                 _processedWithIndent = shouldIndent;
               });
@@ -725,16 +746,81 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
     }
   }
 
-  static String _htmlToPlainTextStatic(String html) {
-    if (html.trim().isEmpty) return '';
-    final document = html_parser.parse(html);
-    document.querySelectorAll('script,style,noscript').forEach((e) => e.remove());
-    return DomTextUtils.extractPlainText(document.body ?? document.documentElement);
+  static List<String> _reprocessChunksIsolated(
+    ({List<String> chunks, bool hyphenation, bool paragraphIndent}) params,
+  ) {
+    return params.chunks
+        .map(
+          (chunk) => HyphenationHelper.processHtmlAndIndent(
+            chunk,
+            applyHyphenation: params.hyphenation,
+            applyIndent: params.paragraphIndent,
+            alreadyDefragmented: true,
+            alreadyIndentTagged: true,
+          ),
+        )
+        .toList(growable: false);
   }
 
-  static List<HtmlTocEntry> _htmlToTocStatic(String html) {
-    if (html.trim().isEmpty) return const [];
-    final document = html_parser.parse(html);
+  static _HtmlDocProcessResult _processHtmlDocumentIsolated(_HtmlDocProcessParams params) {
+    final rawHtml = params.rawHtml;
+    if (rawHtml.trim().isEmpty) {
+      return const _HtmlDocProcessResult(
+        htmlContent: '',
+        chunks: [''],
+        chunkOffsets: [0],
+        plainText: '',
+        sentenceSpans: [],
+        tocEntries: [],
+      );
+    }
+
+    final document = html_parser.parse(rawHtml);
+    document.querySelectorAll('script,style,noscript').forEach((e) => e.remove());
+
+    // Extract TOC from the already-parsed DOM (zero extra html_parser.parse!)
+    final tocEntries = _extractTocFromDocument(document, rawHtml);
+
+    // Always tag <p-indent> once (visibility is toggled live via TagExtension);
+    // apply hyphenation in the same single DOM walk when enabled.
+    final body = document.body ?? document.documentElement;
+    if (body != null) {
+      if (params.applyHyphenation) {
+        HyphenationHelper.processElement(
+          body,
+          applyHyphenation: true,
+          applyIndent: true,
+        );
+      } else {
+        HyphenationHelper.injectIndentTagsInDom(body);
+      }
+    }
+
+    const headContent = '<head><meta charset="utf-8"></head>';
+    final bodyHtml = body?.innerHtml ?? rawHtml;
+    final fullHtml = '<!DOCTYPE html><html>$headContent<body>$bodyHtml</body></html>';
+
+    // Single-DOM-pass chunking + plainText extraction (minSplitLength: 8000 for lazy ListView.builder)
+    final chunkResult = DomChunker.splitDocument(
+      document,
+      headContent: headContent,
+      minSplitLength: 8000,
+      fallbackFullHtml: fullHtml,
+    );
+    final plainText = chunkResult.plainText;
+    final sentenceSpans = splitIntoSentences(plainText);
+
+    return _HtmlDocProcessResult(
+      htmlContent: fullHtml,
+      chunks: chunkResult.chunks,
+      chunkOffsets: chunkResult.chunkStartOffsets,
+      plainText: plainText,
+      sentenceSpans: sentenceSpans,
+      tocEntries: tocEntries,
+    );
+  }
+
+  static List<HtmlTocEntry> _extractTocFromDocument(dom.Document document, String html) {
     final totalLength = html.length;
     if (totalLength == 0) return const [];
 
@@ -956,9 +1042,6 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
             _hadSelectionOnTapDown = false;
             _handleTapUp(details);
           },
-          child: SingleChildScrollView(
-          controller: _scrollController,
-          padding: const EdgeInsets.all(16.0),
           child: Consumer<ReaderThemeRepository>(
             builder: (context, themeRepo, _) {
               final themeConfig = themeRepo.config;
@@ -969,9 +1052,9 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
               // Margins
               final horizontalMargin = themeConfig.pageMargins ? 16.0 : 0.0;
 
-              final baseHtml = (themeConfig.hyphenation || themeConfig.paragraphIndent)
-                  ? (_processedHtml ?? _htmlContent ?? '')
-                  : (_htmlContent ?? '');
+              final activeChunks = (_processedChunks != null && _processedChunks!.isNotEmpty)
+                  ? _processedChunks!
+                  : (_baseChunks.isNotEmpty ? _baseChunks : [_htmlContent ?? '']);
 
               AppTheme? currentTheme;
               try {
@@ -1060,284 +1143,302 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                 ),
               ];
 
-            final textureInfo = BookTextures.getById(themeConfig.paperTexture);
-            final effectiveTextColor = isEInk
-                ? const Color(0xFF1A1A18)
-                : (themeConfig.paperTexture != BookTextures.none
-                    ? textureInfo.textColor
-                    : Theme.of(context).colorScheme.onSurface);
+              final textureInfo = BookTextures.getById(themeConfig.paperTexture);
+              final effectiveTextColor = isEInk
+                  ? const Color(0xFF1A1A18)
+                  : (themeConfig.paperTexture != BookTextures.none
+                      ? textureInfo.textColor
+                      : Theme.of(context).colorScheme.onSurface);
 
-            final fontData = ReaderFontHelper.resolveFont(
-              themeConfig.fontFamily,
-              themeConfig.fontWeight,
-            );
-            final boldFontData = ReaderFontHelper.resolveBoldFont(
-              themeConfig.fontFamily,
-              themeConfig.fontWeight,
-            );
+              final fontData = ReaderFontHelper.resolveFont(
+                themeConfig.fontFamily,
+                themeConfig.fontWeight,
+              );
+              final boldFontData = ReaderFontHelper.resolveBoldFont(
+                themeConfig.fontFamily,
+                themeConfig.fontWeight,
+              );
 
-            Widget buildHtmlWidget(String displayContent) {
-              return Padding(
-                padding: EdgeInsets.symmetric(horizontal: horizontalMargin),
-                child: Html(
-                  key: const ValueKey('html-reader-core'),
-                  data: displayContent,
-                  extensions: extensions,
-                  onLinkTap: (url, attributes, element) async {
-                    if (url == null || url.isEmpty) return;
-                    if (url.startsWith('#')) {
-                      _scrollToAnchor(url);
-                    } else {
-                      final uri = Uri.tryParse(url);
-                      if (uri != null && await canLaunchUrl(uri)) {
-                        await launchUrl(uri, mode: LaunchMode.externalApplication);
-                      }
-                    }
-                  },
-                  style: {
-                    "body": Style(
-                      fontSize: FontSize(themeConfig.fontSize),
-                      lineHeight: LineHeight(themeConfig.lineHeight),
-                      fontFamily: fontData.fontFamily,
-                      fontFamilyFallback: fontData.fontFamilyFallback,
-                      fontWeight: fontData.fontWeight,
-                      color: effectiveTextColor,
-                      textAlign: _parseTextAlign(themeConfig.textAlign),
-                      letterSpacing: themeConfig.wordSpacing,
-                      padding: HtmlPaddings.zero,
-                      margin: Margins.zero,
-                    ),
-                    "b": Style(
-                      fontFamily: boldFontData.fontFamily,
-                      fontFamilyFallback: boldFontData.fontFamilyFallback,
-                      fontWeight: boldFontData.fontWeight,
-                    ),
-                    "strong": Style(
-                      fontFamily: boldFontData.fontFamily,
-                      fontFamilyFallback: boldFontData.fontFamilyFallback,
-                      fontWeight: boldFontData.fontWeight,
-                    ),
-                    "a": Style(
-                      color: isEInk ? const Color(0xFF1A1A18) : Theme.of(context).colorScheme.primary,
-                    ),
-                    "tts-highlight": Style(
-                      backgroundColor: Colors.transparent,
-                      margin: Margins.zero,
-                      padding: HtmlPaddings.zero,
-                    ),
-                    "p": Style(
-                      margin: Margins.only(
-                        bottom: spacing,
-                        top: 0,
-                      ),
-                      textAlign: _parseTextAlign(themeConfig.textAlign),
-                      color: effectiveTextColor,
-                      backgroundColor: isEInk ? Colors.transparent : null,
-                    ),
-                    "div": Style(
-                      margin: Margins.only(
-                        bottom: spacing,
-                        top: 0,
-                      ),
-                      textAlign: _parseTextAlign(themeConfig.textAlign),
-                      color: effectiveTextColor,
-                      backgroundColor: isEInk ? Colors.transparent : null,
-                    ),
-                    "span": Style(
-                      color: effectiveTextColor,
-                      backgroundColor: isEInk ? Colors.transparent : null,
-                    ),
-                    "img": Style(
-                      width: Width(100, Unit.percent),
-                      margin: Margins.only(bottom: 24.0),
-                    ),
-                    "h1": Style(
-                      fontSize: FontSize(themeConfig.fontSize * 1.5),
-                      fontWeight: boldFontData.fontWeight,
-                      fontFamily: boldFontData.fontFamily,
-                      fontFamilyFallback: boldFontData.fontFamilyFallback,
-                      color: effectiveTextColor,
-                      backgroundColor: isEInk ? Colors.transparent : null,
-                      margin: Margins.only(top: 24, bottom: 12),
-                    ),
-                    "h2": Style(
-                      fontSize: FontSize(themeConfig.fontSize * 1.35),
-                      fontWeight: boldFontData.fontWeight,
-                      fontFamily: boldFontData.fontFamily,
-                      fontFamilyFallback: boldFontData.fontFamilyFallback,
-                      color: effectiveTextColor,
-                      backgroundColor: isEInk ? Colors.transparent : null,
-                      margin: Margins.only(top: 20, bottom: 10),
-                    ),
-                    "h3": Style(
-                      fontSize: FontSize(themeConfig.fontSize * 1.2),
-                      fontWeight: boldFontData.fontWeight,
-                      fontFamily: boldFontData.fontFamily,
-                      fontFamilyFallback: boldFontData.fontFamilyFallback,
-                      color: effectiveTextColor,
-                      backgroundColor: isEInk ? Colors.transparent : null,
-                      margin: Margins.only(top: 18, bottom: 8),
-                    ),
-                    "h4": Style(
-                      fontSize: FontSize(themeConfig.fontSize * 1.1),
-                      fontWeight: boldFontData.fontWeight,
-                      fontFamily: boldFontData.fontFamily,
-                      fontFamilyFallback: boldFontData.fontFamilyFallback,
-                      color: effectiveTextColor,
-                      backgroundColor: isEInk ? Colors.transparent : null,
-                      margin: Margins.only(top: 16, bottom: 8),
-                    ),
-                    "ul": Style(
-                      padding: HtmlPaddings.only(left: 20),
-                      margin: Margins.only(bottom: spacing, top: 0),
-                    ),
-                    "ol": Style(
-                      padding: HtmlPaddings.only(left: 20),
-                      margin: Margins.only(bottom: spacing, top: 0),
-                    ),
-                    "li": Style(
-                      fontSize: FontSize(themeConfig.fontSize),
-                      lineHeight: LineHeight(themeConfig.lineHeight),
-                      fontFamily: fontData.fontFamily,
-                      fontFamilyFallback: fontData.fontFamilyFallback,
-                      fontWeight: fontData.fontWeight,
-                      color: effectiveTextColor,
-                      backgroundColor: isEInk ? Colors.transparent : null,
-                      margin: Margins.only(bottom: 6),
-                    ),
-                    "table": Style(
-                      width: Width(100, Unit.percent),
-                      margin: Margins.symmetric(vertical: 14.0),
-                      border: Border.all(color: Theme.of(context).colorScheme.outlineVariant, width: 1.0),
-                    ),
-                    "th": Style(
-                      padding: HtmlPaddings.symmetric(horizontal: 8.0, vertical: 6.0),
-                      backgroundColor: isEInk ? const Color(0xFFE0DCD3) : Theme.of(context).colorScheme.surfaceContainerHigh,
-                      fontFamily: boldFontData.fontFamily,
-                      fontFamilyFallback: boldFontData.fontFamilyFallback,
-                      fontWeight: boldFontData.fontWeight,
-                      fontSize: FontSize((themeConfig.fontSize * 0.85).clamp(11.0, 15.0)),
-                      lineHeight: LineHeight(1.25),
-                      color: effectiveTextColor,
-                      border: Border.all(color: Theme.of(context).colorScheme.outlineVariant, width: 0.5),
-                    ),
-                    "td": Style(
-                      padding: HtmlPaddings.symmetric(horizontal: 8.0, vertical: 5.0),
-                      fontSize: FontSize((themeConfig.fontSize * 0.85).clamp(11.0, 15.0)),
-                      lineHeight: LineHeight(1.25),
-                      color: effectiveTextColor,
-                      border: Border.all(color: Theme.of(context).colorScheme.outlineVariant, width: 0.5),
-                    ),
-                    "blockquote": Style(
-                      margin: Margins.symmetric(horizontal: 16, vertical: 8),
-                      padding: HtmlPaddings.all(12),
-                      color: effectiveTextColor,
-                      backgroundColor: isEInk ? const Color(0xFFE0DCD3) : Theme.of(context).colorScheme.surfaceContainer,
-                      border: Border(left: BorderSide(color: isEInk ? const Color(0xFF1A1A18) : Theme.of(context).colorScheme.primary, width: isEInk ? 3 : 4)),
-                    ),
-                    "hr": Style(
-                      margin: Margins.symmetric(vertical: 24),
-                      height: Height(1),
-                      backgroundColor: isEInk ? const Color(0xFF9E9A90) : Theme.of(context).colorScheme.outlineVariant,
-                    ),
-                    "pre": Style(
-                      fontFamily: 'JetBrains Mono',
-                      backgroundColor: isEInk ? const Color(0xFFE0DCD3) : Theme.of(context).colorScheme.surfaceContainer,
-                      color: effectiveTextColor,
-                      padding: HtmlPaddings.all(8),
-                    ),
-                    "code": Style(
-                      fontFamily: 'JetBrains Mono',
-                      backgroundColor: isEInk ? const Color(0xFFE0DCD3) : Theme.of(context).colorScheme.surfaceContainer,
-                      color: effectiveTextColor,
-                      padding: HtmlPaddings.all(4),
-                    ),
-                    ".list-item": Style(
-                      fontSize: FontSize(themeConfig.fontSize),
-                      lineHeight: LineHeight(themeConfig.lineHeight),
-                      fontFamily: fontData.fontFamily,
-                      fontFamilyFallback: fontData.fontFamilyFallback,
-                      fontWeight: fontData.fontWeight,
-                      color: effectiveTextColor,
-                      margin: Margins.only(bottom: 8),
-                    ),
-                    ".choice-item": Style(
-                      fontSize: FontSize(themeConfig.fontSize),
-                      lineHeight: LineHeight(themeConfig.lineHeight),
-                      fontFamily: fontData.fontFamily,
-                      fontFamilyFallback: fontData.fontFamilyFallback,
-                      fontWeight: fontData.fontWeight,
-                      color: effectiveTextColor,
-                      margin: Margins.only(bottom: 6),
-                    ),
-                    ".toc-entry": Style(
-                      fontSize: FontSize(themeConfig.fontSize * 0.95),
-                      lineHeight: LineHeight(themeConfig.lineHeight),
-                      fontFamily: fontData.fontFamily,
-                      fontFamilyFallback: fontData.fontFamilyFallback,
-                      fontWeight: fontData.fontWeight,
-                      color: effectiveTextColor,
-                      margin: Margins.only(bottom: 6),
-                    ),
-                    ".toc-heading": Style(
-                      fontSize: FontSize(themeConfig.fontSize * 1.3),
-                      fontWeight: boldFontData.fontWeight,
-                      fontFamily: boldFontData.fontFamily,
-                      fontFamilyFallback: boldFontData.fontFamilyFallback,
-                      color: effectiveTextColor,
-                      margin: Margins.only(top: 20, bottom: 12),
-                    ),
-                  },
+              final htmlStyles = {
+                "body": Style(
+                  fontSize: FontSize(themeConfig.fontSize),
+                  lineHeight: LineHeight(themeConfig.lineHeight),
+                  fontFamily: fontData.fontFamily,
+                  fontFamilyFallback: fontData.fontFamilyFallback,
+                  fontWeight: fontData.fontWeight,
+                  color: effectiveTextColor,
+                  textAlign: _parseTextAlign(themeConfig.textAlign),
+                  letterSpacing: themeConfig.wordSpacing,
+                  padding: HtmlPaddings.zero,
+                  margin: Margins.zero,
                 ),
-              );
-            }
+                "b": Style(
+                  fontFamily: boldFontData.fontFamily,
+                  fontFamilyFallback: boldFontData.fontFamilyFallback,
+                  fontWeight: boldFontData.fontWeight,
+                ),
+                "strong": Style(
+                  fontFamily: boldFontData.fontFamily,
+                  fontFamilyFallback: boldFontData.fontFamilyFallback,
+                  fontWeight: boldFontData.fontWeight,
+                ),
+                "a": Style(
+                  color: isEInk ? const Color(0xFF1A1A18) : Theme.of(context).colorScheme.primary,
+                ),
+                "tts-highlight": Style(
+                  backgroundColor: Colors.transparent,
+                  margin: Margins.zero,
+                  padding: HtmlPaddings.zero,
+                ),
+                "p": Style(
+                  margin: Margins.only(
+                    bottom: spacing,
+                    top: 0,
+                  ),
+                  textAlign: _parseTextAlign(themeConfig.textAlign),
+                  color: effectiveTextColor,
+                  backgroundColor: isEInk ? Colors.transparent : null,
+                ),
+                "div": Style(
+                  margin: Margins.only(
+                    bottom: spacing,
+                    top: 0,
+                  ),
+                  textAlign: _parseTextAlign(themeConfig.textAlign),
+                  color: effectiveTextColor,
+                  backgroundColor: isEInk ? Colors.transparent : null,
+                ),
+                "span": Style(
+                  color: effectiveTextColor,
+                  backgroundColor: isEInk ? Colors.transparent : null,
+                ),
+                "img": Style(
+                  width: Width(100, Unit.percent),
+                  margin: Margins.only(bottom: 24.0),
+                ),
+                "h1": Style(
+                  fontSize: FontSize(themeConfig.fontSize * 1.5),
+                  fontWeight: boldFontData.fontWeight,
+                  fontFamily: boldFontData.fontFamily,
+                  fontFamilyFallback: boldFontData.fontFamilyFallback,
+                  color: effectiveTextColor,
+                  backgroundColor: isEInk ? Colors.transparent : null,
+                  margin: Margins.only(top: 24, bottom: 12),
+                ),
+                "h2": Style(
+                  fontSize: FontSize(themeConfig.fontSize * 1.35),
+                  fontWeight: boldFontData.fontWeight,
+                  fontFamily: boldFontData.fontFamily,
+                  fontFamilyFallback: boldFontData.fontFamilyFallback,
+                  color: effectiveTextColor,
+                  backgroundColor: isEInk ? Colors.transparent : null,
+                  margin: Margins.only(top: 20, bottom: 10),
+                ),
+                "h3": Style(
+                  fontSize: FontSize(themeConfig.fontSize * 1.2),
+                  fontWeight: boldFontData.fontWeight,
+                  fontFamily: boldFontData.fontFamily,
+                  fontFamilyFallback: boldFontData.fontFamilyFallback,
+                  color: effectiveTextColor,
+                  backgroundColor: isEInk ? Colors.transparent : null,
+                  margin: Margins.only(top: 18, bottom: 8),
+                ),
+                "h4": Style(
+                  fontSize: FontSize(themeConfig.fontSize * 1.1),
+                  fontWeight: boldFontData.fontWeight,
+                  fontFamily: boldFontData.fontFamily,
+                  fontFamilyFallback: boldFontData.fontFamilyFallback,
+                  color: effectiveTextColor,
+                  backgroundColor: isEInk ? Colors.transparent : null,
+                  margin: Margins.only(top: 16, bottom: 8),
+                ),
+                "ul": Style(
+                  padding: HtmlPaddings.only(left: 20),
+                  margin: Margins.only(bottom: spacing, top: 0),
+                ),
+                "ol": Style(
+                  padding: HtmlPaddings.only(left: 20),
+                  margin: Margins.only(bottom: spacing, top: 0),
+                ),
+                "li": Style(
+                  fontSize: FontSize(themeConfig.fontSize),
+                  lineHeight: LineHeight(themeConfig.lineHeight),
+                  fontFamily: fontData.fontFamily,
+                  fontFamilyFallback: fontData.fontFamilyFallback,
+                  fontWeight: fontData.fontWeight,
+                  color: effectiveTextColor,
+                  backgroundColor: isEInk ? Colors.transparent : null,
+                  margin: Margins.only(bottom: 6),
+                ),
+                "table": Style(
+                  width: Width(100, Unit.percent),
+                  margin: Margins.symmetric(vertical: 14.0),
+                  border: Border.all(color: Theme.of(context).colorScheme.outlineVariant, width: 1.0),
+                ),
+                "th": Style(
+                  padding: HtmlPaddings.symmetric(horizontal: 8.0, vertical: 6.0),
+                  backgroundColor: isEInk ? const Color(0xFFE0DCD3) : Theme.of(context).colorScheme.surfaceContainerHigh,
+                  fontFamily: boldFontData.fontFamily,
+                  fontFamilyFallback: boldFontData.fontFamilyFallback,
+                  fontWeight: boldFontData.fontWeight,
+                  fontSize: FontSize((themeConfig.fontSize * 0.85).clamp(11.0, 15.0)),
+                  lineHeight: LineHeight(1.25),
+                  color: effectiveTextColor,
+                  border: Border.all(color: Theme.of(context).colorScheme.outlineVariant, width: 0.5),
+                ),
+                "td": Style(
+                  padding: HtmlPaddings.symmetric(horizontal: 8.0, vertical: 5.0),
+                  fontSize: FontSize((themeConfig.fontSize * 0.85).clamp(11.0, 15.0)),
+                  lineHeight: LineHeight(1.25),
+                  color: effectiveTextColor,
+                  border: Border.all(color: Theme.of(context).colorScheme.outlineVariant, width: 0.5),
+                ),
+                "blockquote": Style(
+                  margin: Margins.symmetric(horizontal: 16, vertical: 8),
+                  padding: HtmlPaddings.all(12),
+                  color: effectiveTextColor,
+                  backgroundColor: isEInk ? const Color(0xFFE0DCD3) : Theme.of(context).colorScheme.surfaceContainer,
+                  border: Border(left: BorderSide(color: isEInk ? const Color(0xFF1A1A18) : Theme.of(context).colorScheme.primary, width: isEInk ? 3 : 4)),
+                ),
+                "hr": Style(
+                  margin: Margins.symmetric(vertical: 24),
+                  height: Height(1),
+                  backgroundColor: isEInk ? const Color(0xFF9E9A90) : Theme.of(context).colorScheme.outlineVariant,
+                ),
+                "pre": Style(
+                  fontFamily: 'JetBrains Mono',
+                  backgroundColor: isEInk ? const Color(0xFFE0DCD3) : Theme.of(context).colorScheme.surfaceContainer,
+                  color: effectiveTextColor,
+                  padding: HtmlPaddings.all(8),
+                ),
+                "code": Style(
+                  fontFamily: 'JetBrains Mono',
+                  backgroundColor: isEInk ? const Color(0xFFE0DCD3) : Theme.of(context).colorScheme.surfaceContainer,
+                  color: effectiveTextColor,
+                  padding: HtmlPaddings.all(4),
+                ),
+                ".list-item": Style(
+                  fontSize: FontSize(themeConfig.fontSize),
+                  lineHeight: LineHeight(themeConfig.lineHeight),
+                  fontFamily: fontData.fontFamily,
+                  fontFamilyFallback: fontData.fontFamilyFallback,
+                  fontWeight: fontData.fontWeight,
+                  color: effectiveTextColor,
+                  margin: Margins.only(bottom: 8),
+                ),
+                ".choice-item": Style(
+                  fontSize: FontSize(themeConfig.fontSize),
+                  lineHeight: LineHeight(themeConfig.lineHeight),
+                  fontFamily: fontData.fontFamily,
+                  fontFamilyFallback: fontData.fontFamilyFallback,
+                  fontWeight: fontData.fontWeight,
+                  color: effectiveTextColor,
+                  margin: Margins.only(bottom: 6),
+                ),
+                ".toc-entry": Style(
+                  fontSize: FontSize(themeConfig.fontSize * 0.95),
+                  lineHeight: LineHeight(themeConfig.lineHeight),
+                  fontFamily: fontData.fontFamily,
+                  fontFamilyFallback: fontData.fontFamilyFallback,
+                  fontWeight: fontData.fontWeight,
+                  color: effectiveTextColor,
+                  margin: Margins.only(bottom: 6),
+                ),
+                ".toc-heading": Style(
+                  fontSize: FontSize(themeConfig.fontSize * 1.3),
+                  fontWeight: boldFontData.fontWeight,
+                  fontFamily: boldFontData.fontFamily,
+                  fontFamilyFallback: boldFontData.fontFamilyFallback,
+                  color: effectiveTextColor,
+                  margin: Margins.only(top: 20, bottom: 12),
+                ),
+              };
 
-            Widget wrapWithCover(Widget contentWidget) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  BookCoverPage(book: widget.book, isContinuous: true),
-                  contentWidget,
-                ],
-              );
-            }
-
-            final displayContent = bookAnnotations.isNotEmpty
-                ? AnnotationHighlightHelper.applyHighlights(baseHtml, bookAnnotations)
-                : baseHtml;
-            final staticChild = wrapWithCover(buildHtmlWidget(displayContent));
-
-            return ListenableBuilder(
-              listenable: Listenable.merge([
-                _ttsController,
-                _ttsController.highlightNotifier,
-              ]),
-              child: staticChild,
-              builder: (context, child) {
-                final isTtsActive = _ttsController.showTtsControls ||
-                    _ttsController.ttsService.state != TtsState.stopped;
-                final hasHighlight = _ttsController.lastHighlightStart != null;
-
-                if (!isTtsActive || !hasHighlight) {
-                  return child!;
-                }
-
-                _ttsController.highlightKeyAssigned = false;
-                final highlightedDisplay = _ttsController.buildTtsHighlightedHtml(
-                  displayContent,
-                  highlightMode: themeRepo.highlightMode,
+              Widget buildChunkHtml(int chunkIdx, String displayContent) {
+                return Padding(
+                  padding: EdgeInsets.symmetric(horizontal: horizontalMargin),
+                  child: Html(
+                    key: ValueKey('html-reader-chunk-$chunkIdx'),
+                    data: displayContent,
+                    extensions: extensions,
+                    onLinkTap: (url, attributes, element) async {
+                      if (url == null || url.isEmpty) return;
+                      if (url.startsWith('#')) {
+                        _scrollToAnchor(url);
+                      } else {
+                        final uri = Uri.tryParse(url);
+                        if (uri != null && await canLaunchUrl(uri)) {
+                          await launchUrl(uri, mode: LaunchMode.externalApplication);
+                        }
+                      }
+                    },
+                    style: htmlStyles,
+                  ),
                 );
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  _ttsController.maybeEnsureHighlightVisible();
-                });
-                return wrapWithCover(buildHtmlWidget(highlightedDisplay));
-              },
-            );
-          },
+              }
+
+              return ListView.builder(
+                controller: _scrollController,
+                padding: const EdgeInsets.all(16.0),
+                addRepaintBoundaries: true,
+                itemCount: activeChunks.length + 1,
+                itemBuilder: (context, itemIndex) {
+                  if (itemIndex == 0) {
+                    return BookCoverPage(book: widget.book, isContinuous: true);
+                  }
+                  final chunkIdx = itemIndex - 1;
+                  final rawChunk = activeChunks[chunkIdx];
+                  final chunkStart = (chunkIdx < _chunkStartOffsets.length)
+                      ? _chunkStartOffsets[chunkIdx]
+                      : 0;
+                  final chunkEnd = (chunkIdx + 1 < _chunkStartOffsets.length)
+                      ? _chunkStartOffsets[chunkIdx + 1]
+                      : _plainText.length;
+
+                  final displayChunk = bookAnnotations.isNotEmpty
+                      ? AnnotationHighlightHelper.applyHighlights(rawChunk, bookAnnotations)
+                      : rawChunk;
+                  final staticChunkWidget = buildChunkHtml(chunkIdx, displayChunk);
+
+                  return ListenableBuilder(
+                    listenable: Listenable.merge([
+                      _ttsController,
+                      _ttsController.highlightNotifier,
+                    ]),
+                    child: staticChunkWidget,
+                    builder: (context, child) {
+                      final isTtsActive = _ttsController.showTtsControls ||
+                          _ttsController.ttsService.state != TtsState.stopped;
+                      final hlStart = _ttsController.lastHighlightStart;
+                      final hlEnd = _ttsController.lastHighlightEnd;
+
+                      if (!isTtsActive || hlStart == null || hlEnd == null) {
+                        return child!;
+                      }
+
+                      final overlapsChunk = hlEnd > chunkStart && hlStart < chunkEnd;
+                      if (!overlapsChunk) {
+                        return child!;
+                      }
+
+                      _ttsController.highlightKeyAssigned = false;
+                      final highlightedDisplay = _ttsController.buildTtsHighlightedHtml(
+                        displayChunk,
+                        highlightMode: themeRepo.highlightMode,
+                        sliceStartOffset: chunkStart,
+                      );
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        _ttsController.maybeEnsureHighlightVisible();
+                      });
+                      return buildChunkHtml(chunkIdx, highlightedDisplay);
+                    },
+                  );
+                },
+              );
+            },
+          ),
         ),
       ),
-    ),
-    ),
     );
   }
 

@@ -134,9 +134,9 @@ class ReaderHostData {
     return other is ReaderHostData &&
         other.mode == mode &&
         other.manageSystemUi == manageSystemUi &&
-        other.onCollapseToBubble == onCollapseToBubble &&
-        other.onPromoteToFullApp == onPromoteToFullApp &&
-        other.onMinimizeToBubble == onMinimizeToBubble &&
+        (other.onCollapseToBubble != null) == (onCollapseToBubble != null) &&
+        (other.onPromoteToFullApp != null) == (onPromoteToFullApp != null) &&
+        (other.onMinimizeToBubble != null) == (onMinimizeToBubble != null) &&
         other.pdfMaxResidentPages == pdfMaxResidentPages &&
         other.pdfMaxTextureDimension == pdfMaxTextureDimension &&
         other.pdfMaxDpr == pdfMaxDpr &&
@@ -151,9 +151,9 @@ class ReaderHostData {
   int get hashCode => Object.hash(
         mode,
         manageSystemUi,
-        onCollapseToBubble,
-        onPromoteToFullApp,
-        onMinimizeToBubble,
+        onCollapseToBubble != null,
+        onPromoteToFullApp != null,
+        onMinimizeToBubble != null,
         pdfMaxResidentPages,
         pdfMaxTextureDimension,
         pdfMaxDpr,

@@ -77,8 +77,10 @@ class _PdfPageViewItemState extends State<PdfPageViewItem> {
     SchedulerBinding.instance.addPostFrameCallback((_) {
       _preloadScheduled = false;
       if (!mounted) return;
-      if (!widget.pageController.hasPageImage(widget.pageIndex)) {
-        final isActive = widget.pageIndex == widget.pageController.pageIndex;
+      if (!widget.pageController.hasPageImage(widget.pageIndex) &&
+          widget.pageController.isPageWithinRenderWindow(widget.pageIndex)) {
+        final isActive = widget.pageIndex == widget.pageController.pageIndex ||
+            widget.pageController.pinnedPages.contains(widget.pageIndex);
         widget.pageController.requestPageRender(
           widget.pageIndex,
           isActivePage: isActive,
@@ -89,9 +91,9 @@ class _PdfPageViewItemState extends State<PdfPageViewItem> {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: widget.pageController,
-      builder: (context, _) {
+    return ValueListenableBuilder<int>(
+      valueListenable: widget.pageController.pageListenable(widget.pageIndex),
+      builder: (context, _, __) {
         final pageController = widget.pageController;
         final index = widget.pageIndex;
         final hasImage = pageController.hasPageImage(index);
@@ -102,25 +104,30 @@ class _PdfPageViewItemState extends State<PdfPageViewItem> {
         final double? pageAr = pageController.getPageAspectRatio(index);
 
         if (!hasImage) {
-          _checkPreload();
+          final inWindow = pageController.isPageWithinRenderWindow(index);
+          if (inWindow) {
+            _checkPreload();
+          }
 
           final placeholder = Container(
             decoration: BoxDecoration(
               color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.03),
               borderRadius: BorderRadius.circular(4),
             ),
-            child: Center(
-              child: SizedBox(
-                width: 24,
-                height: 24,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.0,
-                  valueColor: AlwaysStoppedAnimation<Color>(
-                    Theme.of(context).colorScheme.primary.withValues(alpha: 0.6),
-                  ),
-                ),
-              ),
-            ),
+            child: inWindow
+                ? Center(
+                    child: SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.0,
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          Theme.of(context).colorScheme.primary.withValues(alpha: 0.6),
+                        ),
+                      ),
+                    ),
+                  )
+                : const SizedBox.shrink(),
           );
 
           final placeholderContent = CbzPageLetterboxContainer(

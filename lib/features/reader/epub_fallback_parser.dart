@@ -40,12 +40,14 @@ class EpubFallbackResult {
   final Map<String, int> anchorToChapterIndex;
   final List<String> chapterSourceFiles;
   final List<String> chapterCss;
+  final Set<int> chaptersWithUnresolvedImages;
 
   const EpubFallbackResult({
     required this.chapters,
     required this.anchorToChapterIndex,
     required this.chapterSourceFiles,
     this.chapterCss = const [],
+    this.chaptersWithUnresolvedImages = const {},
   });
 }
 
@@ -96,6 +98,7 @@ class EpubFallbackParser {
   static EpubFallbackResult parseBookResult(
     List<int> bytes, {
     String? cacheDirectory,
+    int? priorityChapterIndex,
   }) {
     final Archive archive;
     final Map<String, ArchiveFile> filesByLowerPath;
@@ -187,14 +190,16 @@ class EpubFallbackParser {
       final trimmedHtml = html.trim();
       if (trimmedHtml.isEmpty) continue;
 
-      final processedHtml = _resolveChapterImages(
-        html: html,
-        chapterPath: resolvedPath,
-        contentDir: contentDir,
-        manifest: manifest,
-        filesByLowerPath: filesByLowerPath,
-        cacheDirectory: cacheDirectory,
-      );
+      final processedHtml = priorityChapterIndex != null
+          ? html
+          : _resolveChapterImages(
+              html: html,
+              chapterPath: resolvedPath,
+              contentDir: contentDir,
+              manifest: manifest,
+              filesByLowerPath: filesByLowerPath,
+              cacheDirectory: cacheDirectory,
+            );
 
       final chapterCss = _resolveAndPruneChapterCss(
         html: processedHtml,
@@ -364,12 +369,81 @@ class EpubFallbackParser {
       spineIndex++;
     }
 
+    final unresolvedImageChapters = <int>{};
+    if (priorityChapterIndex != null && chapters.isNotEmpty) {
+      final safePriority = priorityChapterIndex.clamp(0, chapters.length - 1);
+      for (int i = 0; i < chapters.length; i++) {
+        final html = chapters[i].HtmlContent ?? '';
+        if (!_hasImageElement(html)) continue;
+        if (i == safePriority) {
+          final sourcePath = i < chapterSourceFiles.length ? chapterSourceFiles[i] : '';
+          chapters[i].HtmlContent = _resolveChapterImages(
+            html: html,
+            chapterPath: sourcePath,
+            contentDir: contentDir,
+            manifest: manifest,
+            filesByLowerPath: filesByLowerPath,
+            cacheDirectory: cacheDirectory,
+          );
+        } else {
+          unresolvedImageChapters.add(i);
+        }
+      }
+    }
+
     return EpubFallbackResult(
       chapters: chapters,
       anchorToChapterIndex: anchorToChapterIndex,
       chapterSourceFiles: chapterSourceFiles,
       chapterCss: chapterCssList,
+      chaptersWithUnresolvedImages: unresolvedImageChapters,
     );
+  }
+
+  /// Resolves image URIs for a specific subset of chapters from raw EPUB bytes.
+  /// Used by Stage-2 background loading and on-demand chapter jumps.
+  static Map<int, String> resolveImagesForChapters({
+    required List<int> bytes,
+    required Map<int, ({String html, String chapterPath})> chaptersByIndex,
+    String? cacheDirectory,
+  }) {
+    if (chaptersByIndex.isEmpty) return const {};
+    try {
+      final archive = ZipDecoder().decodeBytes(bytes);
+      final filesByLowerPath = <String, ArchiveFile>{};
+      for (final file in archive.files) {
+        if (!file.isFile) continue;
+        filesByLowerPath[_normalizePath(file.name).toLowerCase()] = file;
+      }
+
+      final containerFile = _findFile(filesByLowerPath, 'META-INF/container.xml');
+      if (containerFile == null) return const {};
+      final containerDoc = xml.XmlDocument.parse(_decodeText(containerFile));
+      final rootfilePath = _readRootfilePath(containerDoc);
+      if (rootfilePath == null || rootfilePath.trim().isEmpty) return const {};
+      final opfPath = _normalizePath(Uri.decodeFull(rootfilePath));
+      final opfFile = _findFile(filesByLowerPath, opfPath);
+      if (opfFile == null) return const {};
+      final opfDoc = xml.XmlDocument.parse(_decodeText(opfFile));
+      final manifest = _readManifest(opfDoc);
+      final contentDir = _directoryOf(opfPath);
+
+      final resolved = <int, String>{};
+      for (final entry in chaptersByIndex.entries) {
+        resolved[entry.key] = _resolveChapterImages(
+          html: entry.value.html,
+          chapterPath: entry.value.chapterPath,
+          contentDir: contentDir,
+          manifest: manifest,
+          filesByLowerPath: filesByLowerPath,
+          cacheDirectory: cacheDirectory,
+        );
+      }
+      return resolved;
+    } catch (e) {
+      debugPrint('Failed lazy EPUB image resolution: $e');
+      return const {};
+    }
   }
 
   static List<EpubTocAnchor> _readTocAnchors({
@@ -826,6 +900,13 @@ class EpubFallbackParser {
     String? cacheDirectory,
   }) {
     if (html.isEmpty) return html;
+    final lower = html.toLowerCase();
+    if (!lower.contains('<img') &&
+        !lower.contains('<image') &&
+        !lower.contains('<svg') &&
+        !lower.contains('<object')) {
+      return html;
+    }
 
     try {
       final doc = html_parser.parse(html);
@@ -991,6 +1072,18 @@ class EpubFallbackParser {
     }
 
     if (file == null) return null;
+
+    // Fast path: if image is already cached on disk with matching uncompressed size,
+    // skip decompressing the ZIP entry altogether.
+    if (cacheDirectory != null && cacheDirectory.isNotEmpty) {
+      try {
+        final safeName = _normalizePath(candidatePath).replaceAll('/', '_');
+        final outFile = File('$cacheDirectory/$safeName');
+        if (outFile.existsSync() && file.size > 0 && outFile.lengthSync() == file.size) {
+          return outFile.uri.toString();
+        }
+      } catch (_) {}
+    }
 
     final bytes = _archiveFileBytes(file);
     if (bytes.isEmpty) return null;

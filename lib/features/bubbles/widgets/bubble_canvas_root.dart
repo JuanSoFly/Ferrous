@@ -820,8 +820,27 @@ class _BubbleCanvasRootState extends State<BubbleCanvasRoot>
 /// Never mounts multiple live readers in an `IndexedStack`; switching books
 /// swaps [KeyedSubtree] by `ValueKey<String>(activeBook.id)` so the outgoing
 /// reader disposes cleanly and releases GPU/PDFium/CBZ caches.
-class _BubbleCardReaderBody extends StatelessWidget {
+class _BubbleCardReaderBody extends StatefulWidget {
   const _BubbleCardReaderBody({super.key});
+
+  @override
+  State<_BubbleCardReaderBody> createState() => _BubbleCardReaderBodyState();
+}
+
+class _BubbleCardReaderBodyState extends State<_BubbleCardReaderBody> {
+  void _handleCollapseToBubble() {
+    if (!mounted) return;
+    unawaited(context.read<BubbleSessionController>().collapseToHead());
+  }
+
+  void _handlePromoteToFullApp() {
+    if (!mounted) return;
+    final session = context.read<BubbleSessionController>();
+    final activeBook = session.activeBook;
+    if (activeBook != null) {
+      unawaited(session.promoteToFullApp(activeBook.id));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -830,10 +849,8 @@ class _BubbleCardReaderBody extends StatelessWidget {
 
     return ReaderHostContext(
       data: ReaderHostData.bubble(
-        onCollapseToBubble: () => unawaited(session.collapseToHead()),
-        onPromoteToFullApp: activeBook == null
-            ? null
-            : () => unawaited(session.promoteToFullApp(activeBook.id)),
+        onCollapseToBubble: _handleCollapseToBubble,
+        onPromoteToFullApp: activeBook == null ? null : _handlePromoteToFullApp,
       ),
       child: activeBook == null
           ? const Scaffold(

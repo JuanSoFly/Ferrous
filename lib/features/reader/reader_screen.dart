@@ -120,6 +120,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
   }
 
+  void _handleMinimizeToBubble() {
+    if (!mounted) return;
+    BubbleActionHelper.minimizeFullScreenReader(
+      context,
+      widget.book,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final BookRepository bookRepository =
@@ -145,10 +153,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       hostedReader = ReaderHostContext(
         data: ReaderHostData.fullScreen(
           onMinimizeToBubble: (bubbleModeEnabled && widget.previewJump == null)
-              ? () => BubbleActionHelper.minimizeFullScreenReader(
-                    context,
-                    widget.book,
-                  )
+              ? _handleMinimizeToBubble
               : null,
         ),
         child: readerWidget,

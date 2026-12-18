@@ -240,20 +240,24 @@ class HtmlTtsController extends ChangeNotifier {
   String buildTtsHighlightedHtml(
     String html, {
     TtsHighlightMode highlightMode = TtsHighlightMode.word,
+    int sliceStartOffset = 0,
   }) {
     final highlightStart = _lastHighlightStart;
     final highlightEnd = _lastHighlightEnd;
     if (highlightStart == null || highlightEnd == null) return html;
 
+    final localStart = (highlightStart - sliceStartOffset).clamp(0, highlightEnd);
+    final localEnd = (highlightEnd - sliceStartOffset).clamp(localStart, highlightEnd);
+
     return _highlightSession.buildHighlightedHtml(
       html: html,
       chapterIndex: 0,
       chapterText: getPlainText(),
-      highlightStart: highlightStart,
-      highlightEnd: highlightEnd,
+      highlightStart: localStart,
+      highlightEnd: localEnd,
       chapterRawStart: highlightStart,
       chapterRawEnd: highlightEnd,
-      sliceStartOffset: 0,
+      sliceStartOffset: sliceStartOffset,
       ttsServiceWord: _ttsService.currentWord,
       highlightMode: highlightMode,
     );

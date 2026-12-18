@@ -241,6 +241,9 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
       if (mounted) {
         setState(() {});
       }
+    } else if (mounted) {
+      // Refresh if Stage-2 background parsing finished for the active or sentinel chapter
+      setState(() {});
     }
   }
 
@@ -328,6 +331,17 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
     final html = widget.chapterController.allChapterContents.length > chapterIndex
         ? widget.chapterController.allChapterContents[chapterIndex]
         : '';
+    if (!widget.chapterController.isChapterParsed(chapterIndex)) {
+      unawaited(widget.chapterController.ensureChapterParsed(chapterIndex));
+      return [
+        PageSlice(
+          pageIndex: 0,
+          html: html,
+          startCharOffset: 0,
+          endCharOffset: 0,
+        ),
+      ];
+    }
     final plainText = widget.chapterController.allChapterPlainTexts.length > chapterIndex
         ? widget.chapterController.allChapterPlainTexts[chapterIndex]
         : '';
@@ -602,6 +616,7 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
     int chapterIndex,
     PageSlice? slice,
     int totalSlots, {
+    required Size viewportSize,
     required PagedViewportMetrics metrics,
     required ReaderThemeConfig themeConfig,
     required List<Annotation> annotations,
@@ -648,11 +663,11 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
             widget.selectionController.clearSelection();
             return;
           }
-          final renderBox = context.findRenderObject() as RenderBox?;
-          final viewportSize = (renderBox != null && renderBox.hasSize)
-              ? renderBox.size
-              : MediaQuery.sizeOf(context);
-          _handleTapUp(details, viewportSize, totalSlots);
+          final renderObject = context.findRenderObject();
+          final resolvedSize = (renderObject is RenderBox && renderObject.hasSize)
+              ? renderObject.size
+              : viewportSize;
+          _handleTapUp(details, resolvedSize, totalSlots);
         },
         child: SizedBox.expand(
           child: ClipRect(
@@ -864,6 +879,7 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
       bottom: true,
       child: LayoutBuilder(
         builder: (context, constraints) {
+          final viewportSize = Size(constraints.maxWidth, constraints.maxHeight);
           final metrics = PagedViewportMetrics.compute(constraints, themeConfig);
           final availWidth = metrics.availableWidth;
           final availHeight = metrics.availableHeight;
@@ -939,6 +955,7 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
                     _currentChapter - 1,
                     prevSlice,
                     totalSlots,
+                    viewportSize: viewportSize,
                     metrics: metrics,
                     themeConfig: themeConfig,
                     annotations: annotations,
@@ -958,6 +975,7 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
                     _currentChapter + 1,
                     nextSlice,
                     totalSlots,
+                    viewportSize: viewportSize,
                     metrics: metrics,
                     themeConfig: themeConfig,
                     annotations: annotations,
@@ -970,6 +988,7 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
                   _currentChapter,
                   slice,
                   totalSlots,
+                  viewportSize: viewportSize,
                   metrics: metrics,
                   themeConfig: themeConfig,
                   annotations: annotations,
@@ -994,12 +1013,15 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
                 if (settledSlot == null || _isSwappingChapter) return false;
 
                 if (hasLeading && settledSlot == 0) {
+                  widget.ttsController.resetDomCursor();
                   _swapToAdjacentChapter(targetChapter: _currentChapter - 1, landOnLastPage: true, constraints: constraints);
                 } else if (hasTrailing && settledSlot == trailingSlot) {
+                  widget.ttsController.resetDomCursor();
                   _swapToAdjacentChapter(targetChapter: _currentChapter + 1, landOnLastPage: false, constraints: constraints);
                 } else {
                   final sliceIdx = settledSlot - leadingOffset;
                   if (sliceIdx >= 0 && sliceIdx < slices.length) {
+                    widget.ttsController.resetDomCursor();
                     _activeSlot = settledSlot;
                     _saveReadingPositionForSlot(sliceIdx, slices);
                   }
@@ -1029,6 +1051,7 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
                     _currentChapter - 1,
                     prevSlice,
                     totalSlots,
+                    viewportSize: viewportSize,
                     metrics: metrics,
                     themeConfig: themeConfig,
                     annotations: annotations,
@@ -1048,6 +1071,7 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
                     _currentChapter + 1,
                     nextSlice,
                     totalSlots,
+                    viewportSize: viewportSize,
                     metrics: metrics,
                     themeConfig: themeConfig,
                     annotations: annotations,
@@ -1060,6 +1084,7 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
                   _currentChapter,
                   slice,
                   totalSlots,
+                  viewportSize: viewportSize,
                   metrics: metrics,
                   themeConfig: themeConfig,
                   annotations: annotations,

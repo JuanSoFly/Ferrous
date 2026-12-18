@@ -1,7 +1,9 @@
 ﻿import 'dart:async';
 import 'dart:collection';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:ferrous/src/rust/api/pdf.dart' as pdf_api;
@@ -16,7 +18,8 @@ import '../models/pdf_chapter.dart';
 import '../models/page_corner_colors.dart';
 import '../services/pdf_outline_service.dart';
 
-/// LRU resident cache for decoded GPU ui.Image handles with 32ms deferred disposal.
+/// Resident cache for decoded GPU ui.Image handles with pinned-page protection
+/// and frame-synced deferred disposal.
 class PdfGpuImageCache {
   int maxResident;
   final LinkedHashMap<int, ui.Image> _cache = LinkedHashMap();
@@ -25,6 +28,10 @@ class PdfGpuImageCache {
 
   int get length => _cache.length;
 
+  /// Read-only lookup that does NOT mutate LRU order.
+  ui.Image? peek(int pageIndex) => _cache[pageIndex];
+
+  /// LRU-mutating lookup (moves [pageIndex] to most-recently-used tail).
   ui.Image? get(int pageIndex) {
     if (!_cache.containsKey(pageIndex)) return null;
     final img = _cache.remove(pageIndex)!;
@@ -32,39 +39,132 @@ class PdfGpuImageCache {
     return img;
   }
 
-  void put(int pageIndex, ui.Image image) {
+  /// Inserts [image] for [pageIndex] and returns any evicted page indices.
+  ///
+  /// When [anchorPage] is null and [pinnedPages] is empty, preserves strict LRU
+  /// eviction (`_cache.keys.first`) for backward compatibility.
+  /// When [anchorPage] or [pinnedPages] is supplied, never evicts any page in
+  /// [pinnedPages] and evicts the unpinned page farthest from [anchorPage]
+  /// (breaking ties by oldest insertion order).
+  List<int> put(
+    int pageIndex,
+    ui.Image image, {
+    int? anchorPage,
+    Set<int> pinnedPages = const {},
+    void Function(List<int> evictedKeys)? onBeforeDispose,
+  }) {
+    ui.Image? replacedImage;
     if (_cache.containsKey(pageIndex)) {
       final old = _cache.remove(pageIndex);
-      if (old != image) {
-        safeDispose(old);
+      if (old != null && old != image) {
+        replacedImage = old;
       }
     }
-    while (_cache.length >= maxResident) {
-      final oldestKey = _cache.keys.first;
-      final evicted = _cache.remove(oldestKey);
-      safeDispose(evicted);
+
+    final evictedEntries = <(int, ui.Image)>[];
+    final baseLimit = maxResident < 1 ? 1 : maxResident;
+
+    if (anchorPage == null && pinnedPages.isEmpty) {
+      while (_cache.length >= baseLimit) {
+        final oldestKey = _cache.keys.first;
+        final evicted = _cache.remove(oldestKey);
+        if (evicted != null) {
+          evictedEntries.add((oldestKey, evicted));
+        }
+      }
+    } else {
+      final anchor = anchorPage ?? pageIndex;
+      final effectiveCap = math.max(baseLimit, pinnedPages.length);
+      while (_cache.length >= effectiveCap) {
+        int? victimKey;
+        int maxDist = -1;
+        for (final key in _cache.keys) {
+          if (pinnedPages.contains(key)) continue;
+          final dist = (key - anchor).abs();
+          if (dist > maxDist) {
+            maxDist = dist;
+            victimKey = key;
+          }
+        }
+        if (victimKey == null) {
+          // Every resident texture is pinned; never evict a visible page.
+          break;
+        }
+        final evicted = _cache.remove(victimKey);
+        if (evicted != null) {
+          evictedEntries.add((victimKey, evicted));
+        }
+      }
     }
+
     _cache[pageIndex] = image;
+
+    final evictedKeys = evictedEntries.map((e) => e.$1).toList(growable: false);
+    if (evictedKeys.isNotEmpty) {
+      onBeforeDispose?.call(evictedKeys);
+      for (final entry in evictedEntries) {
+        safeDispose(entry.$2);
+      }
+    }
+    if (replacedImage != null) {
+      safeDispose(replacedImage);
+    }
+    return evictedKeys;
   }
 
   bool contains(int pageIndex) => _cache.containsKey(pageIndex);
 
-  /// Evicts oldest resident textures until `length <= maxResident`, preserving
-  /// [preservePageIndex] whenever possible.
-  void trimToMaxResident({int? preservePageIndex}) {
-    final limit = maxResident < 1 ? 1 : maxResident;
-    while (_cache.length > limit) {
+  /// Evicts unpinned resident textures until `length <= max(maxResident, pinned.length)`,
+  /// returning the list of evicted page indices.
+  List<int> trimToMaxResident({
+    int? preservePageIndex,
+    int? anchorPage,
+    Set<int> pinnedPages = const {},
+    void Function(List<int> evictedKeys)? onBeforeDispose,
+  }) {
+    final effectivePinned = <int>{
+      ...pinnedPages,
+      if (preservePageIndex != null) preservePageIndex,
+    };
+    final baseLimit = maxResident < 1 ? 1 : maxResident;
+    final effectiveCap = math.max(baseLimit, effectivePinned.length);
+    final evictedEntries = <(int, ui.Image)>[];
+
+    while (_cache.length > effectiveCap) {
       int? victimKey;
-      for (final key in _cache.keys) {
-        if (key != preservePageIndex) {
-          victimKey = key;
-          break;
+      if (anchorPage != null) {
+        int maxDist = -1;
+        for (final key in _cache.keys) {
+          if (effectivePinned.contains(key)) continue;
+          final dist = (key - anchorPage).abs();
+          if (dist > maxDist) {
+            maxDist = dist;
+            victimKey = key;
+          }
+        }
+      } else {
+        for (final key in _cache.keys) {
+          if (!effectivePinned.contains(key)) {
+            victimKey = key;
+            break;
+          }
         }
       }
-      victimKey ??= _cache.keys.first;
+      if (victimKey == null) break;
       final evicted = _cache.remove(victimKey);
-      safeDispose(evicted);
+      if (evicted != null) {
+        evictedEntries.add((victimKey, evicted));
+      }
     }
+
+    final evictedKeys = evictedEntries.map((e) => e.$1).toList(growable: false);
+    if (evictedKeys.isNotEmpty) {
+      onBeforeDispose?.call(evictedKeys);
+      for (final entry in evictedEntries) {
+        safeDispose(entry.$2);
+      }
+    }
+    return evictedKeys;
   }
 
   void clear() {
@@ -74,8 +174,25 @@ class PdfGpuImageCache {
     _cache.clear();
   }
 
+  /// Disposes [image] after two post-frame callbacks when the scheduler is
+  /// active so any detached [RawImage] finishes rasterization safely first.
   void safeDispose(ui.Image? image) {
     if (image == null) return;
+    try {
+      final binding = SchedulerBinding.instance;
+      if (binding.hasScheduledFrame || binding.schedulerPhase != SchedulerPhase.idle) {
+        binding.addPostFrameCallback((_) {
+          binding.addPostFrameCallback((_) {
+            try {
+              image.dispose();
+            } catch (_) {}
+          });
+          binding.scheduleFrame();
+        });
+        return;
+      }
+    } catch (_) {}
+
     Future.delayed(const Duration(milliseconds: 32), () {
       try {
         image.dispose();
@@ -99,6 +216,10 @@ class PdfPageController extends ChangeNotifier {
   double _maxDprLimit;
   int? _prefetchAheadOverride;
   int? _prefetchBehindOverride;
+  PdfMemoryBudget? _lastAppliedBudget;
+
+  final Set<int> _visiblePages = {};
+  final Map<int, ValueNotifier<int>> _pageNotifiers = {};
 
   PdfPageController({
     required this.book,
@@ -115,16 +236,55 @@ class PdfPageController extends ChangeNotifier {
        _maxTextureDimensionLimit = memoryBudget?.maxTextureDimension ?? _defaultMaxTextureDimension,
        _maxDprLimit = memoryBudget?.maxDpr ?? 2.0,
        _prefetchAheadOverride = memoryBudget?.prefetchAhead,
-       _prefetchBehindOverride = memoryBudget?.prefetchBehind {
+       _prefetchBehindOverride = memoryBudget?.prefetchBehind,
+       _lastAppliedBudget = memoryBudget {
     if (_pageCount > 0) {
       _ensureKeysLength(_pageCount);
     }
+    _visiblePages.add(_pageIndex);
     scrollController.addListener(_handleScrollUpdate);
   }
 
   double get scrollPosition => scrollController.hasClients ? scrollController.offset : _lastScrollPosition;
 
-  bool hasPageImage(int index) => getPageUiImage(index) != null;
+  int get maxResidentPages => _gpuImageCache.maxResident;
+
+  /// Read-only presence check (never mutates cache eviction order).
+  bool hasPageImage(int index) => _gpuImageCache.contains(index);
+
+  /// Pages currently intersecting the viewport (plus the active page).
+  Set<int> get pinnedPages => isContinuousMode ? {..._visiblePages, _pageIndex} : {_pageIndex};
+
+  /// Per-page listenable notified only when [index] renders, errors, or evicts.
+  ValueListenable<int> pageListenable(int index) {
+    return _pageNotifiers.putIfAbsent(index, () => ValueNotifier<int>(0));
+  }
+
+  void _notifyPageChanged(int index) {
+    if (_disposed) return;
+    final notifier = _pageNotifiers[index];
+    if (notifier != null) {
+      notifier.value = notifier.value + 1;
+    }
+  }
+
+  /// True when [index] is visible or within the allowed prefetch window around
+  /// the visible/active pages so off-screen mounts never thrash the GPU cache.
+  bool isPageWithinRenderWindow(int index) {
+    if (index < 0 || (_pageCount > 0 && index >= _pageCount)) return false;
+    if (index == _pageIndex || (isContinuousMode && _visiblePages.contains(index))) {
+      return true;
+    }
+    int minAnchor = _pageIndex;
+    int maxAnchor = _pageIndex;
+    if (isContinuousMode && _visiblePages.isNotEmpty) {
+      for (final p in _visiblePages) {
+        if (p < minAnchor) minAnchor = p;
+        if (p > maxAnchor) maxAnchor = p;
+      }
+    }
+    return index >= minAnchor - prefetchBehind && index <= maxAnchor + prefetchAhead;
+  }
 
   PageCornerColors? getPageCornerColors(int index) => _cornerColorsCache[index];
 
@@ -160,22 +320,36 @@ class PdfPageController extends ChangeNotifier {
 
   /// Updates cache, texture, and prefetch limits dynamically (e.g. on thermal tier change).
   void applyMemoryBudget(PdfMemoryBudget budget) {
+    if (_lastAppliedBudget == budget) return;
+    _lastAppliedBudget = budget;
     _maxResidentOverride = budget.maxResidentPages;
     _maxTextureDimensionLimit = budget.maxTextureDimension;
     _maxDprLimit = budget.maxDpr;
     _prefetchAheadOverride = budget.prefetchAhead;
     _prefetchBehindOverride = budget.prefetchBehind;
     _gpuImageCache.maxResident = budget.maxResidentPages;
-    _gpuImageCache.trimToMaxResident(preservePageIndex: _pageIndex);
+    _gpuImageCache.trimToMaxResident(
+      anchorPage: _pageIndex,
+      pinnedPages: pinnedPages,
+      onBeforeDispose: (evictedKeys) {
+        for (final idx in evictedKeys) {
+          _notifyPageChanged(idx);
+        }
+        if (evictedKeys.isNotEmpty) {
+          notifyListeners();
+        }
+      },
+    );
     if (budget.prefetchAhead == 0 && budget.prefetchBehind == 0) {
       cancelPendingPrefetches();
     }
   }
 
-  /// Drops queued background page renders while keeping the active visible page intact.
+  /// Drops queued background page renders while keeping all visible pages intact.
   void cancelPendingPrefetches() {
     if (_pendingRenderQueue.isEmpty) return;
-    final toRemove = _pendingRenderQueue.where((idx) => idx != _pageIndex).toList();
+    final pinned = pinnedPages;
+    final toRemove = _pendingRenderQueue.where((idx) => !pinned.contains(idx)).toList();
     for (final idx in toRemove) {
       _pendingRenderQueue.remove(idx);
       final completers = _pageRenderCompleters.remove(idx);
@@ -259,7 +433,8 @@ class PdfPageController extends ChangeNotifier {
   late final PdfGpuImageCache _gpuImageCache = PdfGpuImageCache(
     maxResident: _maxResidentOverride ?? (isContinuousMode ? 8 : 4),
   );
-  ui.Image? getPageUiImage(int index) => _gpuImageCache.get(index);
+  /// Read-only texture fetch (never mutates cache eviction order).
+  ui.Image? getPageUiImage(int index) => _gpuImageCache.peek(index);
   int _renderEpoch = 0;
   int get renderEpoch => _renderEpoch;
   final Map<int, List<Completer<void>>> _pageRenderCompleters = {};
@@ -347,6 +522,8 @@ class PdfPageController extends ChangeNotifier {
 
     int? bestIndex;
     double minDistance = double.infinity;
+    final Set<int> nextVisible = {};
+    final List<int> inWindowMounted = [];
 
     for (int i = searchStart; i <= searchEnd; i++) {
       if (i >= _pageKeys.length) break;
@@ -363,10 +540,11 @@ class PdfPageController extends ChangeNotifier {
       final itemEnd = itemStart + itemExtent;
 
       final viewportExtent = isHorizontal ? viewportBox.size.width : viewportBox.size.height;
+      if (itemEnd > 0 && itemStart < viewportExtent) {
+        nextVisible.add(i);
+      }
       if (itemEnd > -100 && itemStart < viewportExtent + 100) {
-        if (!hasPageImage(i)) {
-          requestPageRender(i, isActivePage: i == _pageIndex);
-        }
+        inWindowMounted.add(i);
       }
 
       if (itemStart <= focusPoint && itemEnd > focusPoint) {
@@ -381,9 +559,28 @@ class PdfPageController extends ChangeNotifier {
     }
 
     bestIndex ??= estimatedIndex;
+    nextVisible.add(bestIndex);
 
-    if (bestIndex != _pageIndex) {
+    final pageChanged = bestIndex != _pageIndex;
+    if (pageChanged) {
       _pageIndex = bestIndex;
+    }
+    _visiblePages
+      ..clear()
+      ..addAll(nextVisible);
+
+    for (final idx in nextVisible) {
+      if (!hasPageImage(idx)) {
+        requestPageRender(idx, isActivePage: true);
+      }
+    }
+    for (final idx in inWindowMounted) {
+      if (!nextVisible.contains(idx) && !hasPageImage(idx) && isPageWithinRenderWindow(idx)) {
+        requestPageRender(idx, isActivePage: false);
+      }
+    }
+
+    if (pageChanged) {
       notifyListeners();
     }
   }
@@ -532,7 +729,7 @@ class PdfPageController extends ChangeNotifier {
     }
   }
 
-  void updateReadingMode(ReadingMode mode) {
+  void updateReadingMode(ReadingMode mode, {PdfMemoryBudget? budget}) {
     if (_readingMode == mode || _isTransitioningMode) return;
     _isTransitioningMode = true;
 
@@ -552,7 +749,14 @@ class PdfPageController extends ChangeNotifier {
 
     final wasContinuous = isContinuousMode;
     _readingMode = mode;
-    _gpuImageCache.maxResident = _maxResidentOverride ?? (isContinuousMode ? 8 : 4);
+    _visiblePages
+      ..clear()
+      ..add(_pageIndex);
+    if (budget != null) {
+      applyMemoryBudget(budget);
+    } else {
+      _gpuImageCache.maxResident = _maxResidentOverride ?? (isContinuousMode ? 8 : 4);
+    }
     repository.updateReadingProgress(book.id, readingMode: mode);
 
     if (isContinuousMode) {
@@ -713,16 +917,17 @@ class PdfPageController extends ChangeNotifier {
     }, metadata: {'book_id': book.id});
   }
 
-  /// Request a page render with prioritization and distance-based scheduling.
+  /// Request a page render with prioritization and render-window gating.
   void requestPageRender(int index, {bool isActivePage = false}) {
     if (_disposed || _resolvedFile == null) return;
     if (index < 0 || (_pageCount > 0 && index >= _pageCount)) return;
     if (hasPageImage(index)) return;
+    if (!isActivePage && !isPageWithinRenderWindow(index)) return;
 
     if (isActivePage) {
-      // Only cancel Rust if Rust is currently rendering a distant page (> 1 page away)
+      // Only cancel Rust if Rust is currently rendering a page outside the render window
       if (_currentlyRenderingIndex != null &&
-          (_currentlyRenderingIndex! - index).abs() > 1) {
+          !isPageWithinRenderWindow(_currentlyRenderingIndex!)) {
         _renderEpoch++;
         unawaited(
           pdf_api.setDocumentRenderEpoch(
@@ -749,16 +954,20 @@ class PdfPageController extends ChangeNotifier {
 
     try {
       while (_pendingRenderQueue.isNotEmpty && !_disposed && _resolvedFile != null) {
-        // Pop the queued page closest to the currently visible scroll viewport (_pageIndex)
-        // Bidirectional distance: (a - _pageIndex).abs()
+        // Render visible/active pages first, then closest distance to _pageIndex
+        final pinned = pinnedPages;
         final sorted = _pendingRenderQueue.toList()
-          ..sort((a, b) => (a - _pageIndex).abs().compareTo((b - _pageIndex).abs()));
+          ..sort((a, b) {
+            final aPinned = pinned.contains(a);
+            final bPinned = pinned.contains(b);
+            if (aPinned != bPinned) return aPinned ? -1 : 1;
+            return (a - _pageIndex).abs().compareTo((b - _pageIndex).abs());
+          });
         final nextIndex = sorted.first;
         _pendingRenderQueue.remove(nextIndex);
 
-        final maxRadius = isContinuousMode ? 10 : 3;
-        // Drop stale queue items that are now far from the viewport
-        if ((nextIndex - _pageIndex).abs() > maxRadius || hasPageImage(nextIndex)) {
+        // Drop stale queue items that are now outside the render window or already cached
+        if (!isPageWithinRenderWindow(nextIndex) || hasPageImage(nextIndex)) {
           final completers = _pageRenderCompleters.remove(nextIndex);
           if (completers != null) {
             for (final c in completers) {
@@ -813,9 +1022,8 @@ class PdfPageController extends ChangeNotifier {
             continue;
           }
 
-          // ALWAYS keep the rendered image if it is within maxRadius of _pageIndex,
-          // even if _renderEpoch changed while it was finishing!
-          if ((nextIndex - _pageIndex).abs() <= maxRadius) {
+          // Keep the rendered image only if it is still within the active render window
+          if (isPageWithinRenderWindow(nextIndex)) {
             _renderedPageSizes[nextIndex] = Size(result.pageWidthPt, result.pageHeightPt);
             if (nextIndex == 0 || _defaultAspectRatio == 0.70) {
               _defaultAspectRatio = result.aspectRatio;
@@ -829,8 +1037,22 @@ class PdfPageController extends ChangeNotifier {
             );
 
             final uiImage = await _createUiImageFromRgba(result.data, result.width, result.height);
-            if (!_disposed && _workerGeneration == myGen) {
-              _gpuImageCache.put(nextIndex, uiImage);
+            if (!_disposed && _workerGeneration == myGen && isPageWithinRenderWindow(nextIndex)) {
+              _gpuImageCache.put(
+                nextIndex,
+                uiImage,
+                anchorPage: _pageIndex,
+                pinnedPages: pinnedPages,
+                onBeforeDispose: (evictedKeys) {
+                  for (final evictedIdx in evictedKeys) {
+                    _notifyPageChanged(evictedIdx);
+                  }
+                  if (evictedKeys.isNotEmpty) {
+                    notifyListeners();
+                  }
+                },
+              );
+              _notifyPageChanged(nextIndex);
 
               if (nextIndex == _pageIndex) {
                 _currentPageImage = null;
@@ -862,9 +1084,8 @@ class PdfPageController extends ChangeNotifier {
           watchdogTimer = null;
 
           if (e.toString().contains('RENDER_CANCELLED')) {
-            // If it's still near the active page, put it back in the queue!
-            final maxRadius = isContinuousMode ? 10 : 3;
-            if ((nextIndex - _pageIndex).abs() <= maxRadius && !hasPageImage(nextIndex)) {
+            // Re-enqueue only if still inside the active render window
+            if (isPageWithinRenderWindow(nextIndex) && !hasPageImage(nextIndex)) {
               _pendingRenderQueue.add(nextIndex);
             }
             continue;
@@ -874,6 +1095,7 @@ class PdfPageController extends ChangeNotifier {
           if (nextIndex == _pageIndex && !_disposed) {
             _error = _formatPdfError(e, context: 'Render');
           }
+          _notifyPageChanged(nextIndex);
         } finally {
           watchdogTimer?.cancel();
           if (_workerGeneration == myGen) {
@@ -888,23 +1110,27 @@ class PdfPageController extends ChangeNotifier {
           if (!_disposed) {
             if (nextIndex == _pageIndex) {
               _isLoading = false;
+              notifyListeners();
+            } else if (_error != null) {
+              notifyListeners();
             }
-            notifyListeners();
           }
         }
 
-        // Automatically enqueue immediate neighbors once the active page finishes
+        // Automatically enqueue immediate neighbors within render window once active page finishes
         if (nextIndex == _pageIndex) {
-          final aheadCount = _prefetchAheadOverride ?? (isContinuousMode ? 4 : 1);
-          final behindCount = _prefetchBehindOverride ?? (isContinuousMode ? 2 : 1);
+          final aheadCount = prefetchAhead;
+          final behindCount = prefetchBehind;
           for (int i = 1; i <= aheadCount; i++) {
-            if (_pageIndex + i < _pageCount && !hasPageImage(_pageIndex + i)) {
-              _pendingRenderQueue.add(_pageIndex + i);
+            final target = _pageIndex + i;
+            if (target < _pageCount && !hasPageImage(target) && isPageWithinRenderWindow(target)) {
+              _pendingRenderQueue.add(target);
             }
           }
           for (int i = 1; i <= behindCount; i++) {
-            if (_pageIndex - i >= 0 && !hasPageImage(_pageIndex - i)) {
-              _pendingRenderQueue.add(_pageIndex - i);
+            final target = _pageIndex - i;
+            if (target >= 0 && !hasPageImage(target) && isPageWithinRenderWindow(target)) {
+              _pendingRenderQueue.add(target);
             }
           }
         }
@@ -928,6 +1154,13 @@ class PdfPageController extends ChangeNotifier {
     }
 
     _pageIndex = index;
+    if (!isContinuousMode) {
+      _visiblePages
+        ..clear()
+        ..add(index);
+    } else {
+      _visiblePages.add(index);
+    }
 
     if (hasPageImage(index)) {
       _isLoading = false;
@@ -1167,6 +1400,10 @@ class PdfPageController extends ChangeNotifier {
       }
     }
     _pageRenderCompleters.clear();
+    for (final notifier in _pageNotifiers.values) {
+      notifier.dispose();
+    }
+    _pageNotifiers.clear();
     scrollController.dispose();
     cleanup();
     final resolved = _resolvedFile;

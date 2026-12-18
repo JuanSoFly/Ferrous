@@ -372,18 +372,17 @@ class TxtTtsController extends ChangeNotifier {
       return _ttsNormalizationMap!.normalized;
     }
 
-    final scrollController = chapterController.scrollController;
-    if (!scrollController.hasClients) {
-      _ttsRawBaseOffset = 0;
-      _ttsNormalizationMap = buildNormalizedTextMap(rawText);
-      return _ttsNormalizationMap!.normalized;
-    }
-
-    final maxExtent = scrollController.position.maxScrollExtent;
-    final offset = scrollController.offset.clamp(0.0, maxExtent);
-    final fraction = maxExtent <= 0 ? 0.0 : (offset / maxExtent);
     final maxIndex = rawText.length - 1;
-    final approxIndex = maxIndex <= 0 ? 0 : (fraction * maxIndex).floor().clamp(0, maxIndex);
+    final int approxIndex;
+    if (chapterController.lastReadingSentenceStart >= 0 && maxIndex > 0) {
+      approxIndex = chapterController.lastReadingSentenceStart.clamp(0, maxIndex);
+    } else if (maxIndex > 0) {
+      approxIndex = (chapterController.chapterProgress.clamp(0.0, 1.0) * maxIndex)
+          .floor()
+          .clamp(0, maxIndex);
+    } else {
+      approxIndex = 0;
+    }
 
     final start = findSentenceStart(rawText, approxIndex);
     _ttsRawBaseOffset = start;
@@ -531,6 +530,8 @@ class TxtTtsController extends ChangeNotifier {
     required BuildContext context,
   }) {
     if (modeController.isPagedMode) return chapterController.currentChapterIndex;
+    final chunkHit = chapterController.findMountedChunkChapterAtGlobalPosition(globalPosition);
+    if (chunkHit != null) return chunkHit;
     if (chapterController.chapterKeys.isEmpty) return null;
 
     for (var i = 0; i < chapterController.chapterKeys.length; i++) {

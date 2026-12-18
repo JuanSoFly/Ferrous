@@ -232,7 +232,16 @@ class HyphenationHelper {
     );
   }
 
+  static final RegExp _indentElementsRegex = RegExp(
+    r'<(?:p-indent|indent)\b[^>]*>(?:</(?:p-indent|indent)\s*>)?|<(?:p-indent|indent)\b[^>]*/>',
+    caseSensitive: false,
+  );
+
   /// Single-pass: applies hyphenation, paragraph indentation, or both.
+  ///
+  /// When [alreadyDefragmented] / [alreadyIndentTagged] are true (e.g. chunks
+  /// already processed in a background isolate), skips redundant DOM parsing
+  /// and defragmentation on the UI thread.
   static String processHtmlAndIndent(
     String html, {
     bool applyHyphenation = false,
@@ -240,18 +249,32 @@ class HyphenationHelper {
     String languageCode = 'en',
     bool preserveExistingHyphens = false,
     Map<String, ResolvedCssRule>? cssRules,
+    bool alreadyDefragmented = false,
+    bool alreadyIndentTagged = false,
   }) {
-    if (!applyHyphenation &&
-        !applyIndent &&
-        !html.contains('<p-indent') &&
-        !html.contains('\u00AD') &&
-        !html.contains('  ')) {
+    // Fast path 1: neither hyphenation nor indentation requested.
+    if (!applyHyphenation && !applyIndent) {
+      var out = html;
+      if (out.contains('<p-indent') || out.contains('<indent')) {
+        out = out.replaceAll(_indentElementsRegex, '');
+      }
+      if (!preserveExistingHyphens && out.contains('\u00AD')) {
+        out = out.replaceAll('\u00AD', '');
+      }
+      return out;
+    }
+
+    // Fast path 2: indentation already tagged in background and no hyphenation requested.
+    if (!applyHyphenation && applyIndent && alreadyIndentTagged) {
+      if (!preserveExistingHyphens && html.contains('\u00AD')) {
+        return html.replaceAll('\u00AD', '');
+      }
       return html;
     }
 
     try {
       final document = html_parser.parse(html);
-      if (!preserveExistingHyphens) {
+      if (!preserveExistingHyphens && !alreadyDefragmented) {
         HtmlDefragmenter.defragmentDocument(document);
       }
       final body = document.body ?? document.documentElement;

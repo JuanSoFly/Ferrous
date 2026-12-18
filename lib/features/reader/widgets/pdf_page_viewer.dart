@@ -45,6 +45,10 @@ class PdfPageViewer extends StatefulWidget {
 class _PdfPageViewerState extends State<PdfPageViewer> {
   late PageController _viewPageController;
   bool _syncing = false;
+  late int _lastPageCount;
+  late bool _lastIsLoading;
+  String? _lastError;
+  late ReadingMode _lastReadingMode;
 
   // Active pointer tracking for multi-touch gestures & pinch zoom
   int _activePointers = 0;
@@ -62,6 +66,10 @@ class _PdfPageViewerState extends State<PdfPageViewer> {
     _viewPageController = PageController(
       initialPage: widget.pageController.pageIndex,
     );
+    _lastPageCount = widget.pageController.pageCount;
+    _lastIsLoading = widget.pageController.isLoading;
+    _lastError = widget.pageController.error;
+    _lastReadingMode = widget.pageController.readingMode;
     widget.pageController.addListener(_onPageControllerChanged);
     widget.transformController.addListener(_onTransformChanged);
     widget.ttsController.pdfTransformController = widget.transformController;
@@ -92,9 +100,22 @@ class _PdfPageViewerState extends State<PdfPageViewer> {
 
   void _onPageControllerChanged() {
     if (_syncing) return;
-    if (widget.pageController.isContinuousMode) {
-      // In continuous mode, ListView is already scrolling and positioned.
-      // Do not recreate PageControllers or call setState() during continuous scroll!
+    final pc = widget.pageController;
+    final structuralChanged = pc.pageCount != _lastPageCount ||
+        pc.isLoading != _lastIsLoading ||
+        pc.error != _lastError ||
+        pc.readingMode != _lastReadingMode;
+    _lastPageCount = pc.pageCount;
+    _lastIsLoading = pc.isLoading;
+    _lastError = pc.error;
+    _lastReadingMode = pc.readingMode;
+
+    if (pc.isContinuousMode) {
+      // In continuous mode, only rebuild on structural changes (load/error/mode/pageCount),
+      // never on scroll or background page texture completions.
+      if (structuralChanged && mounted) {
+        setState(() {});
+      }
       return;
     }
     if (_viewPageController.hasClients) {
@@ -499,6 +520,10 @@ class _PdfPageViewerState extends State<PdfPageViewer> {
     final isWebtoon = widget.pageController.readingMode == ReadingMode.webtoon;
     final spacing = isWebtoon ? 1.0 : 12.0;
     final size = MediaQuery.of(context).size;
+    final host = ReaderHostContext.of(context);
+    final cacheExtentPx = (host.isBubble || widget.pageController.maxResidentPages <= 4)
+        ? size.height * 0.75
+        : size.height * 2;
 
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
@@ -511,7 +536,7 @@ class _PdfPageViewerState extends State<PdfPageViewer> {
       },
       child: ListView.separated(
         key: ValueKey('pdf-vertical-continuous-${widget.pageController.book.id}-${widget.pageController.readingMode.name}'),
-        scrollCacheExtent: ScrollCacheExtent.pixels(size.height * 2),
+        scrollCacheExtent: ScrollCacheExtent.pixels(cacheExtentPx),
         controller: widget.pageController.scrollController,
         physics: _isMultiTouchZooming
             ? const NeverScrollableScrollPhysics()

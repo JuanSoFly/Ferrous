@@ -11,9 +11,7 @@ import 'package:ferrous/data/services/book_file_resolver.dart';
 import 'package:ferrous/core/utils/performance.dart';
 import 'package:ferrous/core/utils/sentence_utils.dart';
 import 'package:html/parser.dart' as html_parser;
-import 'package:ferrous/core/utils/dom_text_utils.dart';
 import 'package:ferrous/features/reader/hyphenation_helper.dart';
-import 'package:ferrous/core/utils/html_defragmenter.dart';
 import 'package:ferrous/src/rust/api/txt.dart' as rust_txt;
 import 'package:ferrous/core/services/diagnostic_logger.dart';
 import 'package:ferrous/core/utils/dom_chunker.dart';
@@ -81,6 +79,15 @@ class _DecodeStage1Result {
   });
 }
 
+class _TxtBatchPayload {
+  final Map<int, String> chapters;
+  final Set<int> computeSentencesFor;
+  const _TxtBatchPayload({
+    required this.chapters,
+    this.computeSentencesFor = const {},
+  });
+}
+
 class TxtChapterController extends ChangeNotifier {
   final Book book;
   final BookRepository repository;
@@ -90,14 +97,10 @@ class TxtChapterController extends ChangeNotifier {
     required this.book,
     required this.repository,
     this.previewJump,
-  }) : _scrollController = ScrollController(
-         initialScrollOffset: (previewJump == null &&
-                 book.readingMode == ReadingMode.verticalContinuous &&
-                 book.scrollPosition.isFinite &&
-                 book.scrollPosition > 0)
-             ? book.scrollPosition
-             : 0.0,
-       );
+  }) : _scrollController = ScrollController(initialScrollOffset: 0.0),
+       _lastReadingSentenceStart = book.lastReadingSentenceStart,
+       _lastReadingSentenceEnd = book.lastReadingSentenceEnd,
+       _lastScrollPosition = book.scrollPosition;
 
   List<TxtChapterInfo>? _chapters;
   List<TxtRawChapter> _rawChapters = const [];
@@ -122,6 +125,10 @@ class TxtChapterController extends ChangeNotifier {
 
   ScrollController _scrollController;
   int _scrollEpoch = 0;
+  int _continuousAnchorChapter = 0;
+  int _continuousAnchorChunk = 0;
+  bool _isCenteredContinuousActive = false;
+  ContinuousChunkPlan? _cachedChunkPlan;
   bool _isTransitioningMode = false;
   double _chapterProgress = 0.0;
   final Map<int, double> _chapterHeights = {};
@@ -160,9 +167,9 @@ class TxtChapterController extends ChangeNotifier {
   double _topReadingAnchorOffset(double viewportHeight) =>
       ContinuousScrollHelper.topReadingAnchorOffset(viewportHeight);
 
-  late int _lastReadingSentenceStart;
-  late int _lastReadingSentenceEnd;
-  late double _lastScrollPosition;
+  int _lastReadingSentenceStart;
+  int _lastReadingSentenceEnd;
+  double _lastScrollPosition;
 
   // Getters
   List<TxtChapterInfo>? get chapters => _chapters;
@@ -176,11 +183,97 @@ class TxtChapterController extends ChangeNotifier {
   int get currentChapterIndex => _currentChapterIndex;
   String? get currentContent => _currentContent;
   String get currentPlainText => _currentPlainText;
-  List<SentenceSpan> get sentenceSpans => _sentenceSpans;
+  List<SentenceSpan> get sentenceSpans {
+    if (_sentenceSpans.isEmpty && _currentPlainText.isNotEmpty) {
+      return getSentenceSpansForChapter(_currentChapterIndex);
+    }
+    return _sentenceSpans;
+  }
   bool get isLoading => _isLoading;
   String? get error => _error;
   ScrollController get scrollController => _scrollController;
   int get scrollEpoch => _scrollEpoch;
+  int get continuousAnchorChapter => _continuousAnchorChapter;
+  int get continuousAnchorChunk => _continuousAnchorChunk;
+  bool get isCenteredContinuousActive => _isCenteredContinuousActive;
+
+  void setCenteredContinuousActive(bool active) {
+    _isCenteredContinuousActive = active;
+  }
+
+  void _invalidateChunkPlan() {
+    _cachedChunkPlan = null;
+  }
+
+  ContinuousChunkPlan get continuousChunkPlan {
+    final existing = _cachedChunkPlan;
+    if (existing != null) return existing;
+    final chapterCount = _chapters?.length ?? _allChapterContents.length;
+    final counts = List<int>.generate(chapterCount, (i) {
+      if (i < _allChapterChunks.length && _allChapterChunks[i].isNotEmpty) {
+        return _allChapterChunks[i].length;
+      }
+      return 1;
+    }, growable: false);
+    final plan = ContinuousChunkPlan(
+      chapterChunkCounts: counts,
+      anchorChapter: _continuousAnchorChapter,
+      anchorChunk: _continuousAnchorChunk,
+    );
+    _cachedChunkPlan = plan;
+    return plan;
+  }
+
+  bool isChapterParsed(int chapterIndex) {
+    return _parsedCache.containsKey(chapterIndex);
+  }
+
+  List<SentenceSpan> getSentenceSpansForChapter(int chapterIndex) {
+    if (chapterIndex < 0 || chapterIndex >= _allChapterSentenceSpans.length) {
+      return const [];
+    }
+    var spans = _allChapterSentenceSpans[chapterIndex];
+    if (spans.isEmpty &&
+        chapterIndex < _allChapterPlainTexts.length &&
+        _allChapterPlainTexts[chapterIndex].isNotEmpty) {
+      spans = splitIntoSentences(_allChapterPlainTexts[chapterIndex]);
+      _allChapterSentenceSpans[chapterIndex] = spans;
+      if (chapterIndex == _currentChapterIndex) {
+        _sentenceSpans = spans;
+      }
+    }
+    return spans;
+  }
+
+  int? findMountedChunkChapterAtGlobalPosition(Offset globalPosition) {
+    for (final entry in _chapterChunkKeys.entries) {
+      for (final key in entry.value) {
+        final box = key.currentContext?.findRenderObject() as RenderBox?;
+        if (box == null || !box.attached || !box.hasSize) continue;
+        final rect = box.localToGlobal(Offset.zero) & box.size;
+        if (rect.contains(globalPosition)) {
+          return entry.key;
+        }
+      }
+    }
+    return null;
+  }
+
+  void ensureChapterPrefetched(int chapterIndex) {
+    final total = _rawChapters.length;
+    if (total == 0) return;
+    final candidates = <int>[
+      chapterIndex,
+      if (chapterIndex - 1 >= 0) chapterIndex - 1,
+      if (chapterIndex + 1 < total) chapterIndex + 1,
+    ];
+    for (final idx in candidates) {
+      if (!_parsedCache.containsKey(idx)) {
+        unawaited(ensureChapterParsed(idx));
+      }
+    }
+  }
+
   bool get isTransitioningMode => _isTransitioningMode;
   bool get isRestoringPosition => _isRestoringPosition;
   bool get isProgrammaticScroll => _isProgrammaticScroll;
@@ -261,7 +354,7 @@ class TxtChapterController extends ChangeNotifier {
         final targetChapter = _currentChapterIndex;
 
         if (rawOutput.length > 500000) {
-          // Offload JSON decoding and Stage 1 parsing to background isolate to avoid UI jank
+          // Offload JSON decoding and Stage 1 parsing (targetChapter ONLY) to background isolate
           final result = await compute(
             _decodeAndParseStage1Isolated,
             _DecodeStage1Payload(rawOutput: rawOutput, targetIndex: targetChapter),
@@ -270,16 +363,14 @@ class TxtChapterController extends ChangeNotifier {
           initialParsed = result.initialParsed;
         } else {
           rawChapters = _decodeRawChapters(rawOutput);
-          final priorityIndices = <int>{
-            targetChapter,
-            if (targetChapter > 0) targetChapter - 1,
-            if (targetChapter + 1 < rawChapters.length) targetChapter + 1,
-          };
+          final safeTarget = rawChapters.isEmpty ? 0 : targetChapter.clamp(0, rawChapters.length - 1);
           final initialPayload = <int, String>{
-            for (final idx in priorityIndices)
-              if (idx >= 0 && idx < rawChapters.length) idx: rawChapters[idx].htmlContent,
+            if (rawChapters.isNotEmpty) safeTarget: rawChapters[safeTarget].htmlContent,
           };
-          initialParsed = await compute(_parseBatchIsolated, initialPayload);
+          initialParsed = await compute(
+            _parseBatchIsolated,
+            _TxtBatchPayload(chapters: initialPayload, computeSentencesFor: {safeTarget}),
+          );
         }
 
         if (rawChapters.isEmpty) {
@@ -339,6 +430,15 @@ class TxtChapterController extends ChangeNotifier {
         final anchor = _readingAnchorOffset();
         _chapterProgress = anchor >= 0 ? _fractionForTextOffset(_currentChapterIndex, anchor) : 0.0;
 
+        _continuousAnchorChapter = _currentChapterIndex;
+        _continuousAnchorChunk = ContinuousChunkPlan.findChunkIndexForCharOffset(
+          _currentChapterIndex < _allChapterChunkOffsets.length
+              ? _allChapterChunkOffsets[_currentChapterIndex]
+              : const [0],
+          anchor >= 0 ? anchor : 0,
+        );
+        _invalidateChunkPlan();
+
         // Stage 1 Done: Immediately render first frame (< 60ms)
         _isLoading = false;
         notifyListeners();
@@ -370,6 +470,28 @@ class TxtChapterController extends ChangeNotifier {
     if (!hasUnparsed) return;
 
     unawaited(() async {
+      // Immediately warm immediate neighbors (target ± 1) before broader lookahead batches
+      final neighborPayload = <int, String>{
+        if (_currentChapterIndex + 1 < _rawChapters.length &&
+            !_parsedCache.containsKey(_currentChapterIndex + 1))
+          _currentChapterIndex + 1: _rawChapters[_currentChapterIndex + 1].htmlContent,
+        if (_currentChapterIndex - 1 >= 0 && !_parsedCache.containsKey(_currentChapterIndex - 1))
+          _currentChapterIndex - 1: _rawChapters[_currentChapterIndex - 1].htmlContent,
+      };
+      if (neighborPayload.isNotEmpty) {
+        try {
+          final neighborResult = await compute(
+            _parseBatchIsolated,
+            _TxtBatchPayload(chapters: neighborPayload),
+          );
+          if (epoch != _backgroundParsingEpoch) return;
+          for (final entry in neighborResult.entries) {
+            _applyParsedArtifact(entry.key, entry.value);
+          }
+          notifyListeners();
+        } catch (_) {}
+      }
+
       // Lookahead window: 5 chapters behind, 25 chapters ahead (max 30 chapters, always <= 35 LRU cap)
       for (int i = start; i < end; i += 4) {
         await Future.delayed(const Duration(milliseconds: 35));
@@ -389,12 +511,16 @@ class TxtChapterController extends ChangeNotifier {
         };
 
         try {
-          final batchResult = await compute(_parseBatchIsolated, batchPayload);
+          final batchResult = await compute(
+            _parseBatchIsolated,
+            _TxtBatchPayload(chapters: batchPayload),
+          );
           if (epoch != _backgroundParsingEpoch) return;
           for (final entry in batchResult.entries) {
             _applyParsedArtifact(entry.key, entry.value);
           }
           _evictDistantCache();
+          notifyListeners();
         } catch (_) {}
       }
     }());
@@ -413,11 +539,18 @@ class TxtChapterController extends ChangeNotifier {
     };
 
     try {
-      final batchResult = await compute(_parseBatchIsolated, batchPayload);
+      final batchResult = await compute(
+        _parseBatchIsolated,
+        _TxtBatchPayload(
+          chapters: batchPayload,
+          computeSentencesFor: chapterIndex == _currentChapterIndex ? {chapterIndex} : const {},
+        ),
+      );
       for (final entry in batchResult.entries) {
         _applyParsedArtifact(entry.key, entry.value);
       }
       _evictDistantCache();
+      notifyListeners();
     } catch (e) {
       DiagnosticLogger.instance.log(
         'TXT',
@@ -435,6 +568,7 @@ class TxtChapterController extends ChangeNotifier {
       _allChapterSentenceSpans[index] = artifact.sentenceSpans;
       _allChapterChunks[index] = artifact.chunks;
       _allChapterChunkOffsets[index] = artifact.chunkOffsets;
+      _invalidateChunkPlan();
     }
     if (index == _currentChapterIndex) {
       _currentContent = artifact.contentWithIndent;
@@ -465,18 +599,13 @@ class TxtChapterController extends ChangeNotifier {
     final rawChapters = _decodeRawChapters(payload.rawOutput);
     final targetIndex = payload.targetIndex.clamp(0, rawChapters.isEmpty ? 0 : rawChapters.length - 1);
 
-    final priorityIndices = <int>{
-      targetIndex,
-      if (targetIndex > 0) targetIndex - 1,
-      if (targetIndex + 1 < rawChapters.length) targetIndex + 1,
-    };
-
     final batchPayload = <int, String>{
-      for (final idx in priorityIndices)
-        if (idx >= 0 && idx < rawChapters.length) idx: rawChapters[idx].htmlContent,
+      if (rawChapters.isNotEmpty) targetIndex: rawChapters[targetIndex].htmlContent,
     };
 
-    final initialParsed = _parseBatchIsolated(batchPayload);
+    final initialParsed = _parseBatchIsolated(
+      _TxtBatchPayload(chapters: batchPayload, computeSentencesFor: {targetIndex}),
+    );
 
     return _DecodeStage1Result(
       rawChapters: rawChapters,
@@ -504,20 +633,27 @@ class TxtChapterController extends ChangeNotifier {
     ];
   }
 
-  static Map<int, ParsedChapterArtifact> _parseBatchIsolated(Map<int, String> payload) {
+  static Map<int, ParsedChapterArtifact> _parseBatchIsolated(_TxtBatchPayload payload) {
     final result = <int, ParsedChapterArtifact>{};
+    const headContent = '<head><meta charset="utf-8"></head>';
 
-    for (final entry in payload.entries) {
+    for (final entry in payload.chapters.entries) {
       final index = entry.key;
       final content = entry.value;
 
+      // Rust txt.rs emits clean, unfragmented <p>/<h1> blocks: single DOM pass, zero defragmentation!
       final doc = html_parser.parse(content);
-      HtmlDefragmenter.defragmentDocument(doc);
       HyphenationHelper.injectIndentTagsInDom(doc.body ?? doc.documentElement);
-      final plainText = DomTextUtils.extractPlainText(doc.body ?? doc.documentElement);
-      final spans = splitIntoSentences(plainText);
       final contentWithIndent = doc.body?.innerHtml ?? content;
-      final chunkResult = DomChunker.split(contentWithIndent);
+      final chunkResult = DomChunker.splitDocument(
+        doc,
+        headContent: headContent,
+        fallbackFullHtml: contentWithIndent,
+      );
+      final plainText = chunkResult.plainText;
+      final spans = payload.computeSentencesFor.contains(index)
+          ? splitIntoSentences(plainText)
+          : const <SentenceSpan>[];
 
       result[index] = ParsedChapterArtifact(
         contentWithIndent: contentWithIndent,
@@ -550,25 +686,39 @@ class TxtChapterController extends ChangeNotifier {
     invalidateScrollBounds();
     startModeTransition();
     _isProgrammaticScroll = false;
-    _currentChapterIndex = targetChapter;
+    final maxIdx = (_chapters?.length ?? _allChapterContents.length) - 1;
+    final safeTarget = maxIdx >= 0
+        ? targetChapter.clamp(0, maxIdx)
+        : (targetChapter < 0 ? 0 : targetChapter);
+    _currentChapterIndex = safeTarget;
     if (progress != null) {
       _chapterProgress = progress.clamp(0.0, 1.0);
     }
 
-    final targetOffset = estimateScrollOffsetForChapter(targetChapter, _chapterProgress);
-    _lastScrollPosition = targetOffset;
-    book.sectionIndex = targetChapter;
+    if (!_parsedCache.containsKey(safeTarget)) {
+      unawaited(ensureChapterParsed(safeTarget));
+    }
+
+    final chunkOffsets = safeTarget < _allChapterChunkOffsets.length
+        ? _allChapterChunkOffsets[safeTarget]
+        : const <int>[0];
+    final anchorChar = _lastReadingSentenceStart >= 0 ? _lastReadingSentenceStart : 0;
+    _continuousAnchorChapter = safeTarget;
+    _continuousAnchorChunk = ContinuousChunkPlan.findChunkIndexForCharOffset(
+      chunkOffsets,
+      anchorChar,
+    );
+    _invalidateChunkPlan();
+
+    final targetOffset = estimateScrollOffsetForChapter(safeTarget, _chapterProgress);
+    _lastScrollPosition = 0.0;
+    book.sectionIndex = safeTarget;
     book.scrollPosition = targetOffset;
 
-    if (_scrollController.hasClients) {
-      _scrollController.dispose();
-      _scrollController = ScrollController(initialScrollOffset: targetOffset);
-      _scrollEpoch++;
-      notifyListeners();
-    } else {
-      _scrollController.dispose();
-      _scrollController = ScrollController(initialScrollOffset: targetOffset);
-    }
+    _scrollController.dispose();
+    _scrollController = ScrollController(initialScrollOffset: 0.0);
+    _scrollEpoch++;
+    notifyListeners();
   }
 
   void prepareForPagedMode(int targetChapter, {double? progress}) {
@@ -639,6 +789,9 @@ class TxtChapterController extends ChangeNotifier {
     _currentContent = contents.isNotEmpty ? contents[activeIdx] : '';
     _currentPlainText = plainTexts.isNotEmpty ? plainTexts[activeIdx] : '';
     _sentenceSpans = _allChapterSentenceSpans.isNotEmpty ? _allChapterSentenceSpans[activeIdx] : const [];
+    _continuousAnchorChapter = activeIdx;
+    _continuousAnchorChunk = 0;
+    _invalidateChunkPlan();
     _isLoading = false;
   }
 
@@ -759,6 +912,7 @@ class TxtChapterController extends ChangeNotifier {
 
         final scrollableTop = ContinuousScrollHelper.resolveScrollableTop(_scrollController);
         final currentOffset = _scrollController.offset;
+        final minExtent = _scrollController.position.minScrollExtent;
         final maxExtent = _scrollController.position.maxScrollExtent;
         final viewportHeight = _scrollController.position.viewportDimension;
         final anchorY = currentOffset + _topReadingAnchorOffset(viewportHeight);
@@ -795,7 +949,7 @@ class TxtChapterController extends ChangeNotifier {
             scrollableTop: scrollableTop,
             currentOffset: currentOffset,
           );
-          final clampedTarget = idealOffset.clamp(0.0, maxExtent);
+          final clampedTarget = idealOffset.clamp(minExtent, maxExtent);
           final delta = (currentOffset - clampedTarget).abs();
 
           if (delta > 1.5 && attempt < 40) {
@@ -886,6 +1040,59 @@ class TxtChapterController extends ChangeNotifier {
     final viewportHeight = _scrollController.position.viewportDimension;
     final anchorY = viewportTop + _topReadingAnchorOffset(viewportHeight);
     final scrollableTop = ContinuousScrollHelper.resolveScrollableTop(_scrollController);
+
+    // Chunk-first coordinate-agnostic resolution (handles centered negative offsets
+    // and deep mid-chapter scroll).
+    if (_chapterChunkKeys.isNotEmpty) {
+      final chunkAnchor = ContinuousScrollHelper.resolveAnchorPositionFromMountedChunks(
+        chapterChunkKeys: _chapterChunkKeys,
+        scrollableTop: scrollableTop,
+        viewportHeight: viewportHeight,
+        plainTextLengthAt: _chapterTextLength,
+        chunkOffsetsAt: (i) =>
+            (i >= 0 && i < _allChapterChunkOffsets.length) ? _allChapterChunkOffsets[i] : const [0],
+      );
+      if (chunkAnchor != null &&
+          chunkAnchor.chapterIndex >= 0 &&
+          chunkAnchor.chapterIndex < _allChapterContents.length) {
+        final visibleChapter = chunkAnchor.chapterIndex;
+        final textLen = _chapterTextLength(visibleChapter);
+        _chapterProgress = chunkAnchor.fraction;
+        if (textLen > 0 && chunkAnchor.charOffset >= 0) {
+          final span = _sentenceSpanForFraction(visibleChapter, chunkAnchor.fraction);
+          _lastReadingSentenceStart = chunkAnchor.charOffset.clamp(0, textLen - 1);
+          _lastReadingSentenceEnd = span.end > _lastReadingSentenceStart
+              ? span.end
+              : (_lastReadingSentenceStart + 1).clamp(0, textLen);
+        } else {
+          _lastReadingSentenceStart = -1;
+          _lastReadingSentenceEnd = -1;
+        }
+        _lastScrollPosition = viewportTop;
+        book.sectionIndex = visibleChapter;
+        book.scrollPosition = _lastScrollPosition;
+        book.lastReadingSentenceStart = _lastReadingSentenceStart;
+        book.lastReadingSentenceEnd = _lastReadingSentenceEnd;
+
+        if (visibleChapter != _currentChapterIndex) {
+          _currentChapterIndex = visibleChapter;
+          _currentContent = _allChapterContents[visibleChapter];
+          _currentPlainText = _allChapterPlainTexts[visibleChapter];
+          _sentenceSpans = getSentenceSpansForChapter(visibleChapter);
+          notifyListeners();
+          _scheduleBackgroundParsing();
+          unawaited(repository.updateReadingProgress(
+            book.id,
+            sectionIndex: visibleChapter,
+            totalPages: _chapters?.length ?? 0,
+            scrollPosition: _lastScrollPosition,
+            lastReadingSentenceStart: _lastReadingSentenceStart,
+            lastReadingSentenceEnd: _lastReadingSentenceEnd,
+          ));
+        }
+        return;
+      }
+    }
 
     if (_activeChapterBottom > _activeChapterTop &&
         anchorY >= _activeChapterTop &&
@@ -1052,9 +1259,7 @@ class TxtChapterController extends ChangeNotifier {
     if (text.trim().isEmpty) return SentenceSpan(0, text.length);
     final maxIndex = text.length - 1;
     final approxIndex = maxIndex <= 0 ? 0 : (fraction * maxIndex).round().clamp(0, maxIndex);
-    final spans = (chapterIndex < _allChapterSentenceSpans.length)
-        ? _allChapterSentenceSpans[chapterIndex]
-        : const <SentenceSpan>[];
+    final spans = getSentenceSpansForChapter(chapterIndex);
     return sentenceForOffset(spans, approxIndex) ?? SentenceSpan(0, text.length);
   }
 
@@ -1097,12 +1302,91 @@ class TxtChapterController extends ChangeNotifier {
       invalidateScrollBounds();
       _isRestoringPosition = true;
       _restoreGeneration++;
-      if (_scrollController.offset > 0.0) {
-        _scrollController.jumpTo(0.0);
+      if (_scrollController.offset != 0.0) {
+        final pos = _scrollController.position;
+        _scrollController.jumpTo(0.0.clamp(pos.minScrollExtent, pos.maxScrollExtent));
       }
       _lastScrollPosition = _scrollController.offset;
       book.scrollPosition = _lastScrollPosition;
       _markRestoringPosition();
+      return;
+    }
+
+    // Fast 1-frame smart-position alignment when centered continuous viewer is active
+    if (_isCenteredContinuousActive) {
+      final gen = ++_scrollSeekGeneration;
+      _restoreGeneration++;
+      _isProgrammaticScroll = true;
+      _isRestoringPosition = true;
+      final anchorChunk = _continuousAnchorChunk;
+
+      void alignMountedAnchor(int attempt) {
+        WidgetsBinding.instance.ensureVisualUpdate();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (gen != _scrollSeekGeneration) return;
+          if (!_scrollController.hasClients) {
+            if (attempt < 5) {
+              alignMountedAnchor(attempt + 1);
+            } else {
+              _isProgrammaticScroll = false;
+              _isRestoringPosition = false;
+              _isTransitioningMode = false;
+              notifyListeners();
+            }
+            return;
+          }
+
+          final targetKey = chunkKey(chapterIndex, anchorChunk);
+          final chunkOffsets = chapterIndex < _allChapterChunkOffsets.length
+              ? _allChapterChunkOffsets[chapterIndex]
+              : const <int>[0];
+          final plainLen = _chapterTextLength(chapterIndex);
+          final chunkStart = anchorChunk < chunkOffsets.length ? chunkOffsets[anchorChunk] : 0;
+          final chunkEnd = (anchorChunk + 1 < chunkOffsets.length)
+              ? chunkOffsets[anchorChunk + 1]
+              : plainLen;
+
+          final pos = _scrollController.position;
+          final scrollableTop = ContinuousScrollHelper.resolveScrollableTop(_scrollController);
+          final targetOffset = ContinuousScrollHelper.resolveTargetOffsetInMountedChunk(
+            chunkKey: targetKey,
+            chunkIndex: anchorChunk,
+            targetCharOffset: targetCharOffset,
+            chunkStart: chunkStart,
+            chunkEnd: chunkEnd,
+            viewportHeight: pos.viewportDimension,
+            scrollableTop: scrollableTop,
+            currentOffset: _scrollController.offset,
+            minScrollExtent: pos.minScrollExtent,
+            maxScrollExtent: pos.maxScrollExtent,
+          );
+
+          if (targetOffset != null) {
+            if ((_scrollController.offset - targetOffset).abs() > 1.5) {
+              _scrollController.jumpTo(targetOffset);
+            }
+            _lastScrollPosition = _scrollController.offset;
+            book.sectionIndex = chapterIndex;
+            book.scrollPosition = _lastScrollPosition;
+            _isProgrammaticScroll = false;
+            _isRestoringPosition = false;
+            _isTransitioningMode = false;
+            notifyListeners();
+            return;
+          }
+
+          if (attempt < 4) {
+            alignMountedAnchor(attempt + 1);
+          } else {
+            _isProgrammaticScroll = false;
+            _isRestoringPosition = false;
+            _isTransitioningMode = false;
+            notifyListeners();
+          }
+        });
+      }
+
+      alignMountedAnchor(0);
       return;
     }
 
@@ -1164,6 +1448,56 @@ class TxtChapterController extends ChangeNotifier {
     if (_isTransitioningMode || _isRestoringPosition || _isProgrammaticScroll) return;
     if (_currentChapterIndex < 0 || _currentChapterIndex >= (_chapters?.length ?? 0)) {
       return;
+    }
+
+    if (_chapterChunkKeys.isNotEmpty) {
+      final scrollableTop = ContinuousScrollHelper.resolveScrollableTop(_scrollController);
+      final chunkAnchor = ContinuousScrollHelper.resolveAnchorPositionFromMountedChunks(
+        chapterChunkKeys: _chapterChunkKeys,
+        scrollableTop: scrollableTop,
+        viewportHeight: _scrollController.position.viewportDimension,
+        plainTextLengthAt: _chapterTextLength,
+        chunkOffsetsAt: (i) =>
+            (i >= 0 && i < _allChapterChunkOffsets.length) ? _allChapterChunkOffsets[i] : const [0],
+      );
+      if (chunkAnchor != null &&
+          chunkAnchor.chapterIndex >= 0 &&
+          chunkAnchor.chapterIndex < (_chapters?.length ?? 0)) {
+        final activeIdx = chunkAnchor.chapterIndex;
+        if (activeIdx != _currentChapterIndex) {
+          _currentChapterIndex = activeIdx;
+          _currentContent = _allChapterContents[activeIdx];
+          _currentPlainText = _allChapterPlainTexts[activeIdx];
+          _sentenceSpans = getSentenceSpansForChapter(activeIdx);
+          notifyListeners();
+        }
+        final textLen = _chapterTextLength(activeIdx);
+        _chapterProgress = chunkAnchor.fraction;
+        _lastScrollPosition = _scrollController.offset;
+        if (textLen <= 0 || chunkAnchor.charOffset < 0) {
+          _lastReadingSentenceStart = -1;
+          _lastReadingSentenceEnd = -1;
+        } else {
+          final span = _sentenceSpanForFraction(activeIdx, chunkAnchor.fraction);
+          _lastReadingSentenceStart = chunkAnchor.charOffset.clamp(0, textLen - 1);
+          _lastReadingSentenceEnd = span.end > _lastReadingSentenceStart
+              ? span.end
+              : (_lastReadingSentenceStart + 1).clamp(0, textLen);
+        }
+        book.sectionIndex = activeIdx;
+        book.scrollPosition = _lastScrollPosition;
+        book.lastReadingSentenceStart = _lastReadingSentenceStart;
+        book.lastReadingSentenceEnd = _lastReadingSentenceEnd;
+        unawaited(repository.updateReadingProgress(
+          book.id,
+          sectionIndex: activeIdx,
+          totalPages: _chapters?.length ?? 0,
+          scrollPosition: _lastScrollPosition,
+          lastReadingSentenceStart: _lastReadingSentenceStart,
+          lastReadingSentenceEnd: _lastReadingSentenceEnd,
+        ));
+        return;
+      }
     }
 
     final resolved = _resolveAnchorInChapter(_currentChapterIndex);
@@ -1280,6 +1614,29 @@ class TxtChapterController extends ChangeNotifier {
     ));
 
     if (userInitiated && _chapterKeys.isNotEmpty && _scrollController.hasClients) {
+      if (_isCenteredContinuousActive) {
+        if (!_parsedCache.containsKey(index)) {
+          await ensureChapterParsed(index);
+          if (_currentChapterIndex == index && index < _allChapterContents.length) {
+            _currentContent = _allChapterContents[index];
+            _currentPlainText = _allChapterPlainTexts[index];
+            _sentenceSpans = getSentenceSpansForChapter(index);
+          }
+        }
+        _continuousAnchorChapter = index;
+        _continuousAnchorChunk = 0;
+        _invalidateChunkPlan();
+        _scrollController.dispose();
+        _scrollController = ScrollController(initialScrollOffset: 0.0);
+        _scrollEpoch++;
+        _isProgrammaticScroll = false;
+        _isRestoringPosition = false;
+        _isTransitioningMode = false;
+        _lastScrollPosition = 0.0;
+        book.scrollPosition = 0.0;
+        notifyListeners();
+        return;
+      }
       _scrollToChapter(index);
     }
 

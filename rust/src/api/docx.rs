@@ -1,16 +1,18 @@
 use anyhow::{Context, Result};
 use docx_rs::{
     read_docx, Bold, DocumentChild, Italic, Paragraph, ParagraphChild, RunChild, Table,
-    TableCellContent, TableChild, TableRowChild,
+    TableCellContent, TableCellProperty, TableChild, TableRowChild,
 };
 use regex::Regex;
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Cursor, Read};
 use std::path::Path;
 use std::sync::OnceLock;
 
 static RID_REGEX: OnceLock<Regex> = OnceLock::new();
+static RELS_ID_TARGET_RE: OnceLock<Regex> = OnceLock::new();
+static RELS_TARGET_ID_RE: OnceLock<Regex> = OnceLock::new();
 
 fn get_rid_regex() -> &'static Regex {
     RID_REGEX.get_or_init(|| Regex::new(r#"rId\d+"#).unwrap())
@@ -24,60 +26,71 @@ fn escape_html(text: &str) -> String {
         .replace('\'', "&#x27;")
 }
 
-fn extract_docx_media(path: &str, media_dir: &str) -> Result<()> {
-    let file = File::open(path)?;
-    let mut archive = zip::ZipArchive::new(file)?;
-
-    for i in 0..archive.len() {
-        let mut file = archive.by_index(i)?;
-        let outpath = match file.enclosed_name() {
-            Some(path) => path.to_owned(),
-            None => continue,
-        };
-
-        let outpath_str = outpath.to_string_lossy();
-        if outpath_str.starts_with("word/media/") {
-            let dest_path = Path::new(media_dir).join(&outpath);
-            if let Some(parent) = dest_path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let mut outfile = File::create(&dest_path)?;
-            std::io::copy(&mut file, &mut outfile)?;
-        }
-    }
-    Ok(())
-}
-
-fn parse_docx_relationships(path: &str) -> Result<HashMap<String, String>> {
-    let file = File::open(path)?;
-    let mut archive = zip::ZipArchive::new(file)?;
+/// Opens the DOCX ZIP archive once from the in-memory [buffer], extracts
+/// uncached `word/media/*` assets, and parses `word/_rels/document.xml.rels`.
+fn extract_media_and_relationships(
+    buffer: &[u8],
+    media_dir: &str,
+) -> Result<HashMap<String, String>> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(buffer))?;
     let mut rels = HashMap::new();
 
-    if let Ok(mut rels_file) = archive.by_name("word/_rels/document.xml.rels") {
-        let mut content = String::new();
-        rels_file.read_to_string(&mut content)?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        let outpath = match entry.enclosed_name() {
+            Some(p) => p.to_owned(),
+            None => continue,
+        };
+        let outpath_str = outpath.to_string_lossy();
 
-        // Primary: Robust XML parsing via roxmltree
-        if let Ok(doc) = roxmltree::Document::parse(&content) {
-            for node in doc.descendants() {
-                if node.has_tag_name("Relationship") {
-                    if let (Some(id), Some(target)) = (node.attribute("Id"), node.attribute("Target")) {
-                        rels.insert(id.to_string(), target.to_string());
+        if outpath_str == "word/_rels/document.xml.rels" {
+            let mut content = String::new();
+            if entry.read_to_string(&mut content).is_ok() {
+                // Primary: Robust XML parsing via roxmltree
+                if let Ok(doc) = roxmltree::Document::parse(&content) {
+                    for node in doc.descendants() {
+                        if node.has_tag_name("Relationship") {
+                            if let (Some(id), Some(target)) =
+                                (node.attribute("Id"), node.attribute("Target"))
+                            {
+                                rels.insert(id.to_string(), target.to_string());
+                            }
+                        }
+                    }
+                }
+
+                // Fallback: Regex parsing if roxmltree was empty
+                if rels.is_empty() {
+                    let re = RELS_ID_TARGET_RE.get_or_init(|| {
+                        Regex::new(r#"Relationship\s+[^>]*?Id="([^"]+)"[^>]*?Target="([^"]+)""#)
+                            .expect("valid rels regex")
+                    });
+                    for cap in re.captures_iter(&content) {
+                        rels.insert(cap[1].to_string(), cap[2].to_string());
+                    }
+                    if rels.is_empty() {
+                        let re_rev = RELS_TARGET_ID_RE.get_or_init(|| {
+                            Regex::new(r#"Relationship\s+[^>]*?Target="([^"]+)"[^>]*?Id="([^"]+)""#)
+                                .expect("valid rels reverse regex")
+                        });
+                        for cap in re_rev.captures_iter(&content) {
+                            rels.insert(cap[2].to_string(), cap[1].to_string());
+                        }
                     }
                 }
             }
-        }
-
-        // Fallback: Regex parsing if roxmltree was empty
-        if rels.is_empty() {
-            let re = Regex::new(r#"Relationship\s+[^>]*?Id="([^"]+)"[^>]*?Target="([^"]+)""#)?;
-            for cap in re.captures_iter(&content) {
-                rels.insert(cap[1].to_string(), cap[2].to_string());
-            }
-            if rels.is_empty() {
-                let re_rev = Regex::new(r#"Relationship\s+[^>]*?Target="([^"]+)"[^>]*?Id="([^"]+)""#)?;
-                for cap in re_rev.captures_iter(&content) {
-                    rels.insert(cap[2].to_string(), cap[1].to_string());
+        } else if outpath_str.starts_with("word/media/") {
+            let dest_path = Path::new(media_dir).join(&outpath);
+            let already_cached = dest_path
+                .metadata()
+                .map(|m| m.len() == entry.size())
+                .unwrap_or(false);
+            if !already_cached {
+                if let Some(parent) = dest_path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if let Ok(mut outfile) = File::create(&dest_path) {
+                    let _ = std::io::copy(&mut entry, &mut outfile);
                 }
             }
         }
@@ -260,16 +273,14 @@ fn parse_paragraph_to_html(
                     close_tags.insert_str(0, "</i>");
                 }
 
-                // Check underline / strike via serde serialization
-                if let Ok(prop_val) = serde_json::to_value(props) {
-                    if prop_val.get("underline").is_some() {
-                        open_tags.push_str("<u>");
-                        close_tags.insert_str(0, "</u>");
-                    }
-                    if prop_val.get("strike").is_some() {
-                        open_tags.push_str("<s>");
-                        close_tags.insert_str(0, "</s>");
-                    }
+                // Direct public field inspection on RunProperty (zero serde_json allocation)
+                if props.underline.is_some() {
+                    open_tags.push_str("<u>");
+                    close_tags.insert_str(0, "</u>");
+                }
+                if props.strike.is_some() {
+                    open_tags.push_str("<s>");
+                    close_tags.insert_str(0, "</s>");
                 }
 
                 html.push_str(&open_tags);
@@ -406,20 +417,13 @@ fn convert_paragraph_to_html_block(
         ));
     }
 
-    // Check alignment via serde serialization
-    if let Ok(para_val) = serde_json::to_value(paragraph) {
-        let prop = para_val.get("property").or_else(|| para_val.get("paragraphProperty"));
-        if let Some(align) = prop
-            .and_then(|p| p.get("alignment").or_else(|| p.get("align")))
-            .and_then(|a| a.get("val").or(Some(a)))
-            .and_then(|v| v.as_str())
-        {
-            match align {
-                "center" => extra_style.push_str(" text-align: center;"),
-                "right" => extra_style.push_str(" text-align: right;"),
-                "both" | "justify" => extra_style.push_str(" text-align: justify;"),
-                _ => {}
-            }
+    // Direct public field inspection on ParagraphProperty::alignment (zero serde_json allocation)
+    if let Some(alignment) = &paragraph.property.alignment {
+        match alignment.val.as_str() {
+            "center" => extra_style.push_str(" text-align: center;"),
+            "right" => extra_style.push_str(" text-align: right;"),
+            "both" | "justify" => extra_style.push_str(" text-align: justify;"),
+            _ => {}
         }
     }
 
@@ -469,16 +473,18 @@ fn parse_table_to_html(
         for cell_child in &row.cells {
             let TableRowChild::TableCell(cell) = cell_child;
 
-            // Extract colspan (gridSpan) from cell properties
+            // Extract colspan (gridSpan) from cell properties (skip default unspanned cells)
             let mut colspan_attr = String::new();
-            if let Ok(cell_val) = serde_json::to_value(&cell.property) {
-                if let Some(grid_span) = cell_val
-                    .get("gridSpan")
-                    .and_then(|g| g.get("val").or(Some(g)))
-                    .and_then(|v| v.as_u64())
-                {
-                    if grid_span > 1 {
-                        colspan_attr = format!(" colspan='{}'", grid_span);
+            if cell.property != TableCellProperty::default() {
+                if let Ok(cell_val) = serde_json::to_value(&cell.property) {
+                    if let Some(grid_span) = cell_val
+                        .get("gridSpan")
+                        .and_then(|g| g.get("val").or(Some(g)))
+                        .and_then(|v| v.as_u64())
+                    {
+                        if grid_span > 1 {
+                            colspan_attr = format!(" colspan='{}'", grid_span);
+                        }
                     }
                 }
             }
@@ -651,10 +657,9 @@ pub fn read_docx_to_html(path: String) -> Result<String> {
 
     let docx = read_docx(&buffer).map_err(|e| anyhow::anyhow!("Failed to parse DOCX: {:?}", e))?;
 
-    // Derive media cache directory from resolved DOCX path
+    // Derive media cache directory from resolved DOCX path and open ZIP once in memory
     let media_dir = format!("{}_media", path);
-    let _ = extract_docx_media(&path, &media_dir);
-    let rels_map = parse_docx_relationships(&path).unwrap_or_default();
+    let rels_map = extract_media_and_relationships(&buffer, &media_dir).unwrap_or_default();
 
     // Check for multi-column section styling
     let mut container_style = String::new();

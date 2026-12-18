@@ -212,8 +212,16 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> with WidgetsBindingOb
     );
     if (selected == null || selected == _pageController.readingMode) return;
     
+    final nextIsContinuous =
+        selected == ReadingMode.verticalContinuous ||
+        selected == ReadingMode.webtoon ||
+        selected == ReadingMode.horizontalContinuous;
+    final nextBudget = _memoryGovernor?.pdfBudgetFor(
+      _hostData,
+      isContinuousMode: nextIsContinuous,
+    );
     _modeController.mode = selected;
-    _pageController.updateReadingMode(selected);
+    _pageController.updateReadingMode(selected, budget: nextBudget);
     if (mounted) setState(() {});
   }
 
@@ -273,21 +281,22 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> with WidgetsBindingOb
           Positioned.fill(
             child: ListenableBuilder(
               listenable: _pageController,
-              builder: (context, _) {
+              child: PdfPageViewer(
+                pageController: _pageController,
+                ttsController: _ttsController,
+                chromeController: _chromeController,
+                modeController: _modeController,
+                transformController: _pdfTransformController,
+                pageImageKey: _pageImageKey,
+                onLockedTap: _handleLockedTap,
+              ),
+              builder: (context, child) {
                 return CbzAdaptiveBackground(
                   colors: _pageController.currentCornerColors,
                   readingMode: _pageController.readingMode,
                   fallbackColor: isEInk ? const Color(0xFFEAE6DF) : theme.scaffoldBackgroundColor,
                   isEInk: isEInk,
-                  child: PdfPageViewer(
-                    pageController: _pageController,
-                    ttsController: _ttsController,
-                    chromeController: _chromeController,
-                    modeController: _modeController,
-                    transformController: _pdfTransformController,
-                    pageImageKey: _pageImageKey,
-                    onLockedTap: _handleLockedTap,
-                  ),
+                  child: child!,
                 );
               },
             ),

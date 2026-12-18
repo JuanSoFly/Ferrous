@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -7,6 +9,12 @@ use regex::Regex;
 
 static MOBI_PAGEBREAK_RE: OnceLock<Regex> = OnceLock::new();
 static MOBI_PAGEBREAK_ORPHAN_CLOSE_RE: OnceLock<Regex> = OnceLock::new();
+static GUIDE_TOC_RE: OnceLock<Regex> = OnceLock::new();
+static TOC_TEXT_RE: OnceLock<Regex> = OnceLock::new();
+static FILEPOS_LINK_RE: OnceLock<Regex> = OnceLock::new();
+static STRIP_TAGS_RE: OnceLock<Regex> = OnceLock::new();
+static IMG_REPLACE_RE: OnceLock<Regex> = OnceLock::new();
+static PAGEBREAK_SPLIT_RE: OnceLock<Regex> = OnceLock::new();
 
 /// Replaces `<mbp:pagebreak/>`, `<pagebreak/>`, `<pb/>`, and paired `<mbp:pagebreak></mbp:pagebreak>`
 /// (whitespace-only body) with a standard HTML5 `<div class="ferrous-pagebreak" data-pagebreak="true"></div>`
@@ -365,13 +373,22 @@ pub fn get_mobi_chapters(path: String) -> Result<Vec<MobiChapter>> {
         }]);
     }
 
-    // Guardrail 2: Scope <a filepos=...> extraction to the TOC region
-    let full_text = decode_mobi_text(&raw_bytes, encoding);
+    // Guardrail 2: Scope <a filepos=...> extraction to the TOC region.
+    // Avoid copying/decoding twice: borrow directly when raw_bytes is valid UTF-8.
+    let is_direct_utf8 = encoding != 1252 && std::str::from_utf8(&raw_bytes).is_ok();
+    let full_text: Cow<'_, str> = if is_direct_utf8 {
+        Cow::Borrowed(std::str::from_utf8(&raw_bytes).expect("checked valid UTF-8"))
+    } else {
+        Cow::Owned(decode_mobi_text(&raw_bytes, encoding))
+    };
 
     // Look for <reference type="toc" filepos=XXXXX> in <guide> block
-    let guide_toc_re = Regex::new(
-        r#"(?i)<reference\b[^>]*?(?:\btype\s*=\s*["']?toc["']?[^>]*?\bfilepos\s*=\s*["']?([0-9]+)["']?|\bfilepos\s*=\s*["']?([0-9]+)["']?[^>]*?\btype\s*=\s*["']?toc["']?)"#,
-    )?;
+    let guide_toc_re = GUIDE_TOC_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)<reference\b[^>]*?(?:\btype\s*=\s*["']?toc["']?[^>]*?\bfilepos\s*=\s*["']?([0-9]+)["']?|\bfilepos\s*=\s*["']?([0-9]+)["']?[^>]*?\btype\s*=\s*["']?toc["']?)"#,
+        )
+        .expect("valid guide_toc regex")
+    });
 
     let mut toc_filepos: Option<usize> = None;
     if let Some(caps) = guide_toc_re.captures(&full_text) {
@@ -385,25 +402,37 @@ pub fn get_mobi_chapters(path: String) -> Result<Vec<MobiChapter>> {
 
     // If not in <guide>, search for "Table of Contents" or "Contents" anchor
     if toc_filepos.is_none() {
-        let toc_text_re = Regex::new(
-            r#"(?i)<(?:a|p|div|h[1-6])[^>]*>(?:table\s+of\s+contents|contents)</(?:a|p|div|h[1-6])>"#,
-        )?;
+        let toc_text_re = TOC_TEXT_RE.get_or_init(|| {
+            Regex::new(
+                r#"(?i)<(?:a|p|div|h[1-6])[^>]*>(?:table\s+of\s+contents|contents)</(?:a|p|div|h[1-6])>"#,
+            )
+            .expect("valid toc_text regex")
+        });
         if let Some(m) = toc_text_re.find(&full_text) {
             toc_filepos = Some(m.start());
         }
     }
 
     // Extract chapter filepos targets
-    let link_re = Regex::new(r#"(?is)<a\b[^>]*?\bfilepos\s*=\s*["']?([0-9]+)["']?[^>]*>(.*?)</a>"#)?;
-    let strip_tags_re = Regex::new(r#"<[^>]*>"#)?;
+    let link_re = FILEPOS_LINK_RE.get_or_init(|| {
+        Regex::new(r#"(?is)<a\b[^>]*?\bfilepos\s*=\s*["']?([0-9]+)["']?[^>]*>(.*?)</a>"#)
+            .expect("valid filepos_link regex")
+    });
+    let strip_tags_re = STRIP_TAGS_RE.get_or_init(|| {
+        Regex::new(r#"<[^>]*>"#).expect("valid strip_tags regex")
+    });
 
     let mut chapter_targets: Vec<(usize, String)> = Vec::new();
 
     if let Some(t_pos) = toc_filepos {
-        // Scope link extraction to the TOC region (from toc_filepos up to ~25KB or next mbp:pagebreak)
+        // Scope link extraction to the TOC region (from toc_filepos up to ~25KB)
         let toc_slice = if t_pos < full_text.len() {
-            let max_len = 25000.min(full_text.len() - t_pos);
-            &full_text[t_pos..t_pos + max_len]
+            let start = snap_utf8_boundary(full_text.as_bytes(), t_pos);
+            let end = snap_utf8_boundary(
+                full_text.as_bytes(),
+                (start + 25000).min(full_text.len()),
+            );
+            &full_text[start..end]
         } else {
             ""
         };
@@ -437,9 +466,10 @@ pub fn get_mobi_chapters(path: String) -> Result<Vec<MobiChapter>> {
         }
     }
 
-    // Extract embedded images to app-private cache directory
+    // Extract embedded images to app-private cache directory and record extensions in-memory
     let media_dir = get_app_media_dir(&path);
     let media_dir_str = media_dir.to_string_lossy().replace('\\', "/");
+    let mut extracted_image_exts: HashMap<usize, &'static str> = HashMap::new();
 
     let total_records = pdb.record_count();
     if first_image_index < total_records {
@@ -458,9 +488,14 @@ pub fn get_mobi_chapters(path: String) -> Result<Vec<MobiChapter>> {
 
                     if is_image {
                         let one_based_recindex = rec_idx - first_image_index + 1;
+                        extracted_image_exts.insert(one_based_recindex, ext);
                         let img_filename = format!("image_{}.{}", one_based_recindex, ext);
                         let img_path = media_dir.join(&img_filename);
-                        if !img_path.exists() {
+                        let already_cached = img_path
+                            .metadata()
+                            .map(|m| m.len() == rec_data.len() as u64)
+                            .unwrap_or(false);
+                        if !already_cached {
                             if let Ok(mut out) = File::create(&img_path) {
                                 let _ = out.write_all(rec_data);
                             }
@@ -472,16 +507,20 @@ pub fn get_mobi_chapters(path: String) -> Result<Vec<MobiChapter>> {
     }
 
     // Regex to normalize recindex="XXX" -> src="file://media_dir/image_X.ext" with closing quote
-    let img_replace_re = Regex::new(r#"(?i)\brecindex\s*=\s*["']?([0-9]+)["']?"#)?;
+    let img_replace_re = IMG_REPLACE_RE.get_or_init(|| {
+        Regex::new(r#"(?i)\brecindex\s*=\s*["']?([0-9]+)["']?"#)
+            .expect("valid img_replace regex")
+    });
 
     let normalize_images = |html: &str| -> String {
         img_replace_re
             .replace_all(html, |caps: &regex::Captures| {
                 if let Some(idx_match) = caps.get(1) {
                     if let Ok(rec_idx) = idx_match.as_str().parse::<usize>() {
-                        // Check if file exists as .jpg or .png
-                        let jpg_file = media_dir.join(format!("image_{}.jpg", rec_idx));
-                        let ext = if jpg_file.exists() { "jpg" } else { "png" };
+                        let ext = extracted_image_exts
+                            .get(&rec_idx)
+                            .copied()
+                            .unwrap_or("jpg");
                         let img_filename = format!("image_{}.{}", rec_idx, ext);
                         return format!(r#"src="file://{}/{}""#, media_dir_str, img_filename);
                     }
@@ -515,7 +554,26 @@ pub fn get_mobi_chapters(path: String) -> Result<Vec<MobiChapter>> {
         }
         slice_boundaries.extend(deduped_targets);
 
-        // Slice raw uncompressed bytes at boundaries
+        // For CP1252, each raw byte maps 1:1 to a char in full_text; precompute exact UTF-8 byte offsets
+        // in one single scan so we never call decode_mobi_text a second time.
+        let cp1252_utf8_offsets: Option<Vec<usize>> = if encoding == 1252 {
+            let mut offsets = vec![full_text.len(); slice_boundaries.len()];
+            let mut next_b = 0usize;
+            for (char_idx, (utf8_byte_idx, _)) in full_text.char_indices().enumerate() {
+                while next_b < slice_boundaries.len() && slice_boundaries[next_b].0 <= char_idx {
+                    offsets[next_b] = utf8_byte_idx;
+                    next_b += 1;
+                }
+                if next_b >= slice_boundaries.len() {
+                    break;
+                }
+            }
+            Some(offsets)
+        } else {
+            None
+        };
+
+        // Slice directly from full_text when valid UTF-8 or CP1252; fallback to slice decode only for lossy UTF-8
         for i in 0..slice_boundaries.len() {
             let (start_byte, ref title) = slice_boundaries[i];
             let end_byte = if i + 1 < slice_boundaries.len() {
@@ -524,28 +582,54 @@ pub fn get_mobi_chapters(path: String) -> Result<Vec<MobiChapter>> {
                 raw_bytes.len()
             };
 
-            let safe_start = snap_utf8_boundary(&raw_bytes, start_byte);
-            let safe_end = snap_utf8_boundary(&raw_bytes, end_byte.min(raw_bytes.len()));
-
-            if safe_start < safe_end {
-                let slice = &raw_bytes[safe_start..safe_end];
-                let decoded = decode_mobi_text(slice, encoding);
-                let trimmed = decoded.trim();
-                if !trimmed.is_empty() {
-                    let normalized_html = normalize_images(trimmed);
-                    let normalized_html = normalize_mobi_pagebreaks(&normalized_html);
-                    chapters.push(MobiChapter {
-                        title: title.clone(),
-                        html_content: normalized_html,
-                    });
+            let decoded_cow: Cow<'_, str> = if is_direct_utf8 {
+                let safe_start = snap_utf8_boundary(&raw_bytes, start_byte);
+                let safe_end = snap_utf8_boundary(&raw_bytes, end_byte.min(raw_bytes.len()));
+                if safe_start < safe_end {
+                    Cow::Borrowed(&full_text[safe_start..safe_end])
+                } else {
+                    Cow::Borrowed("")
                 }
+            } else if let Some(ref utf8_offsets) = cp1252_utf8_offsets {
+                let s = utf8_offsets[i];
+                let e = if i + 1 < utf8_offsets.len() {
+                    utf8_offsets[i + 1]
+                } else {
+                    full_text.len()
+                };
+                if s < e && e <= full_text.len() {
+                    Cow::Borrowed(&full_text[s..e])
+                } else {
+                    Cow::Borrowed("")
+                }
+            } else {
+                let safe_start = snap_utf8_boundary(&raw_bytes, start_byte);
+                let safe_end = snap_utf8_boundary(&raw_bytes, end_byte.min(raw_bytes.len()));
+                if safe_start < safe_end {
+                    Cow::Owned(decode_mobi_text(&raw_bytes[safe_start..safe_end], encoding))
+                } else {
+                    Cow::Borrowed("")
+                }
+            };
+
+            let trimmed = decoded_cow.trim();
+            if !trimmed.is_empty() {
+                let normalized_html = normalize_images(trimmed);
+                let normalized_html = normalize_mobi_pagebreaks(&normalized_html);
+                chapters.push(MobiChapter {
+                    title: title.clone(),
+                    html_content: normalized_html,
+                });
             }
         }
     }
 
     // Fallback: if no valid TOC targets, split by <mbp:pagebreak>
     if chapters.is_empty() {
-        let pagebreak_re = Regex::new(r"(?i)<mbp:pagebreak\s*/?>|<pagebreak\s*/?>|<pb\s*/?>")?;
+        let pagebreak_re = PAGEBREAK_SPLIT_RE.get_or_init(|| {
+            Regex::new(r"(?i)<mbp:pagebreak\s*/?>|<pagebreak\s*/?>|<pb\s*/?>")
+                .expect("valid pagebreak_split regex")
+        });
         let raw_sections: Vec<&str> = pagebreak_re.split(&full_text).collect();
 
         for (i, section) in raw_sections.into_iter().enumerate() {
