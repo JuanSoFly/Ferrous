@@ -1,27 +1,17 @@
-## [1.4.8-alpha.3] - 2026-12-18
-
-### Improved
-- **Smoother continuous scrolling and page turning.** Refined how pages and chapters load and scroll across EPUB, MOBI, TXT, and PDF books for a steadier reading experience.
-- **More reliable floating reading bubbles.** Improved how floating bubbles behave and stay responsive when switching between books or apps.
-- **Better read-aloud and hyphenation handling.** Polished read-aloud playback and word hyphenation across supported book formats.
-- **Cleaner DOCX and MOBI book loading.** Improved how DOCX and MOBI files are processed when opening books.
-
-## [1.4.8-alpha.2] - 2026-12-17
+## [1.4.8] - 2026-12-18
 
 ### Added
-- **Floating reading bubbles (Android).** You can now minimize a book into a floating bubble on your screen and reopen it anytime, with new bubble settings to customize how it works.
-- **More flexible read-aloud highlighting.** Added new ways to choose how text is highlighted while listening to a book.
+- **Floating reading bubbles (Android).** You can now minimize any open book into a floating bubble on your screen and reopen it whenever you want—even while using other apps. Includes new bubble settings in Settings to customize how bubbles look, behave, and stay out of your way.
+- **Flexible read-aloud highlighting.** Added new highlighting modes so you can choose whether read-aloud highlights individual words or entire sentences as it reads.
+- **Read-aloud audio focus handling.** Reading aloud now respects other audio on your device, pausing or adjusting smoothly when calls or other media play.
 
 ### Improved
-- **Smoother read-aloud across all book formats.** Made listening to books more reliable and consistent when switching between chapters, pages, or apps.
-- **Better memory management while reading.** Reduced memory usage when opening and switching between large books and comic files.
-
-## [1.4.8-alpha.1] - 2026-12-17
-
-### Improved
-- **Smoother read-aloud (Text-to-Speech) experience.** Sped up and stabilized read-aloud playback, sentence highlighting, and page turning across EPUB, MOBI, TXT, HTML, and PDF books.
-- **More accurate sentence highlighting.** Fixed cases where the highlighted text could drift or miss the spoken sentence, especially around special formatting or hyphenated words.
-- **Better page layout and scrolling.** Improved how pages are split and displayed in EPUB, MOBI, and TXT books so reading and jumping between pages feels smoother.
+- **Smoother read-aloud (Text-to-Speech) across all formats.** Sped up and stabilized read-aloud playback, automatic page turning, and chapter transitions across EPUB, MOBI, TXT, HTML, and PDF books.
+- **More accurate sentence and word highlighting.** Fixed cases where the highlighted text could drift or miss the spoken words, especially around special formatting, punctuation, or hyphenated words.
+- **Steadier continuous scrolling and page turning.** Refined how pages and chapters load, split, and scroll across EPUB, MOBI, TXT, and PDF books for a smoother, more responsive reading experience.
+- **More reliable floating bubbles.** Improved how floating bubbles stay responsive and keep your place when switching between multiple books or apps.
+- **Better memory management while reading.** Reduced memory usage when opening, reading, and switching between large books and comic files.
+- **Cleaner DOCX and MOBI book loading.** Improved how DOCX and MOBI files are processed when opening books, along with better word hyphenation handling.
 
 ## [1.4.7] - 2026-12-13
 
