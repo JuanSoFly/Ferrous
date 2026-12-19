@@ -1,33 +1,20 @@
-## [1.4.9-alpha.3] - 2026-12-19
+## [1.4.9] - 2026-12-19
 
 ### Added
-- **Parked bubbles banner in the app.** When floating reading bubbles are paused while you are using Ferrous, a compact banner now appears above the bottom navigation (or below the top HUD) so you can see and resume your parked books at a glance.
-
-### Improved
-- **Smarter floating bubble visibility while using Ferrous.** Opening the main app now automatically suppresses and parks the floating bubble head so it stays out of your way, and updates the foreground notification accordingly.
-- **More reliable bubble switching and lifecycle handling.** Added active host mode tracking between the main app and bubble canvas, improved suspended session detachment when opening books in split reader, and safeguarded expanding bubbles from the main app.
-- **Cleaner bubble avatar monograms.** Adjusted fallback monogram scaling and disabled system text scaling inside avatars so initials always fit cleanly.
-
-## [1.4.9-alpha.2] - 2026-12-19
-
-### Added
+- **Parked bubbles banner and automatic pausing in the app.** Opening Ferrous now automatically suppresses and parks floating reading bubbles out of your way, displaying a compact banner above the bottom navigation (or below the top HUD) so you can see and resume parked books at a glance.
 - **Find in chapter and document search.** Added a floating, non-blocking search bar with inline match highlighting across EPUB, MOBI, TXT, and DOCX readers in both paged and continuous reading modes, with full E-Ink theme support.
-
-### Improved
-- **Refined library views, book covers, and E-Ink styling.** Updated library screen layout, book covers, list/grid/dimension views, and E-Ink tokens for cleaner presentation and smoother browsing.
-- **General reader polish.** Refined paged layout handling, font loading, annotation preview jumping, background textures, appearance settings, TTS, and floating bubble behavior.
-
-## [1.4.9-alpha.1] - 2026-12-19
-
-### Added
 - **Much better tables across books and documents.** Tables in EPUB, MOBI, TXT, and DOCX books now display cleanly with clearer borders, spacing, and consistent styling across light, dark, and E-Ink themes.
 - **Smooth side-to-side scrolling for wide tables.** Wide tables can now be swiped left and right without accidentally turning the page, while swiping past the edge of a table still turns the page normally.
 - **Automatic cleanup of messy tables.** Broken or overly complex tables, unnecessary layout wrappers, and stray spacing are now tidied up automatically so they are easier to read on any screen size.
 
 ### Improved
+- **More reliable floating bubble switching and lifecycle handling.** Added active host mode tracking between the main app and bubble canvas, updated foreground notification state when parked, improved suspended session detachment when opening books in split reader, and safeguarded expanding bubbles from the main app.
+- **Cleaner bubble avatar monograms.** Adjusted fallback monogram scaling and disabled system text scaling inside avatars so initials always fit cleanly.
+- **Refined library views, book covers, and E-Ink styling.** Updated library screen layout, book covers, list/grid/dimension views, and E-Ink tokens for cleaner presentation and smoother browsing.
 - **Better page splitting for tall tables.** Long tables in paged reading mode now fit and break across pages more naturally without cutting off content.
 - **More accurate read-aloud and highlights around tables.** Text-to-speech and highlights now avoid repeating table headers or getting confused by table layouts.
 - **Richer DOCX and TXT table loading.** Documents with tables now load with better structure, alignment, and formatting.
+- **General reader polish.** Refined paged layout handling, font loading, annotation preview jumping, background textures, appearance settings, and TTS behavior.
 
 ## [1.4.8] - 2026-12-18
 
