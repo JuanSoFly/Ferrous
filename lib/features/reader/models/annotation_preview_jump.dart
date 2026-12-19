@@ -245,6 +245,15 @@ class ProgressLockedBookRepository implements BookRepository {
   }
 
   @override
+  Future<int> backfillMissingFileStats() => _inner.backfillMissingFileStats();
+
+  @override
+  Future<void> markBookOpened(String id) async {
+    if (isProgressLocked) return;
+    await _inner.markBookOpened(id);
+  }
+
+  @override
   Future<void> updateReadingProgressAndNotify(
     String id, {
     int? currentPage,

@@ -185,20 +185,4 @@ class BookFileResolver {
     if (base.toLowerCase().endsWith('.$ext')) return base;
     return '$base.$ext';
   }
-
-  @visibleForTesting
-  static void resetRefCountsForTesting() {
-    _activeRefs.clear();
-    _activeMediaRefs.clear();
-  }
-
-  @visibleForTesting
-  static int getActiveRefCount(String path) {
-    return _activeRefs[_normalize(path)] ?? 0;
-  }
-
-  @visibleForTesting
-  static int getActiveMediaRefCount(String key) {
-    return _activeMediaRefs[key] ?? 0;
-  }
 }

@@ -19,6 +19,7 @@ import 'package:ferrous/features/annotations/annotation_dialog.dart';
 import 'package:ferrous/features/reader/reading_mode_sheet.dart';
 import 'package:ferrous/features/reader/tts_controls_sheet.dart';
 import 'package:ferrous/features/reader/hyphenation_helper.dart';
+import 'package:ferrous/features/reader/controllers/chapter_search_controller.dart';
 import 'package:ferrous/features/reader/controllers/epub_chapter_controller.dart';
 import 'package:ferrous/features/reader/controllers/epub_tts_controller.dart';
 import 'package:ferrous/features/reader/controllers/reader_chrome_controller.dart';
@@ -29,6 +30,7 @@ import 'package:ferrous/features/reader/widgets/epub_continuous_viewer.dart';
 import 'package:ferrous/features/reader/widgets/epub_paged_viewer.dart';
 import 'package:ferrous/features/reader/widgets/epub_reader_top_bar.dart';
 import 'package:ferrous/features/reader/widgets/epub_reader_bottom_controls.dart';
+import 'package:ferrous/features/reader/widgets/reader_find_bar.dart';
 import 'package:ferrous/features/reader/widgets/reader_settings_sheet.dart';
 import 'package:ferrous/features/reader/widgets/tap_selection_overlay.dart';
 import 'package:ferrous/features/reader/widgets/reader_error_view.dart';
@@ -73,6 +75,7 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
   // Tap-to-start confirmation state
   TapDetectionResult? _pendingTapResult;
   late final ReaderSelectionController _selectionController;
+  late final ChapterSearchController _searchController;
 
   @override
   void initState() {
@@ -81,6 +84,7 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
     HyphenationHelper.init();
 
     _selectionController = ReaderSelectionController();
+    _searchController = ChapterSearchController();
     _readingMode = widget.book.readingMode;
     _modeController = ReaderModeController(_readingMode);
     
@@ -164,6 +168,7 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
   @override
   void dispose() {
     _chromeToggleTimer?.cancel();
+    _searchController.dispose();
     _selectionController.dispose();
     _themeRepository?.removeListener(_onThemeChanged);
     _chapterController.removeListener(_onChapterControllerChanged);
@@ -186,6 +191,49 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
       _wasLoading = _chapterController.isLoading;
       _lastError = _chapterController.error;
       _lastChapterIndex = _chapterController.currentChapterIndex;
+      if (chapterChanged && _searchController.isActive) {
+        final idx = _chapterController.currentChapterIndex;
+        if (!_chapterController.isChapterParsed(idx)) {
+          _searchController.beginChapterLoad(idx);
+          _chapterController.ensureChapterParsed(idx).then((_) {
+            if (!mounted ||
+                !_searchController.isActive ||
+                _chapterController.currentChapterIndex != idx) {
+              return;
+            }
+            final plainText = _chapterController.allChapterPlainTexts.length > idx
+                ? _chapterController.allChapterPlainTexts[idx]
+                : '';
+            final chunkOffsets = _chapterController.allChapterChunkOffsets.length > idx
+                ? _chapterController.allChapterChunkOffsets[idx]
+                : const <int>[0];
+            _searchController.onChapterChanged(
+              idx,
+              plainText: plainText,
+              chunkOffsets: chunkOffsets,
+            );
+          }).catchError((_) {
+            if (!mounted ||
+                !_searchController.isActive ||
+                _chapterController.currentChapterIndex != idx) {
+              return;
+            }
+            _searchController.onChapterChanged(idx, plainText: '');
+          });
+        } else {
+          final plainText = _chapterController.allChapterPlainTexts.length > idx
+              ? _chapterController.allChapterPlainTexts[idx]
+              : '';
+          final chunkOffsets = _chapterController.allChapterChunkOffsets.length > idx
+              ? _chapterController.allChapterChunkOffsets[idx]
+              : const <int>[0];
+          _searchController.onChapterChanged(
+            idx,
+            plainText: plainText,
+            chunkOffsets: chunkOffsets,
+          );
+        }
+      }
       setState(() {});
     }
     if (!_chapterController.isLoading && !_hasRestoredPosition) {
@@ -285,6 +333,10 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
   /// Toggle reader chrome. TTS controls are closed when hiding chrome
   /// and remain hidden by default until the user explicitly taps the TTS icon.
   void _toggleAllUi() {
+    if (_searchController.isActive) {
+      FocusScope.of(context).unfocus();
+      return;
+    }
     if (_pendingTapResult != null) {
       setState(() => _pendingTapResult = null);
       return;
@@ -525,34 +577,51 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
 
   void _showSearchDialog() {
     _selectionController.clearSelection();
-    final searchController = TextEditingController();
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Find in Chapter'),
-        content: TextField(
-          controller: searchController,
-          autofocus: true,
-          decoration: const InputDecoration(hintText: 'Enter text to find...'),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          TextButton(
-            onPressed: () {
-              final query = searchController.text.trim();
-              Navigator.pop(ctx);
-              if (query.isNotEmpty) {
-                final txt = _chapterController.currentPlainText;
-                final found = txt.toLowerCase().contains(query.toLowerCase());
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text(found ? 'Found "$query" in this chapter.' : '"$query" not found.')),
-                );
-              }
-            },
-            child: const Text('Find'),
-          ),
-        ],
-      ),
+    _ttsController.setTtsControlsVisible(false);
+    _chromeController.setShowChrome(false);
+    _searchController.open(chapterIndex: _chapterController.currentChapterIndex);
+  }
+
+  void _handleSearchQueryChanged(String query, {bool immediate = false}) {
+    final idx = _chapterController.currentChapterIndex;
+    final currentOffset = _chapterController.activePageStartCharOffset >= 0
+        ? _chapterController.activePageStartCharOffset
+        : (_chapterController.lastReadingSentenceStart >= 0
+            ? _chapterController.lastReadingSentenceStart
+            : 0);
+
+    if (!_chapterController.isChapterParsed(idx)) {
+      _chapterController.ensureChapterParsed(idx).then((_) {
+        if (!mounted || !_searchController.isActive) return;
+        final plainText = _chapterController.allChapterPlainTexts.length > idx
+            ? _chapterController.allChapterPlainTexts[idx]
+            : '';
+        final chunkOffsets = _chapterController.allChapterChunkOffsets.length > idx
+            ? _chapterController.allChapterChunkOffsets[idx]
+            : const <int>[0];
+        _searchController.updateQuery(
+          query,
+          chapterIndex: idx,
+          plainText: plainText,
+          chunkOffsets: chunkOffsets,
+          currentOffset: currentOffset,
+          immediate: true,
+        );
+      });
+      return;
+    }
+
+    final plainText = _chapterController.currentPlainText;
+    final chunkOffsets = _chapterController.allChapterChunkOffsets.length > idx
+        ? _chapterController.allChapterChunkOffsets[idx]
+        : const <int>[0];
+    _searchController.updateQuery(
+      query,
+      chapterIndex: idx,
+      plainText: plainText,
+      chunkOffsets: chunkOffsets,
+      currentOffset: currentOffset,
+      immediate: immediate,
     );
   }
 
@@ -623,64 +692,85 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
       );
     }
 
+    final readerLayer = Positioned.fill(
+      child: RepaintBoundary(
+        child: RealBookBackground(
+          textureId: paperTexture,
+          showSpine: showBookSpine,
+          child: _modeController.isPagedMode
+              ? EpubPagedViewer(
+                  chapterController: _chapterController,
+                  ttsController: _ttsController,
+                  pageController: _pageController,
+                  readingMode: _readingMode,
+                  onToggleChrome: _toggleAllUi,
+                  onTapUp: _handleTapUpForTts,
+                  selectionController: _selectionController,
+                  onAnnotate: _showAnnotationDialog,
+                  searchController: _searchController,
+                )
+              : EpubContinuousViewer(
+                  chapterController: _chapterController,
+                  ttsController: _ttsController,
+                  modeController: _modeController,
+                  onToggleChrome: _toggleAllUi,
+                  onTapUp: _handleTapUpForTts,
+                  selectionController: _selectionController,
+                  onAnnotate: _showAnnotationDialog,
+                  searchController: _searchController,
+                ),
+        ),
+      ),
+    );
+
     return Scaffold(
       resizeToAvoidBottomInset: false,
-      body: PopScope(
-        canPop: true,
-        onPopInvokedWithResult: (didPop, result) {
-          if (didPop) {
-            _chapterController.saveReadingPositionForMode(_readingMode, refreshChapter: false);
-            _ttsController.saveCurrentTtsSentence();
-          }
-        },
-        child: Stack(
-            children: [
-              // Reader Viewers wrapped in physical book background (NOT rebuilt on chrome/tts/chapter ticks!)
-              Positioned.fill(
-                child: RepaintBoundary(
-                  child: RealBookBackground(
-                    textureId: paperTexture,
-                    showSpine: showBookSpine,
-                    child: _modeController.isPagedMode
-                        ? EpubPagedViewer(
-                            chapterController: _chapterController,
-                            ttsController: _ttsController,
-                            pageController: _pageController,
-                            readingMode: _readingMode,
-                            onToggleChrome: _toggleAllUi,
-                            onTapUp: _handleTapUpForTts,
-                            selectionController: _selectionController,
-                            onAnnotate: _showAnnotationDialog,
-                          )
-                        : EpubContinuousViewer(
-                            chapterController: _chapterController,
-                            ttsController: _ttsController,
-                            modeController: _modeController,
-                            onToggleChrome: _toggleAllUi,
-                            onTapUp: _handleTapUpForTts,
-                            selectionController: _selectionController,
-                            onAnnotate: _showAnnotationDialog,
-                          ),
-                  ),
-                ),
-              ),
+      body: ListenableBuilder(
+        listenable: _searchController,
+        child: readerLayer,
+        builder: (context, child) {
+          final isSearchActive = _searchController.isActive;
+          return PopScope(
+            canPop: !isSearchActive,
+            onPopInvokedWithResult: (didPop, result) {
+              if (!didPop) {
+                if (_searchController.isActive) {
+                  _searchController.close();
+                }
+                return;
+              }
+              _chapterController.saveReadingPositionForMode(_readingMode, refreshChapter: false);
+              _ttsController.saveCurrentTtsSentence();
+            },
+            child: Stack(
+              children: [
+                child!,
 
-              // Chrome and HUD layers - only rebuild when chrome, TTS controls, or chapter changes
-              SelectionContainer.disabled(
-                child: ListenableBuilder(
-                  listenable: Listenable.merge([
-                    _chapterController,
-                    _ttsController,
-                    _chromeController,
-                  ]),
-                  builder: (context, _) {
-                    final showChrome = _chromeController.showChrome && !_chromeController.isLocked;
-                    final showTtsControls = showChrome && _ttsController.showTtsControls;
-                    final showBottomControls = showChrome && !_ttsController.showTtsControls;
+                // Chrome and HUD layers - only rebuild when chrome, TTS controls, search, or chapter changes
+                SelectionContainer.disabled(
+                  child: ListenableBuilder(
+                    listenable: Listenable.merge([
+                      _chapterController,
+                      _ttsController,
+                      _chromeController,
+                      _searchController,
+                    ]),
+                    builder: (context, _) {
+                      final showFindBar = _searchController.isActive && !_chromeController.isLocked;
+                      final showChrome = !showFindBar && _chromeController.showChrome && !_chromeController.isLocked;
+                      final showTtsControls = showChrome && _ttsController.showTtsControls;
+                      final showBottomControls = showChrome && !_ttsController.showTtsControls;
 
-                    return Stack(
-                      children: [
-                        if (showChrome)
+                      return Stack(
+                        children: [
+                          if (showFindBar)
+                            ReaderFindBar(
+                              searchController: _searchController,
+                              hintText: 'Find in chapter...',
+                              onQueryChanged: _handleSearchQueryChanged,
+                              onClose: _searchController.close,
+                            ),
+                          if (showChrome)
                           EpubReaderTopBar(
                             book: widget.book,
                             lockMode: _chromeController.isLocked,
@@ -757,7 +847,9 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> with WidgetsBinding
               ),
             ],
           ),
-        ),
-      );
+        );
+        },
+      ),
+    );
   }
 }

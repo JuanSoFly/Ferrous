@@ -87,7 +87,10 @@ class AppearanceScreen extends StatelessWidget {
                 HapticFeedback.lightImpact();
                 dimensionController.setAutoSync(enabled);
                 if (enabled) {
-                  dimensionController.onThemeChanged(currentTheme);
+                  dimensionController.onThemeChanged(
+                    currentTheme,
+                    isUserInitiated: true,
+                  );
                 }
               },
             ),

@@ -13,6 +13,7 @@ import 'package:ferrous/features/reader/widgets/page_overflow_guard.dart';
 import 'package:ferrous/data/models/reader_theme_config.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
+import 'package:ferrous/features/reader/controllers/chapter_search_controller.dart';
 import 'package:ferrous/features/reader/controllers/txt_chapter_controller.dart';
 import 'package:ferrous/features/reader/controllers/txt_tts_controller.dart';
 import 'package:ferrous/features/reader/controllers/reader_selection_controller.dart';
@@ -32,6 +33,7 @@ class TxtPagedViewer extends StatefulWidget {
   final VoidCallback? onClearSelection;
   final ReaderSelectionController selectionController;
   final void Function(String cleanText) onAnnotate;
+  final ChapterSearchController? searchController;
 
   const TxtPagedViewer({
     super.key,
@@ -45,6 +47,7 @@ class TxtPagedViewer extends StatefulWidget {
     this.onClearSelection,
     required this.selectionController,
     required this.onAnnotate,
+    this.searchController,
   });
 
   @override
@@ -61,6 +64,7 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
   bool _isSwappingChapter = false;
   bool _isPageAnimating = false;
   int? _lastTtsHandledOffset;
+  int _lastSearchNavRevision = -1;
   Size? _lastMeasuredSize;
   String? _lastFontKey;
   Timer? _prePaginateTimer;
@@ -97,6 +101,7 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
 
     widget.chapterController.addListener(_onChapterControllerChanged);
     widget.ttsController.highlightNotifier.addListener(_onTtsControllerChanged);
+    widget.searchController?.addListener(_onSearchControllerChanged);
   }
 
   @override
@@ -134,6 +139,10 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
       oldWidget.ttsController.highlightNotifier.removeListener(_onTtsControllerChanged);
       widget.ttsController.highlightNotifier.addListener(_onTtsControllerChanged);
     }
+    if (oldWidget.searchController != widget.searchController) {
+      oldWidget.searchController?.removeListener(_onSearchControllerChanged);
+      widget.searchController?.addListener(_onSearchControllerChanged);
+    }
     if (oldWidget.readingMode != widget.readingMode) {
       _replaceViewPageController(_activeSlot);
       _calibrateActiveSlotForCurrentPosition();
@@ -146,6 +155,7 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
     _prePaginatePrevTimer?.cancel();
     widget.chapterController.removeListener(_onChapterControllerChanged);
     widget.ttsController.highlightNotifier.removeListener(_onTtsControllerChanged);
+    widget.searchController?.removeListener(_onSearchControllerChanged);
     _viewPageController.dispose();
     super.dispose();
   }
@@ -174,6 +184,51 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
     final width = (size.width - padding.left - padding.right).clamp(50.0, size.width);
     final height = (size.height - padding.top - padding.bottom).clamp(50.0, size.height);
     return Size(width, height);
+  }
+
+  void _onSearchControllerChanged() {
+    if (!mounted || _isSwappingChapter) return;
+    final sc = widget.searchController;
+    if (sc == null || !sc.isActive || sc.chapterIndex != _currentChapter) return;
+    if (sc.navigationRevision == _lastSearchNavRevision) return;
+    final match = sc.activeMatch;
+    if (match == null) return;
+    _lastSearchNavRevision = sc.navigationRevision;
+
+    final themeRepo = context.read<ReaderThemeRepository>();
+    final annotations = context.read<AnnotationRepository>().getAnnotationsForBook(widget.chapterController.book.id);
+    final size = _getFallbackSize();
+    final metrics = PagedViewportMetrics.computeFromSize(size, themeRepo.config);
+    final slices = _getPagedSlices(_currentChapter, metrics.availableWidth, metrics.availableHeight, themeRepo.config, annotations);
+    if (slices.isEmpty) return;
+
+    final leadingOffset = _currentChapter > 0 ? 1 : 0;
+    final targetSliceIdx = _findSliceForOffset(slices, match.start);
+    final targetSlot = (targetSliceIdx + leadingOffset).clamp(leadingOffset, leadingOffset + slices.length - 1);
+
+    if (targetSlot != _activeSlot) {
+      _activeSlot = targetSlot;
+      final useRealisticCurl = !_shouldForceInstantPageTurn(context) &&
+          widget.readingMode != ReadingMode.vertical &&
+          themeRepo.config.pageFlip;
+      if (useRealisticCurl) {
+        if (mounted) setState(() {});
+      } else if (_viewPageController.hasClients) {
+        _isPageAnimating = true;
+        _viewPageController
+            .animateToPage(
+              targetSlot,
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+            )
+            .then((_) => _isPageAnimating = false)
+            .catchError((_) => _isPageAnimating = false);
+      } else {
+        _replaceViewPageController(targetSlot);
+        if (mounted) setState(() {});
+      }
+      _saveReadingPositionForSlot(targetSliceIdx, slices);
+    }
   }
 
   void _onTtsControllerChanged() {
@@ -401,7 +456,8 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
       widget.onClearSelection?.call();
       final target = _activeSlot - 1;
       final themeRepo = context.read<ReaderThemeRepository>();
-      final useRealisticCurl = widget.readingMode != ReadingMode.vertical &&
+      final useRealisticCurl = !_shouldForceInstantPageTurn(context) &&
+          widget.readingMode != ReadingMode.vertical &&
           themeRepo.config.pageFlip;
       if (useRealisticCurl) {
         _handleSlotChanged(target);
@@ -425,7 +481,8 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
       widget.onClearSelection?.call();
       final target = _activeSlot + 1;
       final themeRepo = context.read<ReaderThemeRepository>();
-      final useRealisticCurl = widget.readingMode != ReadingMode.vertical &&
+      final useRealisticCurl = !_shouldForceInstantPageTurn(context) &&
+          widget.readingMode != ReadingMode.vertical &&
           themeRepo.config.pageFlip;
       if (useRealisticCurl) {
         _handleSlotChanged(target);
@@ -642,6 +699,7 @@ class _TxtPagedViewerState extends State<TxtPagedViewer> {
                     chapterController: widget.chapterController,
                     ttsController: widget.ttsController,
                     pageSlice: slice,
+                    searchController: widget.searchController,
                   ),
                 ),
               ),

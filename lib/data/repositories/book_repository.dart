@@ -146,8 +146,23 @@ class BookRepository extends ChangeNotifier {
         lastTtsPage: lastTtsPage,
         lastTtsSection: lastTtsSection,
         lastOpened: DateTime.now(),
+        hasBeenOpened: true,
       );
       await box.put(book.id, updated);
+    }
+  }
+
+  /// Marks a book as genuinely opened and updates `lastOpened` without
+  /// requiring a page turn or scroll event.
+  Future<void> markBookOpened(String id) async {
+    final book = getBook(id);
+    if (book != null) {
+      final updated = book.copyWith(
+        hasBeenOpened: true,
+        lastOpened: DateTime.now(),
+      );
+      await box.put(book.id, updated);
+      notifyListeners();
     }
   }
   Future<void> updateReadingProgressAndNotify(
@@ -179,6 +194,42 @@ class BookRepository extends ChangeNotifier {
       }
     }
     return null;
+  }
+
+  /// One-time background backfill for books missing cached `fileSize` or
+  /// `fileLastModified`, avoiding synchronous `File.*Sync()` calls on the UI thread.
+  /// Writes all updates in a single batched `putAll` and notifies listeners once.
+  Future<int> backfillMissingFileStats() async {
+    final books = getAllBooks();
+    final updates = <String, Book>{};
+
+    for (final book in books) {
+      if (book.fileSize != null && book.fileLastModified != null) {
+        continue;
+      }
+      if (book.filePath.isEmpty) {
+        continue;
+      }
+      try {
+        final file = File(book.filePath);
+        if (!await file.exists()) {
+          continue;
+        }
+        final stat = await file.stat();
+        updates[book.id] = book.copyWith(
+          fileSize: book.fileSize ?? stat.size,
+          fileLastModified: book.fileLastModified ?? stat.modified,
+        );
+      } catch (e) {
+        debugPrint('Failed to backfill file stats for ${book.id}: $e');
+      }
+    }
+
+    if (updates.isNotEmpty) {
+      await box.putAll(updates);
+      notifyListeners();
+    }
+    return updates.length;
   }
 
   static final Semaphore _coverSemaphore = Semaphore(1);

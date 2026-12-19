@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:hive/hive.dart';
 
 enum BookSourceType { imported, linked }
@@ -106,6 +105,9 @@ class Book extends HiveObject {
   @HiveField(22)
   final DateTime? fileLastModified;
 
+  @HiveField(23)
+  final bool hasBeenOpened;
+
   Book({
     required this.id,
     required this.title,
@@ -128,36 +130,15 @@ class Book extends HiveObject {
     this.lastTtsSection = 0,
     this.fileSize,
     this.fileLastModified,
+    this.hasBeenOpened = false,
     DateTime? lastOpened,
     DateTime? addedAt,
   })  : lastOpened = lastOpened ?? DateTime.now(),
         addedAt = addedAt ?? DateTime.now();
 
-  int get safeFileSize {
-    if (fileSize != null) return fileSize!;
-    try {
-      if (filePath.isNotEmpty) {
-        final file = File(filePath);
-        if (file.existsSync()) {
-          return file.lengthSync();
-        }
-      }
-    } catch (_) {}
-    return 0;
-  }
+  int get safeFileSize => fileSize ?? 0;
 
-  DateTime get safeFileLastModified {
-    if (fileLastModified != null) return fileLastModified!;
-    try {
-      if (filePath.isNotEmpty) {
-        final file = File(filePath);
-        if (file.existsSync()) {
-          return file.lastModifiedSync();
-        }
-      }
-    } catch (_) {}
-    return addedAt;
-  }
+  DateTime get safeFileLastModified => fileLastModified ?? addedAt;
 
   double get progress {
     if (totalPages <= 0) return 0.0;
@@ -200,6 +181,7 @@ class Book extends HiveObject {
     int? lastTtsSection,
     int? fileSize,
     DateTime? fileLastModified,
+    bool? hasBeenOpened,
   }) {
     return Book(
       id: id,
@@ -225,6 +207,7 @@ class Book extends HiveObject {
       lastTtsSection: lastTtsSection ?? this.lastTtsSection,
       fileSize: fileSize ?? this.fileSize,
       fileLastModified: fileLastModified ?? this.fileLastModified,
+      hasBeenOpened: hasBeenOpened ?? this.hasBeenOpened,
       lastOpened: lastOpened ?? this.lastOpened,
       addedAt: addedAt,
     );

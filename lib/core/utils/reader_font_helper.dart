@@ -20,10 +20,6 @@ class ReaderFontHelper {
         FontWeight fontWeight,
       })> _cache = {};
 
-  /// Clears the memoized font resolution cache (intended for tests).
-  @visibleForTesting
-  static void clearCache() => _cache.clear();
-
   /// Maps integer weights (100..900) accurately to [FontWeight.w100]..[FontWeight.w900].
   static FontWeight weightFromInt(int weight) {
     return FontWeight.values[((weight ~/ 100) - 1).clamp(0, 8)];

@@ -13,8 +13,11 @@ import 'package:ferrous/data/repositories/reader_theme_repository.dart';
 import 'package:ferrous/data/models/reader_theme_config.dart';
 import 'package:ferrous/features/annotations/annotation_detail_sheet.dart';
 import 'package:ferrous/features/reader/annotation_highlight_helper.dart';
+import 'package:ferrous/features/reader/controllers/chapter_search_controller.dart';
 import 'package:ferrous/features/reader/controllers/txt_chapter_controller.dart';
 import 'package:ferrous/features/reader/controllers/txt_tts_controller.dart';
+import 'package:ferrous/features/reader/html_search_highlight_helper.dart';
+import 'package:ferrous/features/reader/search_highlight_extension.dart';
 import 'package:ferrous/core/utils/safe_screen_paginator.dart';
 import 'package:ferrous/core/utils/paged_layout_contract.dart';
 import 'package:ferrous/features/reader/hyphenation_helper.dart';
@@ -33,6 +36,7 @@ class TxtContentViewer extends StatefulWidget {
   final bool useChunkKeys;
   final int? singleChunkIndex;
   final String? singleChunkHtml;
+  final ChapterSearchController? searchController;
 
   const TxtContentViewer({
     super.key,
@@ -44,6 +48,7 @@ class TxtContentViewer extends StatefulWidget {
     this.useChunkKeys = false,
     this.singleChunkIndex,
     this.singleChunkHtml,
+    this.searchController,
   });
 
   @override
@@ -389,6 +394,19 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
     );
 
     final liveTtsExtension = buildTtsExtension(forFullView: false);
+    final primaryColor = Theme.of(context).colorScheme.primary;
+    final searchExtension = SearchHighlightExtension.build(
+      searchController: widget.searchController,
+      isPaged: widget.pageSlice != null,
+      primaryColor: primaryColor,
+      isEInk: isEInk,
+    );
+    final fullViewSearchExtension = SearchHighlightExtension.build(
+      searchController: widget.searchController,
+      isPaged: true,
+      primaryColor: primaryColor,
+      isEInk: isEInk,
+    );
 
     return [
       FerrousTableExtension(
@@ -399,6 +417,7 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
         linkColor: linkColor,
         cellExtensionsBuilder: ({required isNested, required forFullView}) => [
           forFullView ? buildTtsExtension(forFullView: true) : liveTtsExtension,
+          forFullView ? fullViewSearchExtension : searchExtension,
           annotationExtension,
         ],
       ),
@@ -435,13 +454,21 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
                 TtsHighlightExtension.resolveHighlightStyle(
               baseStyle,
               highlightStyle: highlightStyle,
-              primaryColor: Theme.of(context).colorScheme.primary,
+              primaryColor: primaryColor,
+              isEInk: isEInk,
+            ),
+            resolveSearchHighlightStyle: (baseStyle, {required isActive}) =>
+                SearchHighlightExtension.resolveStyle(
+              baseStyle,
+              isActive: isActive,
+              primaryColor: primaryColor,
               isEInk: isEInk,
             ),
           );
         },
       ),
       liveTtsExtension,
+      searchExtension,
       annotationExtension,
     ];
   }
@@ -517,20 +544,31 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
       annotations: chapterAnnotations,
     );
 
+    final listenables = <Listenable>[
+      widget.ttsController,
+      widget.ttsController.highlightNotifier,
+      if (widget.searchController != null) widget.searchController!,
+    ];
+
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        widget.ttsController,
-        widget.ttsController.highlightNotifier,
-      ]),
+      listenable: Listenable.merge(listenables),
       child: staticChild,
       builder: (context, child) {
         final isSpeakingChapter =
             widget.ttsController.speakingChapterIndex == widget.chapterIndex;
         final isTtsActive = widget.ttsController.showTtsControls ||
             widget.ttsController.ttsService.state != TtsState.stopped;
-        final hasHighlight = widget.ttsController.lastHighlightStart != null;
+        final hasTtsHighlight = isSpeakingChapter &&
+            isTtsActive &&
+            widget.ttsController.lastHighlightStart != null;
 
-        if (!isSpeakingChapter || !isTtsActive || !hasHighlight) {
+        final searchCtrl = widget.searchController;
+        final hasSearchMatches = searchCtrl != null &&
+            searchCtrl.isActive &&
+            searchCtrl.chapterIndex == widget.chapterIndex &&
+            searchCtrl.matches.isNotEmpty;
+
+        if (!hasTtsHighlight && !hasSearchMatches) {
           return child!;
         }
 
@@ -541,27 +579,52 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
           highlightStyle: highlightStyle,
         );
 
-        widget.ttsController.highlightKeyAssigned = false;
-        final highlightStart = widget.ttsController.lastHighlightStart!;
-        final highlightEnd = widget.ttsController.lastHighlightEnd ?? highlightStart;
+        final highlightStart = hasTtsHighlight ? widget.ttsController.lastHighlightStart! : -1;
+        final highlightEnd = hasTtsHighlight
+            ? (widget.ttsController.lastHighlightEnd ?? highlightStart)
+            : -1;
+        final activeSearchMatch = hasSearchMatches ? searchCtrl.activeMatch : null;
 
-        // Paged mode: inject <tts-highlight> directly on the cached formatted slice HTML
         if (widget.pageSlice != null) {
           final slice = widget.pageSlice!;
-          if (highlightStart >= slice.startCharOffset && highlightStart < slice.endCharOffset) {
+          final hasTtsOverlap = hasTtsHighlight &&
+              highlightStart >= slice.startCharOffset &&
+              highlightStart < slice.endCharOffset;
+          final hasSearchOverlap = hasSearchMatches &&
+              searchCtrl.hasMatchInRange(slice.startCharOffset, slice.endCharOffset);
+
+          if (!hasTtsOverlap && !hasSearchOverlap) {
+            return child!;
+          }
+
+          var sliceHtml = _formatChunk(
+            slice.html,
+            0,
+            themeConfig: themeConfig,
+            annotations: chapterAnnotations,
+          );
+
+          if (hasSearchOverlap) {
+            final activeLocal = (activeSearchMatch != null &&
+                    activeSearchMatch.start >= slice.startCharOffset &&
+                    activeSearchMatch.start < slice.endCharOffset)
+                ? (activeSearchMatch.start - slice.startCharOffset)
+                : null;
+            sliceHtml = HtmlSearchHighlightHelper.buildHighlightedHtml(
+              html: sliceHtml,
+              query: searchCtrl.query,
+              activeLocalStart: activeLocal,
+            );
+          }
+
+          if (hasTtsOverlap) {
+            widget.ttsController.highlightKeyAssigned = false;
             final sliceCharLen =
                 (slice.endCharOffset - slice.startCharOffset).clamp(0, double.maxFinite.toInt());
             final localStart = (highlightStart - slice.startCharOffset).clamp(0, sliceCharLen);
             final localEnd = (highlightEnd - slice.startCharOffset).clamp(localStart, sliceCharLen);
-
-            final formattedSlice = _formatChunk(
-              slice.html,
-              0,
-              themeConfig: themeConfig,
-              annotations: chapterAnnotations,
-            );
-            final sliceHtml = widget.ttsController.buildTtsHighlightedHtml(
-              formattedSlice,
+            sliceHtml = widget.ttsController.buildTtsHighlightedHtml(
+              sliceHtml,
               overrideStart: localStart,
               overrideEnd: localEnd,
               chapterRawStart: highlightStart,
@@ -571,15 +634,14 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               widget.ttsController.maybeEnsureHighlightVisible();
             });
-            return _buildHtmlWidget(
-              [sliceHtml],
-              extensions: liveExtensions,
-              horizontalMargin: horizontalMargin,
-              themeConfig: themeConfig,
-            );
-          } else {
-            return child!;
           }
+
+          return _buildHtmlWidget(
+            [sliceHtml],
+            extensions: liveExtensions,
+            horizontalMargin: horizontalMargin,
+            themeConfig: themeConfig,
+          );
         }
 
         final baseChunks = _getChapterChunks();
@@ -587,50 +649,88 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
             ? widget.chapterController.allChapterChunkOffsets[widget.chapterIndex]
             : const <int>[0];
 
-        int activeChunkIndex = 0;
-        for (var i = 0; i < chunkOffsets.length; i++) {
-          final start = chunkOffsets[i];
-          final nextStart =
-              (i + 1 < chunkOffsets.length) ? chunkOffsets[i + 1] : double.maxFinite.toInt();
-          if (highlightStart >= start && highlightStart < nextStart) {
-            activeChunkIndex = i;
-            break;
+        int activeTtsChunkIndex = -1;
+        if (hasTtsHighlight) {
+          activeTtsChunkIndex = 0;
+          for (var i = 0; i < chunkOffsets.length; i++) {
+            final start = chunkOffsets[i];
+            final nextStart =
+                (i + 1 < chunkOffsets.length) ? chunkOffsets[i + 1] : double.maxFinite.toInt();
+            if (highlightStart >= start && highlightStart < nextStart) {
+              activeTtsChunkIndex = i;
+              break;
+            }
           }
         }
 
-        final chunkStartOffset =
-            chunkOffsets.length > activeChunkIndex ? chunkOffsets[activeChunkIndex] : 0;
-        final localStart = (highlightStart - chunkStartOffset).clamp(0, double.maxFinite.toInt());
-        final localEnd =
-            (highlightEnd - chunkStartOffset).clamp(localStart, double.maxFinite.toInt());
-
-        // Single-chunk virtualized continuous mode: only rebuild the one chunk containing the active TTS word
         if (widget.singleChunkIndex != null) {
           final targetIdx = widget.singleChunkIndex!;
-          if (targetIdx != activeChunkIndex) {
+          final chunkStartOffset =
+              chunkOffsets.length > targetIdx ? chunkOffsets[targetIdx] : 0;
+          final chunkEndOffset =
+              (targetIdx + 1 < chunkOffsets.length)
+                  ? chunkOffsets[targetIdx + 1]
+                  : double.maxFinite.toInt();
+
+          final hasTtsOverlap = hasTtsHighlight && targetIdx == activeTtsChunkIndex;
+          final hasSearchOverlap = hasSearchMatches &&
+              searchCtrl.hasMatchInRange(chunkStartOffset, chunkEndOffset);
+
+          if (!hasTtsOverlap && !hasSearchOverlap) {
             return child!;
           }
+
           final rawChunk = widget.singleChunkHtml ??
               (targetIdx < baseChunks.length ? baseChunks[targetIdx] : widget.htmlContent);
-          final formattedChunk = _formatChunk(
+          var chunkHtml = _formatChunk(
             rawChunk,
             targetIdx,
             themeConfig: themeConfig,
             annotations: chapterAnnotations,
           );
-          final highlighted = widget.ttsController.buildTtsHighlightedHtml(
-            formattedChunk,
-            overrideStart: localStart,
-            overrideEnd: localEnd,
-            chapterRawStart: highlightStart,
-            chapterRawEnd: highlightEnd,
-            highlightMode: highlightMode,
-          );
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            widget.ttsController.maybeEnsureHighlightVisible();
-          });
+
+          if (hasSearchOverlap) {
+            final holdsActiveMatch = activeSearchMatch != null &&
+                activeSearchMatch.start >= chunkStartOffset &&
+                activeSearchMatch.start < chunkEndOffset;
+            if (holdsActiveMatch) {
+              searchCtrl.activeKeyAssigned = false;
+            }
+            chunkHtml = HtmlSearchHighlightHelper.buildHighlightedHtml(
+              html: chunkHtml,
+              query: searchCtrl.query,
+              activeLocalStart: holdsActiveMatch
+                  ? (activeSearchMatch.start - chunkStartOffset)
+                  : null,
+            );
+            if (holdsActiveMatch) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                searchCtrl.maybeEnsureActiveMatchVisible();
+              });
+            }
+          }
+
+          if (hasTtsOverlap) {
+            widget.ttsController.highlightKeyAssigned = false;
+            final localStart =
+                (highlightStart - chunkStartOffset).clamp(0, double.maxFinite.toInt());
+            final localEnd =
+                (highlightEnd - chunkStartOffset).clamp(localStart, double.maxFinite.toInt());
+            chunkHtml = widget.ttsController.buildTtsHighlightedHtml(
+              chunkHtml,
+              overrideStart: localStart,
+              overrideEnd: localEnd,
+              chapterRawStart: highlightStart,
+              chapterRawEnd: highlightEnd,
+              highlightMode: highlightMode,
+            );
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              widget.ttsController.maybeEnsureHighlightVisible();
+            });
+          }
+
           return _buildHtmlWidget(
-            [highlighted],
+            [chunkHtml],
             chunkIndices: [targetIdx],
             extensions: liveExtensions,
             horizontalMargin: horizontalMargin,
@@ -638,34 +738,63 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
           );
         }
 
-        final ttsChunks = <String>[];
+        final combinedChunks = <String>[];
+        var scheduleSearchScroll = false;
+        var scheduleTtsScroll = false;
         for (var i = 0; i < baseChunks.length; i++) {
-          final formattedChunk = _formatChunk(
+          final cStart = chunkOffsets.length > i ? chunkOffsets[i] : 0;
+          final cEnd = (i + 1 < chunkOffsets.length)
+              ? chunkOffsets[i + 1]
+              : double.maxFinite.toInt();
+          var formattedChunk = _formatChunk(
             baseChunks[i],
             i,
             themeConfig: themeConfig,
             annotations: chapterAnnotations,
           );
-          if (i == activeChunkIndex) {
-            ttsChunks.add(widget.ttsController.buildTtsHighlightedHtml(
+          if (hasSearchMatches && searchCtrl.hasMatchInRange(cStart, cEnd)) {
+            final holdsActive = activeSearchMatch != null &&
+                activeSearchMatch.start >= cStart &&
+                activeSearchMatch.start < cEnd;
+            if (holdsActive) {
+              searchCtrl.activeKeyAssigned = false;
+              scheduleSearchScroll = true;
+            }
+            formattedChunk = HtmlSearchHighlightHelper.buildHighlightedHtml(
+              html: formattedChunk,
+              query: searchCtrl.query,
+              activeLocalStart: holdsActive ? (activeSearchMatch.start - cStart) : null,
+            );
+          }
+          if (hasTtsHighlight && i == activeTtsChunkIndex) {
+            widget.ttsController.highlightKeyAssigned = false;
+            final localStart = (highlightStart - cStart).clamp(0, double.maxFinite.toInt());
+            final localEnd = (highlightEnd - cStart).clamp(localStart, double.maxFinite.toInt());
+            formattedChunk = widget.ttsController.buildTtsHighlightedHtml(
               formattedChunk,
               overrideStart: localStart,
               overrideEnd: localEnd,
               chapterRawStart: highlightStart,
               chapterRawEnd: highlightEnd,
               highlightMode: highlightMode,
-            ));
-          } else {
-            ttsChunks.add(formattedChunk);
+            );
+            scheduleTtsScroll = true;
           }
+          combinedChunks.add(formattedChunk);
         }
 
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          widget.ttsController.maybeEnsureHighlightVisible();
-        });
+        if (scheduleSearchScroll) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            searchCtrl!.maybeEnsureActiveMatchVisible();
+          });
+        } else if (scheduleTtsScroll) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            widget.ttsController.maybeEnsureHighlightVisible();
+          });
+        }
 
         return _buildHtmlWidget(
-          ttsChunks,
+          combinedChunks,
           extensions: liveExtensions,
           horizontalMargin: horizontalMargin,
           themeConfig: themeConfig,

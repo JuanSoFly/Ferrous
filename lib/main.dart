@@ -23,7 +23,6 @@ import 'package:ferrous/features/settings/dimension_controller.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
 import 'package:ferrous/data/models/reader_theme_config.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
-import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/services/app_cache_service.dart';
 import 'package:ferrous/core/services/reader_memory_governor.dart';
 import 'package:ferrous/data/services/tts_coordinator.dart';
@@ -277,8 +276,11 @@ class _ReaderAppState extends State<ReaderApp> with WidgetsBindingObserver {
           create: (context) {
             final dimensionController = context.read<DimensionController>();
             return ThemeController(
-              onThemeChanged: (theme) {
-                dimensionController.onThemeChanged(theme);
+              onThemeChanged: (theme, {required isUserInitiated}) {
+                dimensionController.onThemeChanged(
+                  theme,
+                  isUserInitiated: isUserInitiated,
+                );
                 final themeData =
                     AppThemes.themeData[theme] ?? AppThemes.themeData[AppTheme.ferrous]!;
                 widget.bubbleSessionController.updateAppTheme(
@@ -318,9 +320,6 @@ class _ReaderAppState extends State<ReaderApp> with WidgetsBindingObserver {
       ],
       child: Builder(builder: (context) {
         final currentTheme = context.watch<AppTheme>();
-        final isBubbleExpanded = context.select<BubbleSessionController, bool>(
-          (s) => s.isExpanded,
-        );
         final resolvedTheme =
             AppThemes.themeData[currentTheme] ?? AppThemes.themeData[AppTheme.ferrous]!;
 
@@ -328,23 +327,6 @@ class _ReaderAppState extends State<ReaderApp> with WidgetsBindingObserver {
           navigatorKey: _navigatorKey,
           title: 'Ferrous',
           theme: resolvedTheme,
-          builder: (context, child) {
-            final appWidget = child ?? const SizedBox.shrink();
-            if (currentTheme == AppTheme.eInk && !isBubbleExpanded) {
-              return Stack(
-                fit: StackFit.expand,
-                children: [
-                  appWidget,
-                  const IgnorePointer(
-                    child: RepaintBoundary(
-                      child: EInkPaperNoiseOverlay(),
-                    ),
-                  ),
-                ],
-              );
-            }
-            return appWidget;
-          },
           home: widget.initError != null
               ? Scaffold(
                   body: Center(

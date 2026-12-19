@@ -724,6 +724,37 @@ class TxtChapterController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Re-anchors the centered continuous scroll view directly to `(chapterIndex, charOffset)`
+  /// in O(1) so Find in Chapter can jump to matches in off-screen chunks.
+  void jumpToCharOffsetInContinuousMode(int chapterIndex, int charOffset) {
+    final total = _chapters?.length ?? _allChapterContents.length;
+    if (total == 0) return;
+    final safeTarget = chapterIndex.clamp(0, total - 1);
+    _currentChapterIndex = safeTarget;
+
+    if (!_parsedCache.containsKey(safeTarget)) {
+      unawaited(ensureChapterParsed(safeTarget));
+    }
+
+    final chunkOffsets = safeTarget < _allChapterChunkOffsets.length
+        ? _allChapterChunkOffsets[safeTarget]
+        : const <int>[0];
+    final safeOffset = charOffset < 0 ? 0 : charOffset;
+    _continuousAnchorChapter = safeTarget;
+    _continuousAnchorChunk = ContinuousChunkPlan.findChunkIndexForCharOffset(
+      chunkOffsets,
+      safeOffset,
+    );
+    _invalidateChunkPlan();
+
+    _lastReadingSentenceStart = safeOffset;
+    _lastScrollPosition = 0.0;
+    _scrollController.dispose();
+    _scrollController = ScrollController(initialScrollOffset: 0.0);
+    _scrollEpoch++;
+    notifyListeners();
+  }
+
   void prepareForPagedMode(int targetChapter, {double? progress}) {
     resetActivePageBounds();
     invalidateScrollBounds();
@@ -745,57 +776,6 @@ class TxtChapterController extends ChangeNotifier {
   void clearRecordedChapterHeights() {
     _chapterHeights.clear();
     invalidateScrollBounds();
-  }
-
-  @visibleForTesting
-  void setMockChapters({
-    required List<String> contents,
-    required List<String> plainTexts,
-    List<List<SentenceSpan>>? sentenceSpans,
-    List<List<String>>? chunks,
-    List<List<int>>? chunkOffsets,
-    List<int>? rawChapterLengths,
-  }) {
-    _chapters = List.generate(
-      contents.length,
-      (i) => TxtChapterInfo(title: 'Chapter ${i + 1}'),
-    );
-    _rawChapters = List.generate(
-      contents.length,
-      (i) => TxtRawChapter(
-        title: 'Chapter ${i + 1}',
-        htmlContent: contents[i],
-        rawCharLength: rawChapterLengths != null && i < rawChapterLengths.length
-            ? rawChapterLengths[i]
-            : (i < plainTexts.length ? plainTexts[i].length : 0),
-      ),
-    );
-    _rawChapterLengths = rawChapterLengths ?? plainTexts.map((p) => p.length).toList();
-    _allChapterContents = contents;
-    _allChapterPlainTexts = plainTexts;
-    _allChapterSentenceSpans = sentenceSpans ?? List.generate(contents.length, (_) => const []);
-    _allChapterChunks = chunks ?? List.generate(contents.length, (i) => [contents[i]]);
-    _allChapterChunkOffsets = chunkOffsets ?? List.generate(contents.length, (_) => const [0]);
-    _chapterKeys = List.generate(contents.length, (i) => GlobalKey(debugLabel: 'mock-txt-chapter-$i'));
-    _chapterChunkKeys.clear();
-    _parsedCache.clear();
-    for (int i = 0; i < contents.length; i++) {
-      _parsedCache[i] = ParsedChapterArtifact(
-        contentWithIndent: contents[i],
-        plainText: i < plainTexts.length ? plainTexts[i] : '',
-        sentenceSpans: i < _allChapterSentenceSpans.length ? _allChapterSentenceSpans[i] : const [],
-        chunks: i < _allChapterChunks.length ? _allChapterChunks[i] : [contents[i]],
-        chunkOffsets: i < _allChapterChunkOffsets.length ? _allChapterChunkOffsets[i] : const [0],
-      );
-    }
-    final activeIdx = contents.isEmpty ? 0 : _currentChapterIndex.clamp(0, contents.length - 1);
-    _currentContent = contents.isNotEmpty ? contents[activeIdx] : '';
-    _currentPlainText = plainTexts.isNotEmpty ? plainTexts[activeIdx] : '';
-    _sentenceSpans = _allChapterSentenceSpans.isNotEmpty ? _allChapterSentenceSpans[activeIdx] : const [];
-    _continuousAnchorChapter = activeIdx;
-    _continuousAnchorChunk = 0;
-    _invalidateChunkPlan();
-    _isLoading = false;
   }
 
   int _chapterTextLength(int chapterIndex) {

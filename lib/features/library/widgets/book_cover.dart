@@ -9,14 +9,18 @@ import 'package:ferrous/features/settings/app_themes.dart';
 
 /// Shared widget for displaying book covers consistently across the app.
 ///
-/// Shows an animated shimmer skeleton while the cover image loads from disk,
-/// then fades in the actual cover with a smooth 200ms transition.
+/// Renders with zero `saveLayer` passes in E-Ink mode by applying
+/// [EInkTokens.coverFilter] directly on [DecorationImage] paint, decodes
+/// thumbnails capped at the Rust thumbnail ceiling (360px), and avoids
+/// per-cover shimmer animation tickers during scroll.
 class BookCover extends StatefulWidget {
   final Book book;
   final double? height;
   final double? width;
   final BoxFit fit;
   final bool isGenerating;
+  final bool? isEInk;
+  final bool showSelectionBadge;
 
   const BookCover({
     super.key,
@@ -25,6 +29,8 @@ class BookCover extends StatefulWidget {
     this.width,
     this.fit = BoxFit.cover,
     this.isGenerating = false,
+    this.isEInk,
+    this.showSelectionBadge = true,
   });
 
   @override
@@ -32,18 +38,23 @@ class BookCover extends StatefulWidget {
 }
 
 class _BookCoverState extends State<BookCover> {
-  bool _imageLoaded = false;
-  bool _showShimmer = true;
+  static const int _maxThumbnailPx = 360;
+
   bool _loadFailed = false;
+  bool _coverFadeComplete = false;
+  String? _cachedCoverPath;
+  int? _cachedTargetWidth;
+  int? _cachedTargetHeight;
+  ImageProvider? _cachedProvider;
 
   @override
   void didUpdateWidget(covariant BookCover oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // Reset loading state when the cover path changes (e.g., after generation)
     if (oldWidget.book.coverPath != widget.book.coverPath) {
-      _imageLoaded = false;
-      _showShimmer = true;
       _loadFailed = false;
+      _coverFadeComplete = false;
+      _cachedProvider = null;
+      _cachedCoverPath = null;
     }
   }
 
@@ -62,119 +73,127 @@ class _BookCoverState extends State<BookCover> {
     return _presetGradients[hash % _presetGradients.length];
   }
 
+  ImageProvider _resolveImageProvider(
+    String coverPath,
+    double dpr, {
+    double? constraintWidth,
+    double? constraintHeight,
+  }) {
+    final effectiveWidth = (widget.width != null && widget.width!.isFinite && widget.width! > 0)
+        ? widget.width
+        : (constraintWidth != null && constraintWidth.isFinite && constraintWidth > 0
+            ? constraintWidth
+            : null);
+    final effectiveHeight = (widget.height != null && widget.height!.isFinite && widget.height! > 0)
+        ? widget.height
+        : (constraintHeight != null && constraintHeight.isFinite && constraintHeight > 0
+            ? constraintHeight
+            : null);
+
+    int? targetWidth = effectiveWidth != null
+        ? (effectiveWidth * dpr).round().clamp(1, _maxThumbnailPx)
+        : null;
+    int? targetHeight = effectiveHeight != null
+        ? (effectiveHeight * dpr).round().clamp(1, _maxThumbnailPx)
+        : null;
+
+    if (targetWidth == null && targetHeight == null) {
+      targetWidth = _maxThumbnailPx;
+      targetHeight = _maxThumbnailPx;
+    }
+
+    if (_cachedProvider != null &&
+        _cachedCoverPath == coverPath &&
+        _cachedTargetWidth == targetWidth &&
+        _cachedTargetHeight == targetHeight) {
+      return _cachedProvider!;
+    }
+
+    final provider = ResizeImage(
+      FileImage(File(coverPath)),
+      width: targetWidth,
+      height: targetHeight,
+      policy: ResizeImagePolicy.fit,
+    );
+    _cachedCoverPath = coverPath;
+    _cachedTargetWidth = targetWidth;
+    _cachedTargetHeight = targetHeight;
+    _cachedProvider = provider;
+    return provider;
+  }
+
+  void _handleLoadError(Object exception, StackTrace? stackTrace) {
+    if (_loadFailed || !mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_loadFailed) {
+        setState(() => _loadFailed = true);
+      }
+    });
+  }
+
+  bool _resolveIsEInk(BuildContext context) {
+    if (widget.isEInk != null) return widget.isEInk!;
+    try {
+      return context.select<AppTheme?, bool>((t) => t == AppTheme.eInk);
+    } catch (_) {
+      return false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    AppTheme? currentTheme;
-    try {
-      currentTheme = context.watch<AppTheme?>();
-    } catch (_) {}
-    final isEInk = currentTheme == AppTheme.eInk;
-
+    final isEInk = _resolveIsEInk(context);
     final coverPath = widget.book.coverPath;
     final hasCoverPath = coverPath != null && coverPath.isNotEmpty;
 
     Widget content;
     if (hasCoverPath && !_loadFailed) {
-      final dpr = MediaQuery.devicePixelRatioOf(context);
-      int? targetCacheWidth;
-      int? targetCacheHeight;
-      if (widget.height != null && widget.height!.isFinite && widget.height! > 0) {
-        targetCacheHeight = (widget.height! * dpr).round();
+      final hasExplicitFiniteWidth =
+          widget.width != null && widget.width!.isFinite && widget.width! > 0;
+      final hasExplicitFiniteHeight =
+          widget.height != null && widget.height!.isFinite && widget.height! > 0;
+
+      if (hasExplicitFiniteWidth && hasExplicitFiniteHeight) {
+        final dpr = MediaQuery.devicePixelRatioOf(context);
+        final provider = _resolveImageProvider(coverPath, dpr);
+        content = SizedBox(
+          width: widget.width,
+          height: widget.height,
+          child: _buildCoverImage(
+            context,
+            provider: provider,
+            isEInk: isEInk,
+            displayHeight: widget.height!,
+          ),
+        );
+      } else {
+        final dpr = MediaQuery.devicePixelRatioOf(context);
+        content = SizedBox(
+          width: widget.width,
+          height: widget.height,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final resolvedHeight = hasExplicitFiniteHeight
+                  ? widget.height!
+                  : (constraints.maxHeight.isFinite && constraints.maxHeight > 0
+                      ? constraints.maxHeight
+                      : 200.0);
+              final provider = _resolveImageProvider(
+                coverPath,
+                dpr,
+                constraintWidth: constraints.maxWidth,
+                constraintHeight: constraints.maxHeight,
+              );
+              return _buildCoverImage(
+                context,
+                provider: provider,
+                isEInk: isEInk,
+                displayHeight: resolvedHeight,
+              );
+            },
+          ),
+        );
       }
-      if (widget.width != null && widget.width!.isFinite && widget.width! > 0) {
-        targetCacheWidth = (widget.width! * dpr).round();
-      } else if (targetCacheHeight != null) {
-        // Standard book cover aspect ratio (~1:1.45)
-        targetCacheWidth = (targetCacheHeight * 0.75).round();
-      }
-
-      final imageWidget = Image.file(
-        File(coverPath),
-        fit: widget.fit,
-        cacheWidth: targetCacheWidth,
-        cacheHeight: targetCacheHeight,
-        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-          if (wasSynchronouslyLoaded) {
-            if (!_imageLoaded) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted) {
-                  setState(() {
-                    _imageLoaded = true;
-                    _showShimmer = false;
-                  });
-                }
-              });
-            }
-            return child;
-          }
-          if (frame != null) {
-            if (!_imageLoaded) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted) {
-                  setState(() => _imageLoaded = true);
-                }
-              });
-            }
-            return child;
-          }
-          // Still loading — hidden behind shimmer
-          return const SizedBox.shrink();
-        },
-        errorBuilder: (context, error, stackTrace) {
-          if (!_loadFailed) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) {
-                setState(() {
-                  _loadFailed = true;
-                  _showShimmer = false;
-                });
-              }
-            });
-          }
-          return _buildPlaceholder(context, isEInk: isEInk);
-        },
-      );
-
-      final filteredImage = isEInk
-          ? RepaintBoundary(
-              child: ColorFiltered(
-                colorFilter: EInkTokens.coverFilter,
-                child: imageWidget,
-              ),
-            )
-          : imageWidget;
-
-      content = SizedBox(
-        height: widget.height,
-        width: widget.width,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            // Shimmer skeleton — visible while image loads
-            if (_showShimmer)
-              BookCoverShimmer(
-                title: widget.book.title,
-                format: widget.book.format,
-                height: widget.height,
-                width: widget.width,
-              ),
-            // Image fades in on top when first frame is available
-            AnimatedOpacity(
-              opacity: _imageLoaded ? 1.0 : 0.0,
-              duration: isEInk ? Duration.zero : const Duration(milliseconds: 200),
-              curve: Curves.easeIn,
-              onEnd: () {
-                if (_imageLoaded && mounted) {
-                  setState(() {
-                    _showShimmer = false;
-                  });
-                }
-              },
-              child: filteredImage,
-            ),
-          ],
-        ),
-      );
     } else if (widget.isGenerating) {
       content = BookCoverShimmer(
         title: widget.book.title,
@@ -183,59 +202,174 @@ class _BookCoverState extends State<BookCover> {
         width: widget.width,
       );
     } else {
-      content = _buildPlaceholder(context, isEInk: isEInk);
+      final hasExplicitFiniteHeight =
+          widget.height != null && widget.height!.isFinite && widget.height! > 0;
+      if (hasExplicitFiniteHeight) {
+        content = _buildPlaceholder(context, isEInk: isEInk);
+      } else {
+        content = SizedBox(
+          width: widget.width,
+          height: widget.height,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final resolvedHeight =
+                  constraints.maxHeight.isFinite && constraints.maxHeight > 0
+                      ? constraints.maxHeight
+                      : 200.0;
+              return _buildPlaceholder(
+                context,
+                isEInk: isEInk,
+                displayHeightOverride: resolvedHeight,
+              );
+            },
+          ),
+        );
+      }
     }
 
     if (isEInk) {
-      content = Container(
-        height: widget.height,
-        width: widget.width,
-        decoration: BoxDecoration(
-          border: Border.all(color: const Color(0xFF1A1A18), width: 1.0),
-          borderRadius: BorderRadius.circular(0),
+      content = DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: const BoxDecoration(
+          border: Border.fromBorderSide(
+            BorderSide(color: EInkTokens.carbonInk, width: 1.0),
+          ),
         ),
-        clipBehavior: Clip.antiAlias,
         child: content,
       );
+    }
+
+    if (!widget.showSelectionBadge) {
+      return content;
     }
 
     bool isSelectionMode = false;
     bool isSelected = false;
     try {
-      final libState = context.watch<LibraryState?>();
-      if (libState != null) {
-        isSelectionMode = libState.isSelectionMode;
-        isSelected = libState.isBookSelected(widget.book.id);
-      }
+      final selection = context.select<LibraryState?, (bool, bool)>(
+        (s) => (s?.isSelectionMode ?? false, s?.isBookSelected(widget.book.id) ?? false),
+      );
+      isSelectionMode = selection.$1;
+      isSelected = selection.$2;
     } catch (_) {}
 
     if (isSelectionMode) {
-      final isMini = (widget.height != null && widget.height! < 80);
-      content = Stack(
-        fit: StackFit.passthrough,
-        children: [
-          content,
-          if (isSelected)
-            Positioned.fill(
-              child: Container(
-                color: isEInk
-                    ? const Color(0xFF1A1A18).withValues(alpha: 0.15)
-                    : Theme.of(context).colorScheme.primary.withValues(alpha: 0.25),
+      final hasExplicitHeight =
+          widget.height != null && widget.height!.isFinite && widget.height! > 0;
+      Widget buildSelectionOverlay(bool isMini) => Stack(
+            fit: StackFit.passthrough,
+            children: [
+              content,
+              if (isSelected)
+                Positioned.fill(
+                  child: ColoredBox(
+                    color: isEInk
+                        ? EInkTokens.carbonInk.withValues(alpha: 0.15)
+                        : Theme.of(context).colorScheme.primary.withValues(alpha: 0.25),
+                  ),
+                ),
+              Positioned(
+                top: isMini ? 2 : 6,
+                right: isMini ? 2 : 6,
+                child: _buildSelectionBadge(
+                  context,
+                  isSelected: isSelected,
+                  isEInk: isEInk,
+                  isMini: isMini,
+                ),
               ),
-            ),
-          Positioned(
-            top: isMini ? 2 : 6,
-            right: isMini ? 2 : 6,
-            child: _buildSelectionBadge(context, isSelected: isSelected, isEInk: isEInk, isMini: isMini),
-          ),
-        ],
-      );
+            ],
+          );
+
+      content = hasExplicitHeight
+          ? buildSelectionOverlay(widget.height! < 80)
+          : LayoutBuilder(
+              builder: (context, constraints) {
+                final resolvedHeight =
+                    constraints.maxHeight.isFinite && constraints.maxHeight > 0
+                        ? constraints.maxHeight
+                        : 200.0;
+                return buildSelectionOverlay(resolvedHeight < 80);
+              },
+            );
     }
 
     return content;
   }
 
-  Widget _buildSelectionBadge(BuildContext context, {required bool isSelected, required bool isEInk, bool isMini = false}) {
+  Widget _buildCoverImage(
+    BuildContext context, {
+    required ImageProvider provider,
+    required bool isEInk,
+    required double displayHeight,
+  }) {
+    if (isEInk) {
+      // Paint.colorFilter via DecorationImage draws directly in canvas.drawImageRect
+      // with zero GPU saveLayer overhead and zero animation tickers.
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          color: EInkTokens.paperSecondary,
+          image: DecorationImage(
+            image: provider,
+            fit: widget.fit,
+            colorFilter: EInkTokens.coverFilter,
+            onError: _handleLoadError,
+          ),
+        ),
+        child: const SizedBox.expand(),
+      );
+    }
+
+    final colors = _getColorGradient(widget.book.title);
+    final loadingBackdrop = DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: colors,
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+      ),
+    );
+
+    return Image(
+      image: provider,
+      fit: widget.fit,
+      gaplessPlayback: false,
+      frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+        if (wasSynchronouslyLoaded) {
+          return child;
+        }
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            if (!_coverFadeComplete) loadingBackdrop,
+            AnimatedOpacity(
+              opacity: frame == null ? 0.0 : 1.0,
+              duration: const Duration(milliseconds: 150),
+              curve: Curves.easeOut,
+              onEnd: () {
+                if (mounted && frame != null && !_coverFadeComplete) {
+                  setState(() => _coverFadeComplete = true);
+                }
+              },
+              child: child,
+            ),
+          ],
+        );
+      },
+      errorBuilder: (context, error, stackTrace) {
+        _handleLoadError(error, stackTrace);
+        return _buildPlaceholder(context, isEInk: false, displayHeightOverride: displayHeight);
+      },
+    );
+  }
+
+  Widget _buildSelectionBadge(
+    BuildContext context, {
+    required bool isSelected,
+    required bool isEInk,
+    bool isMini = false,
+  }) {
     final theme = Theme.of(context);
     final size = isMini ? 16.0 : 22.0;
     final iconSize = isMini ? 11.0 : 15.0;
@@ -245,12 +379,12 @@ class _BookCoverState extends State<BookCover> {
         width: size,
         height: size,
         decoration: BoxDecoration(
-          color: isSelected ? const Color(0xFF1A1A18) : const Color(0xFFEAE6DF),
+          color: isSelected ? EInkTokens.carbonInk : EInkTokens.paperSurface,
           borderRadius: BorderRadius.circular(2),
-          border: Border.all(color: const Color(0xFF1A1A18), width: 1.5),
+          border: Border.all(color: EInkTokens.carbonInk, width: 1.5),
         ),
         child: isSelected
-            ? Icon(Icons.check, size: iconSize, color: const Color(0xFFEAE6DF))
+            ? Icon(Icons.check, size: iconSize, color: EInkTokens.paperSurface)
             : null,
       );
     }
@@ -272,27 +406,33 @@ class _BookCoverState extends State<BookCover> {
     );
   }
 
-  Widget _buildPlaceholder(BuildContext context, {bool isEInk = false}) {
+  Widget _buildPlaceholder(
+    BuildContext context, {
+    bool isEInk = false,
+    double? displayHeightOverride,
+  }) {
     final theme = Theme.of(context);
     final colors = _getColorGradient(widget.book.title);
-    final displayHeight = widget.height ?? 200;
+    final displayHeight = displayHeightOverride ?? widget.height ?? 200;
 
     final titleFontSize = (displayHeight * 0.08).clamp(11.0, 16.0);
     final authorFontSize = (displayHeight * 0.06).clamp(9.0, 12.0);
-    final isCompact = displayHeight < 100;
+    final isCompact = displayHeight < 120;
+    final maxTitleLines = displayHeight < 160 ? 2 : 3;
+    final contentPadding = displayHeight < 160 ? 8.0 : 12.0;
 
     if (isEInk) {
       return Container(
         height: widget.height,
         width: widget.width,
-        color: const Color(0xFFE0DCD3),
-        padding: const EdgeInsets.all(8),
+        color: EInkTokens.paperSecondary,
+        padding: EdgeInsets.all(isCompact ? 4 : contentPadding),
         child: isCompact
             ? Center(
                 child: Icon(
                   _getFormatIcon(widget.book.format),
-                  size: displayHeight * 0.4,
-                  color: const Color(0xFF1A1A18),
+                  size: (displayHeight * 0.4).clamp(12.0, 28.0),
+                  color: EInkTokens.carbonInk,
                 ),
               )
             : Column(
@@ -303,13 +443,13 @@ class _BookCoverState extends State<BookCover> {
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                       decoration: BoxDecoration(
-                        border: Border.all(color: const Color(0xFF1A1A18), width: 1.0),
+                        border: Border.all(color: EInkTokens.carbonInk, width: 1.0),
                         borderRadius: BorderRadius.circular(2),
                       ),
                       child: Text(
                         widget.book.format.toUpperCase(),
                         style: const TextStyle(
-                          color: Color(0xFF1A1A18),
+                          color: EInkTokens.carbonInk,
                           fontSize: 9,
                           fontWeight: FontWeight.bold,
                           letterSpacing: 0.5,
@@ -321,20 +461,20 @@ class _BookCoverState extends State<BookCover> {
                   Text(
                     widget.book.title,
                     style: (theme.textTheme.titleMedium ?? const TextStyle()).copyWith(
-                      color: const Color(0xFF1A1A18),
+                      color: EInkTokens.carbonInk,
                       fontSize: titleFontSize,
                       fontWeight: FontWeight.bold,
                       height: 1.2,
                       letterSpacing: -0.1,
                     ),
-                    maxLines: 3,
+                    maxLines: maxTitleLines,
                     overflow: TextOverflow.ellipsis,
                   ),
                   const SizedBox(height: 4),
                   Text(
                     widget.book.author,
                     style: (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
-                      color: const Color(0xFF3D3C38),
+                      color: EInkTokens.secondaryInk,
                       fontSize: authorFontSize,
                       fontWeight: FontWeight.w500,
                     ),
@@ -360,7 +500,7 @@ class _BookCoverState extends State<BookCover> {
         child: Center(
           child: Icon(
             _getFormatIcon(widget.book.format),
-            size: displayHeight * 0.4,
+            size: (displayHeight * 0.4).clamp(12.0, 28.0),
             color: Colors.white.withValues(alpha: 0.9),
           ),
         ),
@@ -377,7 +517,7 @@ class _BookCoverState extends State<BookCover> {
           end: Alignment.bottomRight,
         ),
       ),
-      padding: const EdgeInsets.all(12),
+      padding: EdgeInsets.all(contentPadding),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -417,7 +557,7 @@ class _BookCoverState extends State<BookCover> {
                 ),
               ],
             ),
-            maxLines: 3,
+            maxLines: maxTitleLines,
             overflow: TextOverflow.ellipsis,
           ),
           const SizedBox(height: 4),
@@ -466,24 +606,24 @@ class _BookCoverState extends State<BookCover> {
 /// Small variant for list items (40x60)
 class BookCoverSmall extends StatelessWidget {
   final Book book;
+  final bool? isEInk;
 
-  const BookCoverSmall({super.key, required this.book});
+  const BookCoverSmall({super.key, required this.book, this.isEInk});
 
   @override
   Widget build(BuildContext context) {
     bool isGenerating = false;
     try {
-      isGenerating = context.select<LibraryState, bool>((s) => s.isGeneratingCovers);
+      isGenerating = context.select<LibraryState?, bool>((s) => s?.isGeneratingCovers ?? false);
     } catch (_) {}
 
-    return RepaintBoundary(
-      child: BookCover(
-        book: book,
-        height: 60,
-        width: 40,
-        fit: BoxFit.cover,
-        isGenerating: isGenerating,
-      ),
+    return BookCover(
+      book: book,
+      height: 60,
+      width: 40,
+      fit: BoxFit.cover,
+      isGenerating: isGenerating,
+      isEInk: isEInk,
     );
   }
 }
@@ -491,24 +631,24 @@ class BookCoverSmall extends StatelessWidget {
 /// Default card variant for library grid (200 height, full width)
 class BookCoverCard extends StatelessWidget {
   final Book book;
+  final bool? isEInk;
 
-  const BookCoverCard({super.key, required this.book});
+  const BookCoverCard({super.key, required this.book, this.isEInk});
 
   @override
   Widget build(BuildContext context) {
     bool isGenerating = false;
     try {
-      isGenerating = context.select<LibraryState, bool>((s) => s.isGeneratingCovers);
+      isGenerating = context.select<LibraryState?, bool>((s) => s?.isGeneratingCovers ?? false);
     } catch (_) {}
 
-    return RepaintBoundary(
-      child: BookCover(
-        book: book,
-        height: 200,
-        width: double.infinity,
-        fit: BoxFit.cover,
-        isGenerating: isGenerating,
-      ),
+    return BookCover(
+      book: book,
+      height: 200,
+      width: double.infinity,
+      fit: BoxFit.cover,
+      isGenerating: isGenerating,
+      isEInk: isEInk,
     );
   }
 }

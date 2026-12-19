@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:ferrous/core/models/app_dimension.dart';
 import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
 import 'package:ferrous/data/repositories/collection_repository.dart';
@@ -12,6 +13,7 @@ import 'package:state_notifier/state_notifier.dart';
 import 'package:uuid/uuid.dart';
 
 enum BookViewMode {
+  themeDefault,
   extraLargeIcons,
   largeIcons,
   mediumIcons,
@@ -23,6 +25,8 @@ enum BookViewMode {
 
   String get label {
     switch (this) {
+      case BookViewMode.themeDefault:
+        return 'Theme layout';
       case BookViewMode.extraLargeIcons:
         return 'Extra large icons';
       case BookViewMode.largeIcons:
@@ -42,8 +46,17 @@ enum BookViewMode {
     }
   }
 
+  String labelForDimension(DimensionConfig config) {
+    if (this == BookViewMode.themeDefault) {
+      return 'Theme layout (${config.name})';
+    }
+    return label;
+  }
+
   IconData get icon {
     switch (this) {
+      case BookViewMode.themeDefault:
+        return Icons.dashboard_customize_outlined;
       case BookViewMode.extraLargeIcons:
         return Icons.photo_size_select_actual_outlined;
       case BookViewMode.largeIcons:
@@ -78,6 +91,19 @@ enum SortOrder {
   descending,
 }
 
+SortOrder defaultSortOrderFor(SortType type) {
+  switch (type) {
+    case SortType.dateRead:
+    case SortType.modifiedTime:
+    case SortType.fileSize:
+      return SortOrder.descending;
+    case SortType.name:
+    case SortType.fileName:
+    case SortType.fileFormat:
+      return SortOrder.ascending;
+  }
+}
+
 class LibraryState {
   final bool isLoading;
   final List<Book> books;
@@ -101,10 +127,9 @@ class LibraryState {
   final bool isSelectionMode;
   final Set<String> selectedBookIds;
 
-  // Memoization cache
+  // Eagerly memoized derived lists (populated in copyWith, preserved when unrelated fields change).
   final List<Book>? _cachedFilteredBooks;
-  final String? _cachedQuery;
-  final List<Book>? _cachedSourceBooks;
+  final List<Book>? _cachedContinueReadingBooks;
 
   const LibraryState({
     this.isLoading = false,
@@ -118,7 +143,7 @@ class LibraryState {
     this.sortBy = SortType.dateRead,
     this.sortOrder = SortOrder.descending,
     this.selectedFormats = const {},
-    this.viewMode = BookViewMode.largeIcons,
+    this.viewMode = BookViewMode.themeDefault,
     this.filterNoAuthor = false,
     this.filterNoCollection = false,
     this.filterUnread = false,
@@ -126,11 +151,9 @@ class LibraryState {
     this.isSelectionMode = false,
     this.selectedBookIds = const {},
     List<Book>? cachedFilteredBooks,
-    String? cachedQuery,
-    List<Book>? cachedSourceBooks,
+    List<Book>? cachedContinueReadingBooks,
   })  : _cachedFilteredBooks = cachedFilteredBooks,
-        _cachedQuery = cachedQuery,
-        _cachedSourceBooks = cachedSourceBooks;
+        _cachedContinueReadingBooks = cachedContinueReadingBooks;
 
   int get selectedCount => selectedBookIds.length;
   bool isBookSelected(String id) => selectedBookIds.contains(id);
@@ -172,18 +195,17 @@ class LibraryState {
     final newIsSelectionMode = isSelectionMode ?? this.isSelectionMode;
     final newSelectedBookIds = selectedBookIds ?? this.selectedBookIds;
 
-    // Preserve cache if underlying data hasn't changed
-    final booksChanged = newBooks != this.books;
+    final booksChanged = !identical(newBooks, this.books);
     final queryChanged = newQuery != this.searchQuery;
     final sortByChanged = newSortBy != this.sortBy;
     final sortOrderChanged = newSortOrder != this.sortOrder;
-    final formatsChanged = newSelectedFormats != this.selectedFormats;
+    final formatsChanged = !identical(newSelectedFormats, this.selectedFormats);
     final noAuthorChanged = newFilterNoAuthor != this.filterNoAuthor;
     final noCollectionChanged = newFilterNoCollection != this.filterNoCollection;
     final unreadChanged = newFilterUnread != this.filterUnread;
-    final collectionsChanged = newBookIdsInCollections != this.bookIdsInCollections;
+    final collectionsChanged = !identical(newBookIdsInCollections, this.bookIdsInCollections);
 
-    final changed = booksChanged ||
+    final filteredChanged = booksChanged ||
         queryChanged ||
         sortByChanged ||
         sortOrderChanged ||
@@ -191,7 +213,35 @@ class LibraryState {
         noAuthorChanged ||
         noCollectionChanged ||
         unreadChanged ||
-        collectionsChanged;
+        collectionsChanged ||
+        _cachedFilteredBooks == null;
+
+    final continueChanged = booksChanged ||
+        queryChanged ||
+        formatsChanged ||
+        _cachedContinueReadingBooks == null;
+
+    final nextFiltered = filteredChanged
+        ? _computeFilteredBooks(
+            books: newBooks,
+            searchQuery: newQuery,
+            sortBy: newSortBy,
+            sortOrder: newSortOrder,
+            selectedFormats: newSelectedFormats,
+            filterNoAuthor: newFilterNoAuthor,
+            filterNoCollection: newFilterNoCollection,
+            filterUnread: newFilterUnread,
+            bookIdsInCollections: newBookIdsInCollections,
+          )
+        : _cachedFilteredBooks;
+
+    final nextContinue = continueChanged
+        ? _computeContinueReadingBooks(
+            books: newBooks,
+            searchQuery: newQuery,
+            selectedFormats: newSelectedFormats,
+          )
+        : _cachedContinueReadingBooks;
 
     return LibraryState(
       isLoading: isLoading ?? this.isLoading,
@@ -212,24 +262,101 @@ class LibraryState {
       bookIdsInCollections: newBookIdsInCollections,
       isSelectionMode: newIsSelectionMode,
       selectedBookIds: newSelectedBookIds,
-      cachedFilteredBooks: changed ? null : _cachedFilteredBooks,
-      cachedQuery: changed ? null : _cachedQuery,
-      cachedSourceBooks: changed ? null : _cachedSourceBooks,
+      cachedFilteredBooks: nextFiltered,
+      cachedContinueReadingBooks: nextContinue,
     );
   }
 
-  /// Returns books filtered and sorted.
-  List<Book> get filteredBooks {
-    // Check memoization cache
-    if (_cachedFilteredBooks != null && 
-        _cachedQuery == searchQuery && 
-        _cachedSourceBooks == books) {
-      return _cachedFilteredBooks;
+  /// Returns books filtered and sorted (cached per state transition).
+  List<Book> get filteredBooks =>
+      _cachedFilteredBooks ??
+      _computeFilteredBooks(
+        books: books,
+        searchQuery: searchQuery,
+        sortBy: sortBy,
+        sortOrder: sortOrder,
+        selectedFormats: selectedFormats,
+        filterNoAuthor: filterNoAuthor,
+        filterNoCollection: filterNoCollection,
+        filterUnread: filterUnread,
+        bookIdsInCollections: bookIdsInCollections,
+      );
+
+  /// Returns in-progress books matching active search/format filters (cached).
+  List<Book> get continueReadingBooks =>
+      _cachedContinueReadingBooks ??
+      _computeContinueReadingBooks(
+        books: books,
+        searchQuery: searchQuery,
+        selectedFormats: selectedFormats,
+      );
+
+  static String _fileNameOf(String path) {
+    final slash = path.lastIndexOf('/');
+    final backslash = path.lastIndexOf('\\');
+    final sep = slash > backslash ? slash : backslash;
+    return (sep >= 0 ? path.substring(sep + 1) : path).toLowerCase();
+  }
+
+  static int compareBooks(
+    Book a,
+    Book b,
+    SortType sortBy,
+    SortOrder sortOrder,
+  ) {
+    if (sortBy == SortType.dateRead) {
+      // Rank genuinely opened books ahead of never-opened imports in both directions.
+      if (a.hasBeenOpened != b.hasBeenOpened) {
+        return a.hasBeenOpened ? -1 : 1;
+      }
+      final raw = a.hasBeenOpened
+          ? a.lastOpened.compareTo(b.lastOpened)
+          : a.addedAt.compareTo(b.addedAt);
+      final directed = sortOrder == SortOrder.ascending ? raw : -raw;
+      if (directed != 0) return directed;
+      final titleCmp = a.title.toLowerCase().compareTo(b.title.toLowerCase());
+      return titleCmp != 0 ? titleCmp : a.id.compareTo(b.id);
     }
 
+    int comparison = 0;
+    switch (sortBy) {
+      case SortType.name:
+        comparison = a.title.toLowerCase().compareTo(b.title.toLowerCase());
+        break;
+      case SortType.fileName:
+        comparison = _fileNameOf(a.filePath).compareTo(_fileNameOf(b.filePath));
+        break;
+      case SortType.fileFormat:
+        comparison = a.format.toLowerCase().compareTo(b.format.toLowerCase());
+        break;
+      case SortType.fileSize:
+        comparison = a.safeFileSize.compareTo(b.safeFileSize);
+        break;
+      case SortType.modifiedTime:
+        comparison = a.safeFileLastModified.compareTo(b.safeFileLastModified);
+        break;
+      case SortType.dateRead:
+        break;
+    }
+    final directed = sortOrder == SortOrder.ascending ? comparison : -comparison;
+    if (directed != 0) return directed;
+    final titleCmp = a.title.toLowerCase().compareTo(b.title.toLowerCase());
+    return titleCmp != 0 ? titleCmp : a.id.compareTo(b.id);
+  }
+
+  static List<Book> _computeFilteredBooks({
+    required List<Book> books,
+    required String searchQuery,
+    required SortType sortBy,
+    required SortOrder sortOrder,
+    required Set<String> selectedFormats,
+    required bool filterNoAuthor,
+    required bool filterNoCollection,
+    required bool filterUnread,
+    required Set<String> bookIdsInCollections,
+  }) {
     Iterable<Book> result = books;
 
-    // 1. Filter by search query
     if (searchQuery.isNotEmpty) {
       final query = searchQuery.toLowerCase();
       result = result.where((book) {
@@ -238,56 +365,45 @@ class LibraryState {
       });
     }
 
-    // 2. Filter by selected file formats
     if (selectedFormats.isNotEmpty) {
-      result = result.where((book) => selectedFormats.contains(book.format.toLowerCase()));
+      result = result.where(
+        (book) => selectedFormats.contains(book.format.toLowerCase()),
+      );
     }
 
-    // 2a. Filter by No Author
     if (filterNoAuthor) {
-      result = result.where((book) => book.author.isEmpty || book.author.toLowerCase() == 'unknown author');
+      result = result.where(
+        (book) => book.author.isEmpty || book.author.toLowerCase() == 'unknown author',
+      );
     }
 
-    // 2b. Filter by No Collection
     if (filterNoCollection) {
       result = result.where((book) => !bookIdsInCollections.contains(book.id));
     }
 
-    // 2c. Filter by Unread
     if (filterUnread) {
       result = result.where((book) => book.progress == 0.0);
     }
 
-    // 3. Sort books
     final sortedList = result.toList();
-    sortedList.sort((a, b) {
-      int comparison = 0;
-      switch (sortBy) {
-        case SortType.name:
-          comparison = a.title.toLowerCase().compareTo(b.title.toLowerCase());
-          break;
-        case SortType.fileName:
-          final aName = a.filePath.split('/').last.toLowerCase();
-          final bName = b.filePath.split('/').last.toLowerCase();
-          comparison = aName.compareTo(bName);
-          break;
-        case SortType.fileFormat:
-          comparison = a.format.toLowerCase().compareTo(b.format.toLowerCase());
-          break;
-        case SortType.fileSize:
-          comparison = a.safeFileSize.compareTo(b.safeFileSize);
-          break;
-        case SortType.modifiedTime:
-          comparison = a.safeFileLastModified.compareTo(b.safeFileLastModified);
-          break;
-        case SortType.dateRead:
-          comparison = a.lastOpened.compareTo(b.lastOpened);
-          break;
-      }
-      return sortOrder == SortOrder.ascending ? comparison : -comparison;
-    });
+    sortedList.sort((a, b) => compareBooks(a, b, sortBy, sortOrder));
+    return List<Book>.unmodifiable(sortedList);
+  }
 
-    return sortedList;
+  static List<Book> _computeContinueReadingBooks({
+    required List<Book> books,
+    required String searchQuery,
+    required Set<String> selectedFormats,
+  }) {
+    if (searchQuery.isNotEmpty) return const [];
+    if (selectedFormats.isEmpty) {
+      return List<Book>.unmodifiable(books.where((b) => b.isInProgress));
+    }
+    return List<Book>.unmodifiable(
+      books.where(
+        (b) => b.isInProgress && selectedFormats.contains(b.format.toLowerCase()),
+      ),
+    );
   }
 }
 
@@ -299,11 +415,20 @@ typedef ImportResult = ({
 });
 
 class LibraryController extends StateNotifier<LibraryState> {
+  static const String _settingsBoxName = 'settings';
+  static const String _keyViewMode = 'book_view_mode';
+  static const String _keySortBy = 'book_sort_by';
+  static const String _keySortOrder = 'book_sort_order';
+
   final BookRepository _bookRepository;
   final CollectionRepository? _collectionRepository;
   final AnnotationRepository? _annotationRepository;
   final SafService _safService = SafService();
   bool _coverGenerationStarted = false;
+  bool _fileStatsBackfillStarted = false;
+  bool _userChangedViewMode = false;
+  bool _userChangedSortBy = false;
+  bool _userChangedSortOrder = false;
   Timer? _searchDebounce;
 
   LibraryController(
@@ -315,35 +440,100 @@ class LibraryController extends StateNotifier<LibraryState> {
         super(const LibraryState()) {
     _bookRepository.addListener(_onBookRepositoryChanged);
     loadBooks();
-    unawaited(_loadSavedViewMode());
+    unawaited(_loadSavedPreferences());
+    unawaited(_backfillFileStatsOnce());
     unawaited(_maybeGenerateMissingCovers());
   }
 
-  Future<void> _loadSavedViewMode() async {
+  Future<void> _backfillFileStatsOnce() async {
+    if (_fileStatsBackfillStarted) return;
+    _fileStatsBackfillStarted = true;
+    try {
+      await _bookRepository.backfillMissingFileStats();
+    } catch (_) {}
+  }
+
+  Future<void> _loadSavedPreferences() async {
     try {
       final box = await Hive.openBox(
-        'settings',
+        _settingsBoxName,
         compactionStrategy: (entries, deletedEntries) => deletedEntries > 50,
       );
-      final savedModeName = box.get('book_view_mode') as String?;
-      if (savedModeName != null) {
-        final mode = BookViewMode.values.byName(savedModeName);
-        state = state.copyWith(viewMode: mode);
+      if (!mounted) return;
+
+      BookViewMode? loadedViewMode;
+      if (!_userChangedViewMode) {
+        final savedModeName = box.get(_keyViewMode) as String?;
+        if (savedModeName != null) {
+          loadedViewMode = _parseEnumByName(
+            BookViewMode.values,
+            savedModeName,
+            fallback: BookViewMode.themeDefault,
+          );
+        }
+      }
+
+      SortType? loadedSortBy;
+      if (!_userChangedSortBy) {
+        final savedSortBy = box.get(_keySortBy) as String?;
+        if (savedSortBy != null) {
+          loadedSortBy = _parseEnumByName(
+            SortType.values,
+            savedSortBy,
+            fallback: SortType.dateRead,
+          );
+        }
+      }
+
+      SortOrder? loadedSortOrder;
+      if (!_userChangedSortOrder) {
+        final savedSortOrder = box.get(_keySortOrder) as String?;
+        if (savedSortOrder != null) {
+          loadedSortOrder = _parseEnumByName(
+            SortOrder.values,
+            savedSortOrder,
+            fallback: SortOrder.descending,
+          );
+        }
+      }
+
+      if (loadedViewMode != null || loadedSortBy != null || loadedSortOrder != null) {
+        state = state.copyWith(
+          viewMode: loadedViewMode,
+          sortBy: loadedSortBy,
+          sortOrder: loadedSortOrder,
+        );
       }
     } catch (_) {
-      // Graceful fallback to default largeIcons
+      // Graceful fallback to defaults
     }
   }
 
-  Future<void> setViewMode(BookViewMode mode) async {
-    state = state.copyWith(viewMode: mode);
+  static T _parseEnumByName<T extends Enum>(
+    List<T> values,
+    String name, {
+    required T fallback,
+  }) {
+    for (final value in values) {
+      if (value.name == name) return value;
+    }
+    return fallback;
+  }
+
+  Future<void> _persistSetting(String key, String value) async {
     try {
       final box = await Hive.openBox(
-        'settings',
+        _settingsBoxName,
         compactionStrategy: (entries, deletedEntries) => deletedEntries > 50,
       );
-      await box.put('book_view_mode', mode.name);
+      await box.put(key, value);
     } catch (_) {}
+  }
+
+  Future<void> setViewMode(BookViewMode mode) async {
+    _userChangedViewMode = true;
+    state = state.copyWith(viewMode: mode);
+    await _persistSetting(_keyViewMode, mode.name);
   }
 
   void _onBookRepositoryChanged() {
@@ -396,12 +586,30 @@ class LibraryController extends StateNotifier<LibraryState> {
     });
   }
 
-  void setSortBy(SortType type) {
+  void setSortBy(SortType type, {SortOrder? order}) {
+    _userChangedSortBy = true;
+    if (order != null) {
+      _userChangedSortOrder = true;
+      state = state.copyWith(sortBy: type, sortOrder: order);
+      unawaited(_persistSetting(_keySortBy, type.name));
+      unawaited(_persistSetting(_keySortOrder, order.name));
+      return;
+    }
     state = state.copyWith(sortBy: type);
+    unawaited(_persistSetting(_keySortBy, type.name));
   }
 
   void setSortOrder(SortOrder order) {
+    _userChangedSortOrder = true;
     state = state.copyWith(sortOrder: order);
+    unawaited(_persistSetting(_keySortOrder, order.name));
+  }
+
+  void toggleSortOrder() {
+    final nextOrder = state.sortOrder == SortOrder.ascending
+        ? SortOrder.descending
+        : SortOrder.ascending;
+    setSortOrder(nextOrder);
   }
 
   void toggleFormatFilter(String format) {

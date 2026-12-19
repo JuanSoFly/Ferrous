@@ -11,37 +11,62 @@ class BookAdapter extends TypeAdapter<Book> {
     final fields = <int, dynamic>{
       for (int i = 0; i < numOfFields; i++) reader.readByte(): reader.read(),
     };
+    final currentPage = fields[5] as int;
+    final lastOpened = fields[7] as DateTime?;
+    final addedAt = fields[8] as DateTime?;
+    final sectionIndex = fields[9] as int? ?? 0;
+    final scrollPosition = fields[10] as double? ?? 0.0;
+    final lastReadingSentenceStart = fields[15] as int? ?? -1;
+    final lastTtsSentenceStart = fields[17] as int? ?? -1;
+
+    final bool hasBeenOpened;
+    if (fields[23] is bool) {
+      hasBeenOpened = fields[23] as bool;
+    } else {
+      // Backwards-compatible migration for legacy Hive records without field 23.
+      final hasProgress = currentPage > 0 ||
+          sectionIndex > 0 ||
+          scrollPosition > 0.0 ||
+          lastReadingSentenceStart > 0 ||
+          lastTtsSentenceStart > 0;
+      final timestampDiverged = lastOpened != null &&
+          addedAt != null &&
+          lastOpened.difference(addedAt).abs() > const Duration(seconds: 2);
+      hasBeenOpened = hasProgress || timestampDiverged;
+    }
+
     return Book(
       id: fields[0] as String,
       title: fields[1] as String,
       author: fields[2] as String,
       filePath: fields[3] as String? ?? '',
       format: fields[4] as String,
-      currentPage: fields[5] as int,
+      currentPage: currentPage,
       totalPages: fields[6] as int,
-      lastOpened: fields[7] as DateTime?,
-      addedAt: fields[8] as DateTime?,
-      sectionIndex: fields[9] as int? ?? 0,
-      scrollPosition: fields[10] as double? ?? 0.0,
+      lastOpened: lastOpened,
+      addedAt: addedAt,
+      sectionIndex: sectionIndex,
+      scrollPosition: scrollPosition,
       coverPath: fields[11] as String?,
       sourceType: parseBookSourceType(fields[12] as String?),
       sourceUri: fields[13] as String?,
       readingMode: parseReadingMode(fields[14] as String?),
-      lastReadingSentenceStart: fields[15] as int? ?? -1,
+      lastReadingSentenceStart: lastReadingSentenceStart,
       lastReadingSentenceEnd: fields[16] as int? ?? -1,
-      lastTtsSentenceStart: fields[17] as int? ?? -1,
+      lastTtsSentenceStart: lastTtsSentenceStart,
       lastTtsSentenceEnd: fields[18] as int? ?? -1,
       lastTtsPage: fields[19] as int? ?? 0,
       lastTtsSection: fields[20] as int? ?? 0,
       fileSize: fields[21] as int?,
       fileLastModified: fields[22] as DateTime?,
+      hasBeenOpened: hasBeenOpened,
     );
   }
 
   @override
   void write(BinaryWriter writer, Book obj) {
     writer
-      ..writeByte(23)
+      ..writeByte(24)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -87,7 +112,9 @@ class BookAdapter extends TypeAdapter<Book> {
       ..writeByte(21)
       ..write(obj.fileSize)
       ..writeByte(22)
-      ..write(obj.fileLastModified);
+      ..write(obj.fileLastModified)
+      ..writeByte(23)
+      ..write(obj.hasBeenOpened);
   }
 
   @override

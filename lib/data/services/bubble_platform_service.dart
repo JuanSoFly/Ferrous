@@ -238,9 +238,8 @@ class BubblePlatformService {
 
   BubblePlatformService({
     MethodChannel? channel,
-    bool? isSupportedOverride,
   })  : _channel = channel ?? const MethodChannel(channelName),
-        _isSupported = isSupportedOverride ?? _detectAndroidSupport() {
+        _isSupported = _detectAndroidSupport() {
     if (_isSupported) {
       _registerMethodCallHandler();
     }

@@ -8,10 +8,15 @@ import 'package:ferrous/features/settings/app_themes.dart';
 class DimensionState {
   final AppDimension dimension;
   final bool autoSyncWithTheme;
+  /// Monotonic counter incremented only on user-initiated theme switches while
+  /// [autoSyncWithTheme] is enabled so Library resets to [BookViewMode.themeDefault]
+  /// without overriding saved view modes on cold startup.
+  final int themeLayoutSyncRevision;
 
   const DimensionState({
     this.dimension = AppDimension.modernist,
     this.autoSyncWithTheme = true,
+    this.themeLayoutSyncRevision = 0,
   });
 
   DimensionConfig get config => DimensionConfig.forDimension(dimension);
@@ -19,10 +24,13 @@ class DimensionState {
   DimensionState copyWith({
     AppDimension? dimension,
     bool? autoSyncWithTheme,
+    int? themeLayoutSyncRevision,
   }) {
     return DimensionState(
       dimension: dimension ?? this.dimension,
       autoSyncWithTheme: autoSyncWithTheme ?? this.autoSyncWithTheme,
+      themeLayoutSyncRevision:
+          themeLayoutSyncRevision ?? this.themeLayoutSyncRevision,
     );
   }
 
@@ -32,10 +40,15 @@ class DimensionState {
       other is DimensionState &&
           runtimeType == other.runtimeType &&
           dimension == other.dimension &&
-          autoSyncWithTheme == other.autoSyncWithTheme;
+          autoSyncWithTheme == other.autoSyncWithTheme &&
+          themeLayoutSyncRevision == other.themeLayoutSyncRevision;
 
   @override
-  int get hashCode => dimension.hashCode ^ autoSyncWithTheme.hashCode;
+  int get hashCode => Object.hash(
+        dimension,
+        autoSyncWithTheme,
+        themeLayoutSyncRevision,
+      );
 }
 
 /// Controller managing active App Dimension and Theme Coupling.
@@ -101,12 +114,37 @@ class DimensionController extends StateNotifier<DimensionState> {
     }
   }
 
-  /// Called by ThemeController whenever the user changes the color theme.
-  Future<void> onThemeChanged(AppTheme theme) async {
+  /// Called by ThemeController whenever the color theme loads or changes.
+  /// When [isUserInitiated] is true and [DimensionState.autoSyncWithTheme] is
+  /// enabled, also bumps [DimensionState.themeLayoutSyncRevision] so the
+  /// Library switches its view mode to `BookViewMode.themeDefault`.
+  Future<void> onThemeChanged(
+    AppTheme theme, {
+    bool isUserInitiated = false,
+  }) async {
     if (!state.autoSyncWithTheme) return;
     final targetDimension = DimensionConfig.dimensionForTheme(theme);
-    if (targetDimension != state.dimension) {
-      await setDimension(targetDimension);
+    final nextRevision = isUserInitiated
+        ? state.themeLayoutSyncRevision + 1
+        : state.themeLayoutSyncRevision;
+    final dimensionChanged = targetDimension != state.dimension;
+
+    if (dimensionChanged || isUserInitiated) {
+      state = state.copyWith(
+        dimension: targetDimension,
+        themeLayoutSyncRevision: nextRevision,
+      );
+    }
+    if (dimensionChanged) {
+      try {
+        final box = await Hive.openBox(
+          _boxName,
+          compactionStrategy: (entries, deletedEntries) => deletedEntries > 50,
+        );
+        await box.put(_keyDimension, targetDimension.name);
+      } catch (e) {
+        debugPrint('Error persisting dimension: $e');
+      }
     }
   }
 }

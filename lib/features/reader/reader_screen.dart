@@ -1,4 +1,5 @@
-﻿import 'package:flutter/material.dart';
+﻿import 'dart:async';
+import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/core/models/book_format.dart';
@@ -60,6 +61,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   ProgressLockedBookRepository? _lockedRepo;
   BubbleSessionController? _bubbleSession;
   late bool _isPeeking;
+  bool _markedOpened = false;
 
   @override
   void initState() {
@@ -70,6 +72,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (!_markedOpened && widget.previewJump == null) {
+      _markedOpened = true;
+      try {
+        unawaited(context.read<BookRepository>().markBookOpened(widget.book.id));
+      } catch (_) {}
+    }
     if (widget.previewJump != null && _lockedRepo == null) {
       _lockedRepo = ProgressLockedBookRepository(context.read<BookRepository>());
     }

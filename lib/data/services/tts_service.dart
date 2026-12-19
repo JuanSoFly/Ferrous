@@ -30,6 +30,9 @@ class WordPosition {
 class TtsService extends ChangeNotifier {
   static const int targetMaxChunkChars = 420;
   static const Duration _cancelSuppressionWindow = Duration(milliseconds: 250);
+  static const Duration _fallbackInitialTimeout = Duration(milliseconds: 500);
+  static const Duration _fallbackNativeWatchdogTimeout = Duration(milliseconds: 2500);
+  static const Duration _uiBatchInterval = Duration(milliseconds: 16);
   static final RegExp _alphanumericWordRegex = RegExp(
     r"[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*",
     unicode: true,
@@ -37,10 +40,6 @@ class TtsService extends ChangeNotifier {
 
   final FlutterTts _flutterTts;
   final TextHighlightPrecomputer _precomputeHighlights;
-  final Duration _fallbackInitialTimeout;
-  final Duration _fallbackNativeWatchdogTimeout;
-  final Duration _uiBatchInterval;
-  final int? _maxChunkCharsOverride;
 
   late final Future<void> _ready;
   bool _isReady = false;
@@ -115,18 +114,10 @@ class TtsService extends ChangeNotifier {
     FlutterTts? flutterTts,
     TextHighlightPrecomputer? precomputeHighlights,
     double initialRate = 0.8,
-    @visibleForTesting Duration fallbackInitialTimeout = const Duration(milliseconds: 500),
-    @visibleForTesting Duration fallbackNativeWatchdogTimeout = const Duration(milliseconds: 2500),
-    @visibleForTesting Duration uiBatchInterval = const Duration(milliseconds: 16),
-    @visibleForTesting int? maxChunkCharsOverride,
   })  : _flutterTts = flutterTts ?? FlutterTts(),
         _precomputeHighlights = precomputeHighlights ??
             ((text) => precomputeTextHighlights(text: text)),
-        _rate = initialRate.clamp(0.25, 4.0),
-        _fallbackInitialTimeout = fallbackInitialTimeout,
-        _fallbackNativeWatchdogTimeout = fallbackNativeWatchdogTimeout,
-        _uiBatchInterval = uiBatchInterval,
-        _maxChunkCharsOverride = maxChunkCharsOverride {
+        _rate = initialRate.clamp(0.25, 4.0) {
     _ready = _init();
   }
 
@@ -575,9 +566,6 @@ class TtsService extends ChangeNotifier {
   // --- Text Splitting ---
 
   Future<int> _maxChunkSize() async {
-    if (_maxChunkCharsOverride != null && _maxChunkCharsOverride > 16) {
-      return _maxChunkCharsOverride;
-    }
     try {
       final max = await _flutterTts.getMaxSpeechInputLength;
       if (max != null && max > 100) {

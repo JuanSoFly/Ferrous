@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_state_notifier/flutter_state_notifier.dart';
 import 'package:provider/provider.dart';
-import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:ferrous/core/models/app_dimension.dart';
 import 'package:ferrous/core/constants/dimension_tokens.dart';
@@ -48,7 +47,10 @@ class _LibraryView extends StatefulWidget {
 }
 
 class _LibraryViewState extends State<_LibraryView> {
+  static final TextStyle _baseFiraCode = GoogleFonts.firaCode();
+
   late TextEditingController _searchController;
+  int? _lastThemeSyncRevision;
 
   @override
   void initState() {
@@ -71,6 +73,18 @@ class _LibraryViewState extends State<_LibraryView> {
     final dimensionConfig = dimensionState.config;
     final currentTheme = context.watch<AppTheme>();
     final isEInk = currentTheme == AppTheme.eInk;
+
+    final syncRevision = dimensionState.themeLayoutSyncRevision;
+    if (_lastThemeSyncRevision == null) {
+      _lastThemeSyncRevision = syncRevision;
+    } else if (syncRevision != _lastThemeSyncRevision) {
+      _lastThemeSyncRevision = syncRevision;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          controller.setViewMode(BookViewMode.themeDefault);
+        }
+      });
+    }
 
     // Sync search controller if cleared externally
     if (state.searchQuery.isEmpty && _searchController.text.isNotEmpty) {
@@ -145,12 +159,12 @@ class _LibraryViewState extends State<_LibraryView> {
                     decoration: InputDecoration(
                       hintText: searchHint,
                       hintStyle: isEInk
-                          ? GoogleFonts.robotoSlab(
+                          ? (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
                               color: const Color(0xFF1A1A18).withValues(alpha: 0.7),
                               fontSize: 14,
                             )
                           : (dimensionConfig.isMonospace
-                              ? GoogleFonts.firaCode(
+                              ? _baseFiraCode.copyWith(
                                   color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
                                   fontSize: 13,
                                 )
@@ -165,9 +179,12 @@ class _LibraryViewState extends State<_LibraryView> {
                       contentPadding: const EdgeInsets.symmetric(vertical: 10),
                     ),
                     style: isEInk
-                        ? GoogleFonts.robotoSlab(fontSize: 14, color: const Color(0xFF1A1A18))
+                        ? (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+                            fontSize: 14,
+                            color: const Color(0xFF1A1A18),
+                          )
                         : (dimensionConfig.isMonospace
-                            ? GoogleFonts.firaCode(fontSize: 13)
+                            ? _baseFiraCode.copyWith(fontSize: 13)
                             : TextStyle(
                                 fontFamily: dimensionConfig.isSerif ? 'serif' : null,
                                 fontSize: 14,
@@ -254,18 +271,24 @@ class _LibraryViewState extends State<_LibraryView> {
                   labelColor: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.onPrimary,
                   unselectedLabelColor: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.onSurfaceVariant,
                   labelStyle: isEInk
-                      ? GoogleFonts.robotoSlab(fontWeight: FontWeight.bold, fontSize: 13)
+                      ? (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                        )
                       : (dimensionConfig.isMonospace
-                          ? GoogleFonts.firaCode(fontWeight: FontWeight.bold, fontSize: 12)
+                          ? _baseFiraCode.copyWith(fontWeight: FontWeight.bold, fontSize: 12)
                           : TextStyle(
                               fontFamily: dimensionConfig.isSerif ? 'serif' : null,
                               fontWeight: FontWeight.w600,
                               fontSize: 13,
                             )),
                   unselectedLabelStyle: isEInk
-                      ? GoogleFonts.robotoSlab(fontWeight: FontWeight.w500, fontSize: 13)
+                      ? (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+                          fontWeight: FontWeight.w500,
+                          fontSize: 13,
+                        )
                       : (dimensionConfig.isMonospace
-                          ? GoogleFonts.firaCode(fontWeight: FontWeight.w500, fontSize: 12)
+                          ? _baseFiraCode.copyWith(fontWeight: FontWeight.w500, fontSize: 12)
                           : TextStyle(
                               fontFamily: dimensionConfig.isSerif ? 'serif' : null,
                               fontWeight: FontWeight.w500,
@@ -378,16 +401,23 @@ class _LibraryViewState extends State<_LibraryView> {
     }
     
     final displayedBooks = state.filteredBooks;
-    final continueReadingBooks = state.searchQuery.isEmpty && state.selectedFormats.isEmpty
-        ? state.books.where((b) => b.isInProgress).toList()
-        : state.searchQuery.isEmpty && state.selectedFormats.isNotEmpty
-            ? state.books.where((b) => b.isInProgress && state.selectedFormats.contains(b.format.toLowerCase())).toList()
-            : <Book>[];
+    final continueReadingBooks = state.continueReadingBooks;
+    final isEInk = context.watch<AppTheme>() == AppTheme.eInk;
+    final showingBentoHero = state.viewMode == BookViewMode.themeDefault &&
+        dimensionConfig.cardStyle == DimensionCardStyle.bentoShowcase;
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    final carouselHeadroom = ((textScale - 1.0).clamp(0.0, 1.0) * 48).ceilToDouble();
 
     return CustomScrollView(
       slivers: [
         SliverToBoxAdapter(
-          child: _buildSortFilterBar(context, state, controller),
+          child: _buildSortFilterBar(
+            context,
+            state,
+            controller,
+            displayedBookCount: displayedBooks.length,
+            isEInk: isEInk,
+          ),
         ),
         if (state.isGeneratingCovers)
           SliverToBoxAdapter(
@@ -428,7 +458,7 @@ class _LibraryViewState extends State<_LibraryView> {
               ),
             ),
           ),
-        if (continueReadingBooks.isNotEmpty && dimensionConfig.cardStyle != DimensionCardStyle.bentoShowcase)
+        if (continueReadingBooks.isNotEmpty && !showingBentoHero)
           SliverToBoxAdapter(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -440,7 +470,7 @@ class _LibraryViewState extends State<_LibraryView> {
                         ? "> BUFFER // ACTIVE_READS"
                         : (dimensionConfig.isSerif ? "Current Folios" : "Continue Reading"),
                     style: dimensionConfig.isMonospace
-                        ? GoogleFonts.firaCode(
+                        ? _baseFiraCode.copyWith(
                             fontWeight: FontWeight.w800,
                             fontSize: 16,
                             color: theme.colorScheme.primary,
@@ -454,7 +484,7 @@ class _LibraryViewState extends State<_LibraryView> {
                   ),
                 ),
                 SizedBox(
-                  height: 310,
+                  height: 310 + carouselHeadroom,
                   child: ListView.builder(
                     scrollDirection: Axis.horizontal,
                     padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -465,7 +495,11 @@ class _LibraryViewState extends State<_LibraryView> {
                         width: 156,
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 4),
-                          child: BookLargeCard(book: book),
+                          child: BookLargeCard(
+                            key: ValueKey('continue_${book.id}'),
+                            book: book,
+                            isEInk: isEInk,
+                          ),
                         ),
                       );
                     },
@@ -478,7 +512,7 @@ class _LibraryViewState extends State<_LibraryView> {
               ],
             ),
           ),
-        _buildBooksSliver(context, state, controller, displayedBooks),
+        _buildBooksSliver(context, state, controller, displayedBooks, isEInk: isEInk),
       ],
     );
   }
@@ -531,14 +565,17 @@ class _LibraryViewState extends State<_LibraryView> {
           ),
         SliverPadding(
           padding: const EdgeInsets.fromLTRB(12, 16, 12, 28),
-          sliver: SliverMasonryGrid.count(
-            crossAxisCount: 2,
-            mainAxisSpacing: 10,
-            crossAxisSpacing: 10,
-            childCount: 6,
-            itemBuilder: (context, index) {
-              return _buildBookCardSkeleton(theme, index);
-            },
+          sliver: SliverGrid(
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              mainAxisSpacing: 10,
+              crossAxisSpacing: 10,
+              mainAxisExtent: 270,
+            ),
+            delegate: SliverChildBuilderDelegate(
+              (context, index) => _buildBookCardSkeleton(theme, index),
+              childCount: 6,
+            ),
           ),
         ),
       ],
@@ -601,11 +638,28 @@ class _LibraryViewState extends State<_LibraryView> {
   }
 
 
-  Widget _buildSortFilterBar(BuildContext context, LibraryState state, LibraryController controller) {
+  Widget _buildSortFilterBar(
+    BuildContext context,
+    LibraryState state,
+    LibraryController controller, {
+    required int displayedBookCount,
+    required bool isEInk,
+  }) {
     final theme = Theme.of(context);
-    final currentTheme = context.watch<AppTheme>();
-    final isEInk = currentTheme == AppTheme.eInk;
-    
+    final pillStyle = isEInk
+        ? (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+            fontWeight: FontWeight.w700,
+            color: const Color(0xFF1A1A18),
+            fontSize: 13,
+          )
+        : theme.textTheme.bodyMedium?.copyWith(
+            fontWeight: FontWeight.w600,
+            color: theme.colorScheme.onSurface,
+          );
+    final pillBorderColor = isEInk
+        ? const Color(0xFF1A1A18)
+        : theme.colorScheme.outlineVariant.withValues(alpha: 0.3);
+
     // Check if any filters are active
     final hasActiveFilters = state.selectedFormats.isNotEmpty ||
         state.filterNoAuthor ||
@@ -624,58 +678,80 @@ class _LibraryViewState extends State<_LibraryView> {
                 padding: EdgeInsets.only(right: isEInk ? 6 : 0),
                 child: Row(
                   children: [
-                    // Sort Trigger
-                    InkWell(
-                      onTap: () => _showSortBottomSheet(context, state, controller),
-                      borderRadius: BorderRadius.circular(isEInk ? 2 : 20),
-                      child: Container(
-                        padding: EdgeInsets.symmetric(horizontal: isEInk ? 8 : 12, vertical: isEInk ? 5 : 6),
-                        decoration: BoxDecoration(
-                          color: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.surfaceContainerLow,
-                          borderRadius: BorderRadius.circular(isEInk ? 2 : 20),
-                          border: Border.all(
-                            color: isEInk
-                                ? const Color(0xFF1A1A18)
-                                : theme.colorScheme.outlineVariant.withValues(alpha: 0.3),
-                            width: 1.0,
+                    // Split Sort Trigger: label opens sheet, arrow toggles direction in one tap
+                    Container(
+                      decoration: BoxDecoration(
+                        color: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(isEInk ? 2 : 20),
+                        border: Border.all(color: pillBorderColor, width: 1.0),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          InkWell(
+                            onTap: () => _showSortBottomSheet(context, controller),
+                            borderRadius: BorderRadius.horizontal(
+                              left: Radius.circular(isEInk ? 2 : 20),
+                            ),
+                            child: Padding(
+                              padding: EdgeInsets.fromLTRB(
+                                isEInk ? 8 : 12,
+                                isEInk ? 5 : 6,
+                                isEInk ? 6 : 8,
+                                isEInk ? 5 : 6,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.sort,
+                                    size: 16,
+                                    color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary,
+                                  ),
+                                  SizedBox(width: isEInk ? 4 : 6),
+                                  Text(_getSortLabel(state.sortBy), style: pillStyle),
+                                ],
+                              ),
+                            ),
                           ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.sort,
-                              size: 16,
-                              color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary,
+                          Container(
+                            width: 1,
+                            height: 18,
+                            color: pillBorderColor,
+                          ),
+                          Tooltip(
+                            message: state.sortOrder == SortOrder.ascending
+                                ? 'Ascending (tap to reverse)'
+                                : 'Descending (tap to reverse)',
+                            child: InkWell(
+                              key: const ValueKey('sort_direction_quick_toggle'),
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                controller.toggleSortOrder();
+                              },
+                              borderRadius: BorderRadius.horizontal(
+                                right: Radius.circular(isEInk ? 2 : 20),
+                              ),
+                              child: Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: isEInk ? 7 : 8,
+                                  vertical: isEInk ? 6 : 7,
+                                ),
+                                child: Icon(
+                                  state.sortOrder == SortOrder.ascending
+                                      ? Icons.arrow_upward
+                                      : Icons.arrow_downward,
+                                  size: 14,
+                                  color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary,
+                                ),
+                              ),
                             ),
-                            SizedBox(width: isEInk ? 4 : 6),
-                            Text(
-                              _getSortLabel(state.sortBy),
-                              style: isEInk
-                                  ? GoogleFonts.robotoSlab(
-                                      fontWeight: FontWeight.w700,
-                                      color: const Color(0xFF1A1A18),
-                                      fontSize: 13,
-                                    )
-                                  : theme.textTheme.bodyMedium?.copyWith(
-                                      fontWeight: FontWeight.w600,
-                                      color: theme.colorScheme.onSurface,
-                                    ),
-                            ),
-                            SizedBox(width: isEInk ? 3 : 4),
-                            Icon(
-                              state.sortOrder == SortOrder.ascending 
-                                  ? Icons.arrow_upward 
-                                  : Icons.arrow_downward,
-                              size: 12,
-                              color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary,
-                            ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                     SizedBox(width: isEInk ? 6 : 8),
-                    // Filter Trigger (Matches Photo Modal launcher)
+                    // Filter Trigger
                     InkWell(
                       onTap: () => _showFilterDialog(context, state, controller),
                       borderRadius: BorderRadius.circular(isEInk ? 2 : 20),
@@ -684,15 +760,15 @@ class _LibraryViewState extends State<_LibraryView> {
                         decoration: BoxDecoration(
                           color: isEInk
                               ? const Color(0xFFEAE6DF)
-                              : (hasActiveFilters 
-                                  ? theme.colorScheme.primary.withValues(alpha: 0.15) 
+                              : (hasActiveFilters
+                                  ? theme.colorScheme.primary.withValues(alpha: 0.15)
                                   : theme.colorScheme.surfaceContainerLow),
                           borderRadius: BorderRadius.circular(isEInk ? 2 : 20),
                           border: Border.all(
                             color: isEInk
                                 ? const Color(0xFF1A1A18)
-                                : (hasActiveFilters 
-                                    ? theme.colorScheme.primary 
+                                : (hasActiveFilters
+                                    ? theme.colorScheme.primary
                                     : theme.colorScheme.outlineVariant.withValues(alpha: 0.3)),
                             width: 1.0,
                           ),
@@ -711,11 +787,7 @@ class _LibraryViewState extends State<_LibraryView> {
                             Text(
                               'Filter',
                               style: isEInk
-                                  ? GoogleFonts.robotoSlab(
-                                      fontWeight: FontWeight.w700,
-                                      color: const Color(0xFF1A1A18),
-                                      fontSize: 13,
-                                    )
+                                  ? pillStyle
                                   : theme.textTheme.bodyMedium?.copyWith(
                                       fontWeight: FontWeight.w600,
                                       color: hasActiveFilters ? theme.colorScheme.primary : theme.colorScheme.onSurface,
@@ -747,19 +819,14 @@ class _LibraryViewState extends State<_LibraryView> {
                     SizedBox(width: isEInk ? 6 : 8),
                     // View Trigger
                     InkWell(
-                      onTap: () => _showViewModeBottomSheet(context, state, controller),
+                      onTap: () => _showViewModeBottomSheet(context, controller),
                       borderRadius: BorderRadius.circular(isEInk ? 2 : 20),
                       child: Container(
                         padding: EdgeInsets.symmetric(horizontal: isEInk ? 8 : 12, vertical: isEInk ? 5 : 6),
                         decoration: BoxDecoration(
                           color: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.surfaceContainerLow,
                           borderRadius: BorderRadius.circular(isEInk ? 2 : 20),
-                          border: Border.all(
-                            color: isEInk
-                                ? const Color(0xFF1A1A18)
-                                : theme.colorScheme.outlineVariant.withValues(alpha: 0.3),
-                            width: 1.0,
-                          ),
+                          border: Border.all(color: pillBorderColor, width: 1.0),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -770,19 +837,7 @@ class _LibraryViewState extends State<_LibraryView> {
                               color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary,
                             ),
                             SizedBox(width: isEInk ? 4 : 6),
-                            Text(
-                              'View',
-                              style: isEInk
-                                  ? GoogleFonts.robotoSlab(
-                                      fontWeight: FontWeight.w700,
-                                      color: const Color(0xFF1A1A18),
-                                      fontSize: 13,
-                                    )
-                                  : theme.textTheme.bodyMedium?.copyWith(
-                                      fontWeight: FontWeight.w600,
-                                      color: theme.colorScheme.onSurface,
-                                    ),
-                            ),
+                            Text('View', style: pillStyle),
                           ],
                         ),
                       ),
@@ -794,9 +849,9 @@ class _LibraryViewState extends State<_LibraryView> {
           ),
           SizedBox(width: isEInk ? 6 : 8),
           Text(
-            '${state.filteredBooks.length} books',
+            '$displayedBookCount books',
             style: isEInk
-                ? GoogleFonts.robotoSlab(
+                ? (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
                     color: const Color(0xFF3D3C38),
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -1206,7 +1261,7 @@ class _LibraryViewState extends State<_LibraryView> {
     );
   }
 
-  void _showSortBottomSheet(BuildContext context, LibraryState state, LibraryController controller) {
+  void _showSortBottomSheet(BuildContext context, LibraryController controller) {
     final theme = Theme.of(context);
     final currentTheme = context.read<AppTheme>();
     final isEInk = currentTheme == AppTheme.eInk;
@@ -1227,8 +1282,10 @@ class _LibraryViewState extends State<_LibraryView> {
               borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
             ),
       builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setModalState) {
+        return StateNotifierBuilder<LibraryState>(
+          stateNotifier: controller,
+          builder: (ctx, liveState, _) {
+            final isAscending = liveState.sortOrder == SortOrder.ascending;
             return SafeArea(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1249,7 +1306,7 @@ class _LibraryViewState extends State<_LibraryView> {
                         Text(
                           'Sort by',
                           style: isEInk
-                              ? GoogleFonts.robotoSlab(
+                              ? (theme.textTheme.titleMedium ?? const TextStyle()).copyWith(
                                   fontWeight: FontWeight.w700,
                                   fontSize: 18,
                                   color: const Color(0xFF1A1A18),
@@ -1261,13 +1318,10 @@ class _LibraryViewState extends State<_LibraryView> {
                         ),
                         if (isEInk)
                           InkWell(
+                            key: const ValueKey('sort_sheet_direction_toggle'),
                             onTap: () {
                               HapticFeedback.selectionClick();
-                              final nextOrder = state.sortOrder == SortOrder.ascending
-                                  ? SortOrder.descending
-                                  : SortOrder.ascending;
-                              controller.setSortOrder(nextOrder);
-                              setModalState(() {});
+                              controller.toggleSortOrder();
                             },
                             borderRadius: BorderRadius.circular(2),
                             child: Container(
@@ -1281,14 +1335,14 @@ class _LibraryViewState extends State<_LibraryView> {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Icon(
-                                    state.sortOrder == SortOrder.ascending ? Icons.arrow_upward : Icons.arrow_downward,
+                                    isAscending ? Icons.arrow_upward : Icons.arrow_downward,
                                     size: 14,
                                     color: const Color(0xFF1A1A18),
                                   ),
                                   const SizedBox(width: 4),
                                   Text(
-                                    state.sortOrder == SortOrder.ascending ? 'Ascending' : 'Descending',
-                                    style: GoogleFonts.robotoSlab(
+                                    isAscending ? 'Ascending' : 'Descending',
+                                    style: (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
                                       fontWeight: FontWeight.w700,
                                       fontSize: 12,
                                       color: const Color(0xFF1A1A18),
@@ -1300,23 +1354,18 @@ class _LibraryViewState extends State<_LibraryView> {
                           )
                         else
                           TextButton.icon(
+                            key: const ValueKey('sort_sheet_direction_toggle'),
                             icon: Icon(
-                              state.sortOrder == SortOrder.ascending 
-                                  ? Icons.arrow_upward 
-                                  : Icons.arrow_downward,
+                              isAscending ? Icons.arrow_upward : Icons.arrow_downward,
                               size: 16,
                             ),
                             label: Text(
-                              state.sortOrder == SortOrder.ascending ? 'Ascending' : 'Descending',
+                              isAscending ? 'Ascending' : 'Descending',
                               style: const TextStyle(fontWeight: FontWeight.bold),
                             ),
                             onPressed: () {
                               HapticFeedback.selectionClick();
-                              final nextOrder = state.sortOrder == SortOrder.ascending
-                                  ? SortOrder.descending
-                                  : SortOrder.ascending;
-                              controller.setSortOrder(nextOrder);
-                              setModalState(() {});
+                              controller.toggleSortOrder();
                             },
                           ),
                       ],
@@ -1328,25 +1377,37 @@ class _LibraryViewState extends State<_LibraryView> {
                       shrinkWrap: true,
                       physics: isEInk ? const ClampingScrollPhysics() : const NeverScrollableScrollPhysics(),
                       children: SortType.values.map((type) {
-                        final isSelected = state.sortBy == type;
+                        final isSelected = liveState.sortBy == type;
+                        void handleTap() {
+                          HapticFeedback.selectionClick();
+                          if (isSelected) {
+                            controller.toggleSortOrder();
+                          } else {
+                            controller.setSortBy(
+                              type,
+                              order: defaultSortOrderFor(type),
+                            );
+                            Navigator.pop(ctx);
+                          }
+                        }
+
                         if (isEInk) {
                           return _KindleSheetOptionRow(
                             icon: _getSortIcon(type),
                             label: _getSortLabel(type),
                             isSelected: isSelected,
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              controller.setSortBy(type);
-                              Navigator.pop(ctx);
-                            },
+                            trailingIcon: isAscending
+                                ? Icons.arrow_upward
+                                : Icons.arrow_downward,
+                            onTap: handleTap,
                           );
                         }
                         return ListTile(
                           leading: Container(
                             padding: const EdgeInsets.all(8),
                             decoration: BoxDecoration(
-                              color: isSelected 
-                                  ? theme.colorScheme.primary.withValues(alpha: 0.15) 
+                              color: isSelected
+                                  ? theme.colorScheme.primary.withValues(alpha: 0.15)
                                   : theme.colorScheme.surfaceContainer,
                               borderRadius: BorderRadius.circular(10),
                             ),
@@ -1363,14 +1424,14 @@ class _LibraryViewState extends State<_LibraryView> {
                               color: isSelected ? theme.colorScheme.primary : theme.colorScheme.onSurface,
                             ),
                           ),
-                          trailing: isSelected 
-                              ? Icon(Icons.check_circle, color: theme.colorScheme.primary, size: 20) 
+                          trailing: isSelected
+                              ? Icon(
+                                  isAscending ? Icons.arrow_upward : Icons.arrow_downward,
+                                  color: theme.colorScheme.primary,
+                                  size: 20,
+                                )
                               : null,
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            controller.setSortBy(type);
-                            Navigator.pop(ctx);
-                          },
+                          onTap: handleTap,
                         );
                       }).toList(),
                     ),
@@ -1419,9 +1480,10 @@ class _LibraryViewState extends State<_LibraryView> {
     }
   }
 
-  void _showViewModeBottomSheet(BuildContext context, LibraryState state, LibraryController controller) {
+  void _showViewModeBottomSheet(BuildContext context, LibraryController controller) {
     final theme = Theme.of(context);
     final currentTheme = context.read<AppTheme>();
+    final dimensionConfig = context.read<DimensionState>().config;
     final isEInk = currentTheme == AppTheme.eInk;
 
     showModalBottomSheet(
@@ -1440,241 +1502,261 @@ class _LibraryViewState extends State<_LibraryView> {
               borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
             ),
       builder: (ctx) {
-        return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                padding: EdgeInsets.fromLTRB(isEInk ? 16 : 20, isEInk ? 12 : 4, isEInk ? 16 : 12, isEInk ? 12 : 8),
-                decoration: isEInk
-                    ? const BoxDecoration(
-                        color: Color(0xFFEAE6DF),
-                        border: Border(
-                          bottom: BorderSide(color: Color(0xFF1A1A18), width: 1.5),
-                        ),
-                      )
-                    : null,
-                child: Row(
-                  children: [
-                    Text(
-                      'View',
-                      style: isEInk
-                          ? GoogleFonts.robotoSlab(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 18,
-                              color: const Color(0xFF1A1A18),
-                            )
-                          : theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w800,
-                              fontSize: 18,
+        return StateNotifierBuilder<LibraryState>(
+          stateNotifier: controller,
+          builder: (ctx, liveState, _) {
+            return SafeArea(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: EdgeInsets.fromLTRB(isEInk ? 16 : 20, isEInk ? 12 : 4, isEInk ? 16 : 12, isEInk ? 12 : 8),
+                    decoration: isEInk
+                        ? const BoxDecoration(
+                            color: Color(0xFFEAE6DF),
+                            border: Border(
+                              bottom: BorderSide(color: Color(0xFF1A1A18), width: 1.5),
                             ),
+                          )
+                        : null,
+                    child: Row(
+                      children: [
+                        Text(
+                          'View',
+                          style: isEInk
+                              ? (theme.textTheme.titleMedium ?? const TextStyle()).copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 18,
+                                  color: const Color(0xFF1A1A18),
+                                )
+                              : theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 18,
+                                ),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
+                  ),
+                  if (!isEInk) const Divider(height: 1),
+                  Flexible(
+                    child: ListView(
+                      shrinkWrap: true,
+                      physics: isEInk ? const ClampingScrollPhysics() : null,
+                      children: BookViewMode.values.map((mode) {
+                        final isSelected = liveState.viewMode == mode;
+                        final label = mode.labelForDimension(dimensionConfig);
+                        if (isEInk) {
+                          return _KindleSheetOptionRow(
+                            icon: mode.icon,
+                            label: label,
+                            isSelected: isSelected,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              controller.setViewMode(mode);
+                              Navigator.pop(ctx);
+                            },
+                          );
+                        }
+                        return ListTile(
+                          leading: Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: isSelected
+                                  ? theme.colorScheme.primary.withValues(alpha: 0.15)
+                                  : theme.colorScheme.surfaceContainer,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Icon(
+                              mode.icon,
+                              size: 18,
+                              color: isSelected ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                          title: Text(
+                            label,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                              color: isSelected ? theme.colorScheme.primary : theme.colorScheme.onSurface,
+                            ),
+                          ),
+                          trailing: isSelected
+                              ? Icon(Icons.check_circle, color: theme.colorScheme.primary, size: 20)
+                              : null,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            controller.setViewMode(mode);
+                            Navigator.pop(ctx);
+                          },
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                  SizedBox(height: isEInk ? 8 : 12),
+                ],
               ),
-              if (!isEInk) const Divider(height: 1),
-              Flexible(
-                child: ListView(
-                  shrinkWrap: true,
-                  physics: isEInk ? const ClampingScrollPhysics() : null,
-                  children: BookViewMode.values.map((mode) {
-                    final isSelected = state.viewMode == mode;
-                    if (isEInk) {
-                      return _KindleSheetOptionRow(
-                        icon: mode.icon,
-                        label: mode.label,
-                        isSelected: isSelected,
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          controller.setViewMode(mode);
-                          Navigator.pop(ctx);
-                        },
-                      );
-                    }
-                    return ListTile(
-                      leading: Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: isSelected 
-                              ? theme.colorScheme.primary.withValues(alpha: 0.15) 
-                              : theme.colorScheme.surfaceContainer,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Icon(
-                          mode.icon,
-                          size: 18,
-                          color: isSelected ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      title: Text(
-                        mode.label,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                          color: isSelected ? theme.colorScheme.primary : theme.colorScheme.onSurface,
-                        ),
-                      ),
-                      trailing: isSelected 
-                          ? Icon(Icons.check_circle, color: theme.colorScheme.primary, size: 20) 
-                          : null,
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        controller.setViewMode(mode);
-                        Navigator.pop(ctx);
-                      },
-                    );
-                  }).toList(),
-                ),
-              ),
-              SizedBox(height: isEInk ? 8 : 12),
-            ],
-          ),
+            );
+          },
         );
       },
     );
   }
 
-  Widget _buildBooksSliver(BuildContext context, LibraryState state, LibraryController controller, List<Book> displayedBooks) {
-    final dimensionState = context.watch<DimensionState>();
-    final config = dimensionState.config;
-
-    // Specialized dimension presentation when in default largeIcons mode
-    if (state.viewMode == BookViewMode.largeIcons) {
-      if (config.cardStyle == DimensionCardStyle.terminalTelemetry) {
-        return DimensionBookView(
-          books: displayedBooks,
-          config: config,
-          splitPendingBook: state.splitPendingBook,
-          onTap: (book) => BookItemActionHandler.handleTap(context, book, controller),
-          onLongPress: (book) => BookItemActionHandler.handleLongPress(context, book, controller),
-        );
-      }
-      if (config.cardStyle == DimensionCardStyle.bentoShowcase) {
-        return DimensionBookView(
-          books: displayedBooks,
-          config: config,
-          splitPendingBook: state.splitPendingBook,
-          onTap: (book) => BookItemActionHandler.handleTap(context, book, controller),
-          onLongPress: (book) => BookItemActionHandler.handleLongPress(context, book, controller),
-        );
-      }
-      if (config.cardStyle == DimensionCardStyle.indexSpines) {
-        return DimensionBookView(
-          books: displayedBooks,
-          config: config,
-          splitPendingBook: state.splitPendingBook,
-          onTap: (book) => BookItemActionHandler.handleTap(context, book, controller),
-          onLongPress: (book) => BookItemActionHandler.handleLongPress(context, book, controller),
-        );
-      }
-      if (config.cardStyle == DimensionCardStyle.compactList) {
-        return DimensionBookView(
-          books: displayedBooks,
-          config: config,
-          splitPendingBook: state.splitPendingBook,
-          onTap: (book) => BookItemActionHandler.handleTap(context, book, controller),
-          onLongPress: (book) => BookItemActionHandler.handleLongPress(context, book, controller),
-        );
-      }
-    }
+  Widget _buildBooksSliver(
+    BuildContext context,
+    LibraryState state,
+    LibraryController controller,
+    List<Book> displayedBooks, {
+    required bool isEInk,
+  }) {
+    final dimensionConfig = context.watch<DimensionState>().config;
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    final textHeadroom = ((textScale - 1.0).clamp(0.0, 1.0) * 60).ceilToDouble();
 
     switch (state.viewMode) {
+      case BookViewMode.themeDefault:
+        return DimensionBookView(
+          books: displayedBooks,
+          config: dimensionConfig,
+          splitPendingBook: state.splitPendingBook,
+          isEInk: isEInk,
+          onTap: (book) => BookItemActionHandler.handleTap(context, book, controller),
+          onLongPress: (book) => BookItemActionHandler.handleLongPress(context, book, controller),
+          onMorePressed: (book) => BookItemActionHandler.showBookOptionsMenu(context, book, controller),
+        );
       case BookViewMode.extraLargeIcons:
-        return SliverPadding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
-          sliver: SliverGrid(
-            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 380,
-              mainAxisSpacing: 16,
-              crossAxisSpacing: 16,
-              mainAxisExtent: 395,
-            ),
-            delegate: SliverChildBuilderDelegate(
-              (context, index) => BookExtraLargeCard(
-                key: ValueKey(displayedBooks[index].id),
-                book: displayedBooks[index],
+        return SliverLayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.crossAxisExtent;
+            final crossAxisCount = width > 900 ? 3 : (width >= 600 ? 2 : 1);
+            return SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+              sliver: SliverGrid(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: crossAxisCount,
+                  mainAxisSpacing: 16,
+                  crossAxisSpacing: 16,
+                  mainAxisExtent: 415 + textHeadroom,
+                ),
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) => BookExtraLargeCard(
+                    key: ValueKey(displayedBooks[index].id),
+                    book: displayedBooks[index],
+                    isEInk: isEInk,
+                  ),
+                  childCount: displayedBooks.length,
+                ),
               ),
-              childCount: displayedBooks.length,
-            ),
-          ),
+            );
+          },
         );
       case BookViewMode.largeIcons:
-        return SliverPadding(
-          padding: const EdgeInsets.fromLTRB(12, 16, 12, 28),
-          sliver: SliverMasonryGrid.count(
-            crossAxisCount: 2,
-            mainAxisSpacing: 10,
-            crossAxisSpacing: 10,
-            childCount: displayedBooks.length,
-            itemBuilder: (context, index) {
-              return BookLargeCard(
-                key: ValueKey(displayedBooks[index].id),
-                book: displayedBooks[index],
-              );
-            },
-          ),
+        return SliverLayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.crossAxisExtent;
+            final crossAxisCount = width > 900 ? 4 : (width >= 600 ? 3 : 2);
+            return SliverPadding(
+              padding: const EdgeInsets.fromLTRB(12, 16, 12, 28),
+              sliver: SliverGrid(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: crossAxisCount,
+                  mainAxisSpacing: 10,
+                  crossAxisSpacing: 10,
+                  mainAxisExtent: 315 + textHeadroom,
+                ),
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) => BookLargeCard(
+                    key: ValueKey(displayedBooks[index].id),
+                    book: displayedBooks[index],
+                    isEInk: isEInk,
+                  ),
+                  childCount: displayedBooks.length,
+                ),
+              ),
+            );
+          },
         );
       case BookViewMode.mediumIcons:
-        return SliverPadding(
-          padding: const EdgeInsets.fromLTRB(12, 16, 12, 28),
-          sliver: SliverGrid(
-            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 140,
-              mainAxisSpacing: 10,
-              crossAxisSpacing: 10,
-              mainAxisExtent: 225,
-            ),
-            delegate: SliverChildBuilderDelegate(
-              (context, index) => BookMediumCard(
-                key: ValueKey(displayedBooks[index].id),
-                book: displayedBooks[index],
+        return SliverLayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.crossAxisExtent;
+            final crossAxisCount = width >= 600 ? 5 : 3;
+            return SliverPadding(
+              padding: const EdgeInsets.fromLTRB(12, 16, 12, 28),
+              sliver: SliverGrid(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: crossAxisCount,
+                  mainAxisSpacing: 10,
+                  crossAxisSpacing: 10,
+                  mainAxisExtent: 236 + (textHeadroom * 0.75).ceilToDouble(),
+                ),
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) => BookMediumCard(
+                    key: ValueKey(displayedBooks[index].id),
+                    book: displayedBooks[index],
+                    isEInk: isEInk,
+                  ),
+                  childCount: displayedBooks.length,
+                ),
               ),
-              childCount: displayedBooks.length,
-            ),
-          ),
+            );
+          },
         );
       case BookViewMode.smallIcons:
-        return SliverPadding(
-          padding: const EdgeInsets.fromLTRB(10, 16, 10, 28),
-          sliver: SliverGrid(
-            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 95,
-              mainAxisSpacing: 8,
-              crossAxisSpacing: 8,
-              mainAxisExtent: 125,
-            ),
-            delegate: SliverChildBuilderDelegate(
-              (context, index) => BookSmallCard(
-                key: ValueKey(displayedBooks[index].id),
-                book: displayedBooks[index],
+        return SliverLayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.crossAxisExtent;
+            final crossAxisCount = width > 900 ? 7 : (width >= 600 ? 6 : 4);
+            return SliverPadding(
+              padding: const EdgeInsets.fromLTRB(10, 16, 10, 28),
+              sliver: SliverGrid(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: crossAxisCount,
+                  mainAxisSpacing: 8,
+                  crossAxisSpacing: 8,
+                  mainAxisExtent: 132 + (textHeadroom * 0.4).ceilToDouble(),
+                ),
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) => BookSmallCard(
+                    key: ValueKey(displayedBooks[index].id),
+                    book: displayedBooks[index],
+                    isEInk: isEInk,
+                  ),
+                  childCount: displayedBooks.length,
+                ),
               ),
-              childCount: displayedBooks.length,
-            ),
-          ),
+            );
+          },
         );
       case BookViewMode.list:
         return SliverPadding(
           padding: const EdgeInsets.fromLTRB(0, 10, 0, 28),
-          sliver: SliverList(
+          sliver: SliverFixedExtentList(
+            itemExtent: 72 + (textHeadroom * 0.4).ceilToDouble(),
             delegate: SliverChildBuilderDelegate(
               (context, index) => BookListItem(
                 key: ValueKey(displayedBooks[index].id),
                 book: displayedBooks[index],
+                isEInk: isEInk,
               ),
               childCount: displayedBooks.length,
             ),
           ),
         );
       case BookViewMode.details:
+        final now = DateTime.now();
         return SliverMainAxisGroup(
           slivers: [
-            const SliverToBoxAdapter(child: BookDetailsHeader()),
+            SliverToBoxAdapter(child: BookDetailsHeader(isEInk: isEInk)),
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(0, 4, 0, 28),
-              sliver: SliverList(
+              sliver: SliverFixedExtentList(
+                itemExtent: 58 + (textHeadroom * 0.35).ceilToDouble(),
                 delegate: SliverChildBuilderDelegate(
                   (context, index) => BookDetailsItem(
                     key: ValueKey(displayedBooks[index].id),
                     book: displayedBooks[index],
+                    isEInk: isEInk,
+                    now: now,
                   ),
                   childCount: displayedBooks.length,
                 ),
@@ -1683,25 +1765,32 @@ class _LibraryViewState extends State<_LibraryView> {
           ],
         );
       case BookViewMode.tiles:
-        return SliverPadding(
-          padding: const EdgeInsets.fromLTRB(12, 16, 12, 28),
-          sliver: SliverGrid(
-            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 360,
-              mainAxisSpacing: 8,
-              crossAxisSpacing: 8,
-              mainAxisExtent: 80,
-            ),
-            delegate: SliverChildBuilderDelegate(
-              (context, index) => BookTileItem(
-                key: ValueKey(displayedBooks[index].id),
-                book: displayedBooks[index],
+        return SliverLayoutBuilder(
+          builder: (context, constraints) {
+            final crossAxisCount = constraints.crossAxisExtent >= 600 ? 2 : 1;
+            return SliverPadding(
+              padding: const EdgeInsets.fromLTRB(12, 16, 12, 28),
+              sliver: SliverGrid(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: crossAxisCount,
+                  mainAxisSpacing: 8,
+                  crossAxisSpacing: 8,
+                  mainAxisExtent: 102 + (textHeadroom * 0.7).ceilToDouble(),
+                ),
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) => BookTileItem(
+                    key: ValueKey(displayedBooks[index].id),
+                    book: displayedBooks[index],
+                    isEInk: isEInk,
+                  ),
+                  childCount: displayedBooks.length,
+                ),
               ),
-              childCount: displayedBooks.length,
-            ),
-          ),
+            );
+          },
         );
       case BookViewMode.content:
+        final now = DateTime.now();
         return SliverPadding(
           padding: const EdgeInsets.fromLTRB(0, 10, 0, 28),
           sliver: SliverList(
@@ -1709,6 +1798,8 @@ class _LibraryViewState extends State<_LibraryView> {
               (context, index) => BookContentItem(
                 key: ValueKey(displayedBooks[index].id),
                 book: displayedBooks[index],
+                isEInk: isEInk,
+                now: now,
               ),
               childCount: displayedBooks.length,
             ),
@@ -2058,12 +2149,14 @@ class _KindleSheetOptionRow extends StatefulWidget {
   final IconData icon;
   final String label;
   final bool isSelected;
+  final IconData? trailingIcon;
   final VoidCallback onTap;
 
   const _KindleSheetOptionRow({
     required this.icon,
     required this.label,
     required this.isSelected,
+    this.trailingIcon,
     required this.onTap,
   });
 
@@ -2140,7 +2233,7 @@ class _KindleSheetOptionRowState extends State<_KindleSheetOptionRow> {
                     ),
                   ),
                   child: Icon(
-                    Icons.check,
+                    widget.trailingIcon ?? Icons.check,
                     size: 15,
                     color: invert ? const Color(0xFF1A1A18) : const Color(0xFFEAE6DF),
                   ),

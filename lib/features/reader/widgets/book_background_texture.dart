@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/constants/book_textures.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 
 /// Renders authentic physical book page background textures, lighting,
@@ -54,6 +55,10 @@ class RealBookBackground extends StatelessWidget {
             ),
           ),
         ),
+        if (isEInk)
+          const IgnorePointer(
+            child: EInkPaperNoiseOverlay(),
+          ),
         RepaintBoundary(
           child: child,
         ),

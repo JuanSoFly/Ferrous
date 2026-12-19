@@ -91,7 +91,8 @@ class FerrousTableExtension extends HtmlExtension {
         ),
         elementId: context.id,
         elementClasses: context.classes.toList(),
-        children: const [],
+        // Mutable empty list: flutter_html's WhitespaceProcessing calls removeWhere on children.
+        children: <StyledElement>[],
         node: context.node,
       );
     }
@@ -109,18 +110,27 @@ class FerrousTableExtension extends HtmlExtension {
     }
 
     return WidgetSpan(
-      child: FerrousTableWidget(
-        tableElement: element,
-        themeConfig: themeConfig,
-        fontData: fontData,
-        boldFontData: boldFontData,
-        tokens: tokens,
-        linkColor: linkColor,
-        onLinkTap: onLinkTap,
-        cellExtensionsBuilder: cellExtensionsBuilder,
-        isInsideNestedTable: isInsideNestedTable,
-        forFullView: forFullView,
-        nestingDepth: nestingDepth,
+      child: CssBoxWidget(
+        key: AnchorKey.of(context.parser.key, context.styledElement),
+        style: Style(
+          display: Display.block,
+          margin: Margins.zero,
+          padding: HtmlPaddings.zero,
+        ),
+        shrinkWrap: context.parser.shrinkWrap,
+        child: FerrousTableWidget(
+          tableElement: element,
+          themeConfig: themeConfig,
+          fontData: fontData,
+          boldFontData: boldFontData,
+          tokens: tokens,
+          linkColor: linkColor,
+          onLinkTap: onLinkTap,
+          cellExtensionsBuilder: cellExtensionsBuilder,
+          isInsideNestedTable: isInsideNestedTable,
+          forFullView: forFullView,
+          nestingDepth: nestingDepth,
+        ),
       ),
     );
   }

@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_html/flutter_html.dart';
 import 'package:ferrous/features/reader/widgets/ferrous_table_extension.dart';
@@ -34,10 +35,14 @@ import 'package:ferrous/features/reader/controllers/reader_selection_controller.
 import 'package:ferrous/features/reader/widgets/reader_selection_menu_builder.dart';
 import 'package:ferrous/data/services/tts_coordinator.dart';
 import 'package:ferrous/data/services/tts_service.dart';
+import 'package:ferrous/features/reader/controllers/chapter_search_controller.dart';
 import 'package:ferrous/features/reader/controllers/html_tts_controller.dart';
+import 'package:ferrous/features/reader/html_search_highlight_helper.dart';
 import 'package:ferrous/features/reader/models/reader_host_context.dart';
+import 'package:ferrous/features/reader/search_highlight_extension.dart';
 import 'package:ferrous/features/reader/tts_highlight_extension.dart';
 import 'package:ferrous/features/reader/tts_controls_sheet.dart';
+import 'package:ferrous/features/reader/widgets/reader_find_bar.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 import 'package:ferrous/core/utils/reader_font_helper.dart';
 import 'package:ferrous/core/constants/book_textures.dart';
@@ -171,6 +176,11 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
   late final TtsService _ttsService;
   late final HtmlTtsController _ttsController;
 
+  // Find in document
+  late final ChapterSearchController _searchController;
+  int _lastSearchNavRevision = -1;
+  final Map<int, BuildContext> _mountedChunkContexts = {};
+
   /// Override to provide reader-specific configuration.
   HtmlReaderConfig get config;
 
@@ -187,6 +197,8 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
       manageSystemUi: _hostData.manageSystemUi,
     );
     _selectionController = ReaderSelectionController();
+    _searchController = ChapterSearchController()
+      ..addListener(_onSearchNavigationChanged);
     _readingMode = widget.book.readingMode;
     _lastScrollPosition = widget.book.scrollPosition;
     _chromeController.addListener(_onChromeChanged);
@@ -237,6 +249,8 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
 
   @override
   void dispose() {
+    _searchController.removeListener(_onSearchNavigationChanged);
+    _searchController.dispose();
     _selectionController.dispose();
     _themeRepository?.removeListener(_onThemeChanged);
     _cleanupTempFile();
@@ -252,6 +266,158 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
 
   void _onChromeChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _openFindBar() {
+    _selectionController.clearSelection();
+    _ttsController.setTtsControlsVisible(false);
+    _chromeController.setShowChrome(false);
+    _searchController.open(chapterIndex: 0);
+  }
+
+  void _handleSearchQueryChanged(String query, {bool immediate = false}) {
+    final currentOffset = (_scrollController.hasClients &&
+            _scrollController.position.maxScrollExtent > 0 &&
+            _plainText.isNotEmpty)
+        ? ((_scrollController.offset / _scrollController.position.maxScrollExtent)
+                .clamp(0.0, 1.0) *
+            _plainText.length)
+            .round()
+        : 0;
+    _searchController.updateQuery(
+      query,
+      chapterIndex: 0,
+      plainText: _plainText,
+      chunkOffsets: _chunkStartOffsets,
+      currentOffset: currentOffset,
+      immediate: immediate,
+    );
+  }
+
+  double? _scrollOffsetForChunk(int chunkIdx, {bool bottom = false}) {
+    final ctx = _mountedChunkContexts[chunkIdx];
+    if (ctx == null || !ctx.mounted) return null;
+    final ro = ctx.findRenderObject();
+    if (ro is! RenderBox || !ro.attached || !ro.hasSize) return null;
+    final viewport = RenderAbstractViewport.maybeOf(ro);
+    if (viewport == null) return null;
+    final top = viewport.getOffsetToReveal(ro, 0.0).offset;
+    return bottom ? top + ro.size.height : top;
+  }
+
+  double? _estimateRefinedScrollOffset(
+    SearchMatch match,
+    int totalLen,
+    double maxExtent,
+  ) {
+    if (_mountedChunkContexts.isEmpty || totalLen <= 0 || maxExtent <= 0) {
+      return null;
+    }
+    final mountedIndices = _mountedChunkContexts.keys.toList()..sort();
+    int? prevIdx;
+    int? nextIdx;
+    for (final idx in mountedIndices) {
+      if (idx == match.chunkIndex) {
+        final top = _scrollOffsetForChunk(idx);
+        final bottom = _scrollOffsetForChunk(idx, bottom: true);
+        if (top == null || bottom == null) return null;
+        final chunkStart =
+            idx < _chunkStartOffsets.length ? _chunkStartOffsets[idx] : 0;
+        final chunkEnd = idx + 1 < _chunkStartOffsets.length
+            ? _chunkStartOffsets[idx + 1]
+            : totalLen;
+        final span = (chunkEnd - chunkStart).clamp(1, totalLen);
+        final within = ((match.start - chunkStart) / span).clamp(0.0, 1.0);
+        return (top + (bottom - top) * within).clamp(0.0, maxExtent);
+      }
+      if (idx < match.chunkIndex) {
+        prevIdx = idx;
+      } else {
+        nextIdx ??= idx;
+      }
+    }
+
+    if (prevIdx != null && nextIdx != null) {
+      final prevBottom = _scrollOffsetForChunk(prevIdx, bottom: true);
+      final nextTop = _scrollOffsetForChunk(nextIdx);
+      final prevEnd = prevIdx + 1 < _chunkStartOffsets.length
+          ? _chunkStartOffsets[prevIdx + 1]
+          : 0;
+      final nextStart =
+          nextIdx < _chunkStartOffsets.length ? _chunkStartOffsets[nextIdx] : totalLen;
+      if (prevBottom != null && nextTop != null && nextStart > prevEnd) {
+        final frac =
+            ((match.start - prevEnd) / (nextStart - prevEnd)).clamp(0.0, 1.0);
+        return (prevBottom + (nextTop - prevBottom) * frac).clamp(0.0, maxExtent);
+      }
+    } else if (prevIdx != null) {
+      final prevBottom = _scrollOffsetForChunk(prevIdx, bottom: true);
+      final prevEnd = prevIdx + 1 < _chunkStartOffsets.length
+          ? _chunkStartOffsets[prevIdx + 1]
+          : 0;
+      if (prevBottom != null && totalLen > prevEnd) {
+        final frac =
+            ((match.start - prevEnd) / (totalLen - prevEnd)).clamp(0.0, 1.0);
+        return (prevBottom + (maxExtent - prevBottom) * frac)
+            .clamp(0.0, maxExtent);
+      }
+    } else if (nextIdx != null) {
+      final nextTop = _scrollOffsetForChunk(nextIdx);
+      final nextStart =
+          nextIdx < _chunkStartOffsets.length ? _chunkStartOffsets[nextIdx] : totalLen;
+      if (nextTop != null && nextStart > 0) {
+        final frac = (match.start / nextStart).clamp(0.0, 1.0);
+        return (nextTop * frac).clamp(0.0, maxExtent);
+      }
+    }
+    return null;
+  }
+
+  void _onSearchNavigationChanged() {
+    if (!mounted || !_searchController.isActive) return;
+    if (_searchController.navigationRevision == _lastSearchNavRevision) return;
+    final match = _searchController.activeMatch;
+    if (match == null) return;
+    final navRevision = _searchController.navigationRevision;
+    _lastSearchNavRevision = navRevision;
+
+    void converge(int remainingAttempts) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            !_searchController.isActive ||
+            _searchController.navigationRevision != navRevision) {
+          return;
+        }
+        if (_searchController.activeMatchKey.currentContext != null) {
+          _searchController.maybeEnsureActiveMatchVisible();
+          return;
+        }
+        if (remainingAttempts <= 0 ||
+            !_scrollController.hasClients ||
+            _plainText.isEmpty) {
+          return;
+        }
+        final pos = _scrollController.position;
+        final maxExtent = pos.maxScrollExtent;
+        if (maxExtent <= 0) return;
+
+        final refined = _estimateRefinedScrollOffset(
+          match,
+          _plainText.length,
+          maxExtent,
+        );
+        final fallback =
+            (match.start / _plainText.length).clamp(0.0, 1.0) * maxExtent;
+        final target = (refined ?? fallback).clamp(0.0, maxExtent);
+        if ((target - pos.pixels).abs() < 1.0 && remainingAttempts < 3) {
+          return;
+        }
+        _scrollController.jumpTo(target);
+        converge(remainingAttempts - 1);
+      });
+    }
+
+    converge(3);
   }
 
   Future<void> _loadDocument() async {
@@ -420,6 +586,10 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
   }
 
   void _handleTapUp(TapUpDetails details) {
+    if (_searchController.isActive) {
+      FocusScope.of(context).unfocus();
+      return;
+    }
     final (localPos, viewportSize) =
         _resolveLocalTap(details.globalPosition, details.localPosition);
     if (_chromeController.isCenterTapLocal(localPos, viewportSize)) {
@@ -918,41 +1088,58 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
   Widget build(BuildContext context) {
     final paperTexture = context.select<ReaderThemeRepository, String>((r) => r.config.paperTexture);
     final showBookSpine = context.select<ReaderThemeRepository, bool>((r) => r.config.showBookSpine);
+    final readerLayer = Positioned.fill(
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onDoubleTapDown: _handleDoubleTapDown,
+        onDoubleTap: _handleDoubleTap,
+        child: RepaintBoundary(
+          child: RealBookBackground(
+            textureId: paperTexture,
+            showSpine: showBookSpine,
+            child: _buildBody(),
+          ),
+        ),
+      ),
+    );
     return ListenableBuilder(
       listenable: Listenable.merge([
         _chromeController,
         _ttsController,
+        _searchController,
       ]),
-      builder: (context, _) {
-        final showChrome = _chromeController.showChrome && !_chromeController.isLocked;
+      child: readerLayer,
+      builder: (context, child) {
+        final showFindBar = _searchController.isActive && !_chromeController.isLocked;
+        final showChrome = !showFindBar && _chromeController.showChrome && !_chromeController.isLocked;
         final showTtsControls = showChrome && _ttsController.showTtsControls;
 
         return Scaffold(
           resizeToAvoidBottomInset: false,
           body: PopScope(
-            canPop: true,
+            canPop: !_searchController.isActive,
             onPopInvokedWithResult: (didPop, result) {
-              if (didPop) {
-                _saveScrollProgress();
-                _ttsController.saveCurrentTtsSentence();
+              if (!didPop) {
+                if (_searchController.isActive) {
+                  _searchController.close();
+                }
+                return;
               }
+              _saveScrollProgress();
+              _ttsController.saveCurrentTtsSentence();
             },
             child: Stack(
               children: [
-                Positioned.fill(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.translucent,
-                    onDoubleTapDown: _handleDoubleTapDown,
-                    onDoubleTap: _handleDoubleTap,
-                    child: RepaintBoundary(
-                      child: RealBookBackground(
-                        textureId: paperTexture,
-                        showSpine: showBookSpine,
-                        child: _buildBody(),
-                      ),
+                child!,
+                if (showFindBar)
+                  SelectionContainer.disabled(
+                    child: ReaderFindBar(
+                      searchController: _searchController,
+                      hintText: 'Find in document...',
+                      onQueryChanged: _handleSearchQueryChanged,
+                      onClose: _searchController.close,
                     ),
                   ),
-                ),
                 if (showChrome) SelectionContainer.disabled(child: _buildTopBar()),
                 if (showTtsControls)
                   Positioned(
@@ -1243,6 +1430,19 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
               );
 
               final liveTtsExtension = buildTtsExtension(forFullView: false);
+              final primaryColor = Theme.of(context).colorScheme.primary;
+              final searchExtension = SearchHighlightExtension.build(
+                searchController: _searchController,
+                isPaged: false,
+                primaryColor: primaryColor,
+                isEInk: isEInk,
+              );
+              final fullViewSearchExtension = SearchHighlightExtension.build(
+                searchController: _searchController,
+                isPaged: true,
+                primaryColor: primaryColor,
+                isEInk: isEInk,
+              );
 
               final extensions = [
                 fileImageExtension,
@@ -1262,6 +1462,7 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                     forFullView
                         ? buildTtsExtension(forFullView: true)
                         : liveTtsExtension,
+                    forFullView ? fullViewSearchExtension : searchExtension,
                     annotationExtension,
                   ],
                 ),
@@ -1283,6 +1484,7 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                   },
                 ),
                 liveTtsExtension,
+                searchExtension,
                 annotationExtension,
               ];
 
@@ -1542,38 +1744,76 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                       : rawChunk;
                   final staticChunkWidget = buildChunkHtml(chunkIdx, displayChunk);
 
-                  return ListenableBuilder(
-                    listenable: Listenable.merge([
-                      _ttsController,
-                      _ttsController.highlightNotifier,
-                    ]),
-                    child: staticChunkWidget,
-                    builder: (context, child) {
-                      final isTtsActive = _ttsController.showTtsControls ||
-                          _ttsController.ttsService.state != TtsState.stopped;
-                      final hlStart = _ttsController.lastHighlightStart;
-                      final hlEnd = _ttsController.lastHighlightEnd;
+                  return _ChunkMountTracker(
+                    key: ValueKey('chunk-mount-$chunkIdx'),
+                    chunkIndex: chunkIdx,
+                    registry: _mountedChunkContexts,
+                    child: ListenableBuilder(
+                      listenable: Listenable.merge([
+                        _ttsController,
+                        _ttsController.highlightNotifier,
+                        _searchController,
+                      ]),
+                      child: staticChunkWidget,
+                      builder: (context, child) {
+                        final isTtsActive = _ttsController.showTtsControls ||
+                            _ttsController.ttsService.state != TtsState.stopped;
+                        final hlStart = _ttsController.lastHighlightStart;
+                        final hlEnd = _ttsController.lastHighlightEnd;
+                        final hasTtsOverlap = isTtsActive &&
+                            hlStart != null &&
+                            hlEnd != null &&
+                            hlEnd > chunkStart &&
+                            hlStart < chunkEnd;
 
-                      if (!isTtsActive || hlStart == null || hlEnd == null) {
-                        return child!;
-                      }
+                        final searchActive = _searchController.isActive &&
+                            _searchController.matches.isNotEmpty;
+                        final hasSearchOverlap = searchActive &&
+                            _searchController.hasMatchInRange(chunkStart, chunkEnd);
 
-                      final overlapsChunk = hlEnd > chunkStart && hlStart < chunkEnd;
-                      if (!overlapsChunk) {
-                        return child!;
-                      }
+                        if (!hasTtsOverlap && !hasSearchOverlap) {
+                          return child!;
+                        }
 
-                      _ttsController.highlightKeyAssigned = false;
-                      final highlightedDisplay = _ttsController.buildTtsHighlightedHtml(
-                        displayChunk,
-                        highlightMode: themeRepo.highlightMode,
-                        sliceStartOffset: chunkStart,
-                      );
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        _ttsController.maybeEnsureHighlightVisible();
-                      });
-                      return buildChunkHtml(chunkIdx, highlightedDisplay);
-                    },
+                        var highlightedDisplay = displayChunk;
+
+                        if (hasSearchOverlap) {
+                          final activeMatch = _searchController.activeMatch;
+                          final holdsActiveMatch = activeMatch != null &&
+                              activeMatch.start >= chunkStart &&
+                              activeMatch.start < chunkEnd;
+                          if (holdsActiveMatch) {
+                            _searchController.activeKeyAssigned = false;
+                          }
+                          highlightedDisplay =
+                              HtmlSearchHighlightHelper.buildHighlightedHtml(
+                            html: highlightedDisplay,
+                            query: _searchController.query,
+                            activeLocalStart: holdsActiveMatch
+                                ? (activeMatch.start - chunkStart)
+                                : null,
+                          );
+                          if (holdsActiveMatch) {
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              _searchController.maybeEnsureActiveMatchVisible();
+                            });
+                          }
+                        }
+
+                        if (hasTtsOverlap) {
+                          _ttsController.highlightKeyAssigned = false;
+                          highlightedDisplay = _ttsController.buildTtsHighlightedHtml(
+                            highlightedDisplay,
+                            highlightMode: themeRepo.highlightMode,
+                            sliceStartOffset: chunkStart,
+                          );
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            _ttsController.maybeEnsureHighlightVisible();
+                          });
+                        }
+                        return buildChunkHtml(chunkIdx, highlightedDisplay);
+                      },
+                    ),
                   );
                 },
               );
@@ -1686,6 +1926,13 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                           onPressed: _showTocSheet,
                         ),
                       IconButton(
+                        icon: const Icon(Icons.search, size: 20),
+                        tooltip: 'Find in document',
+                        constraints: compactConstraints,
+                        padding: EdgeInsets.zero,
+                        onPressed: _openFindBar,
+                      ),
+                      IconButton(
                         icon: Icon(
                           _ttsController.showTtsControls
                               ? Icons.volume_off
@@ -1737,6 +1984,53 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
       default: return TextAlign.justify;
     }
   }
+}
+
+class _ChunkMountTracker extends StatefulWidget {
+  final int chunkIndex;
+  final Map<int, BuildContext> registry;
+  final Widget child;
+
+  const _ChunkMountTracker({
+    super.key,
+    required this.chunkIndex,
+    required this.registry,
+    required this.child,
+  });
+
+  @override
+  State<_ChunkMountTracker> createState() => _ChunkMountTrackerState();
+}
+
+class _ChunkMountTrackerState extends State<_ChunkMountTracker> {
+  @override
+  void initState() {
+    super.initState();
+    widget.registry[widget.chunkIndex] = context;
+  }
+
+  @override
+  void didUpdateWidget(covariant _ChunkMountTracker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.chunkIndex != widget.chunkIndex ||
+        !identical(oldWidget.registry, widget.registry)) {
+      if (identical(oldWidget.registry[oldWidget.chunkIndex], context)) {
+        oldWidget.registry.remove(oldWidget.chunkIndex);
+      }
+      widget.registry[widget.chunkIndex] = context;
+    }
+  }
+
+  @override
+  void dispose() {
+    if (identical(widget.registry[widget.chunkIndex], context)) {
+      widget.registry.remove(widget.chunkIndex);
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 

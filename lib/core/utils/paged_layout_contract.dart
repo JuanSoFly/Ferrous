@@ -4,6 +4,7 @@ import 'package:html/dom.dart' as dom;
 import 'package:ferrous/core/utils/reader_font_helper.dart';
 import 'package:ferrous/core/utils/reader_typography_metrics.dart';
 import 'package:ferrous/data/models/reader_theme_config.dart';
+import 'package:ferrous/features/reader/html_search_highlight_helper.dart';
 
 typedef ResolvedFontData = ({
   String? fontFamily,
@@ -567,6 +568,8 @@ $ferrousInvariants
     TextStyle effectiveStyle,
     ReaderThemeConfig themeConfig, {
     TextStyle Function(TextStyle baseStyle)? resolveTtsHighlightStyle,
+    TextStyle Function(TextStyle baseStyle, {required bool isActive})?
+        resolveSearchHighlightStyle,
   }) {
     InlineSpan walk(dom.Node n, TextStyle style) {
       if (n is dom.Text) {
@@ -601,6 +604,13 @@ $ferrousInvariants
           nextStyle = nextStyle.copyWith(fontSize: baseSize * 1.2);
         } else if (tag == 'tts-highlight' && resolveTtsHighlightStyle != null) {
           nextStyle = resolveTtsHighlightStyle(nextStyle);
+        } else if ((tag == HtmlSearchHighlightHelper.passiveTag ||
+                tag == HtmlSearchHighlightHelper.activeTag) &&
+            resolveSearchHighlightStyle != null) {
+          nextStyle = resolveSearchHighlightStyle(
+            nextStyle,
+            isActive: tag == HtmlSearchHighlightHelper.activeTag,
+          );
         } else if (tag == 'br') {
           return TextSpan(text: '\n', style: nextStyle);
         }

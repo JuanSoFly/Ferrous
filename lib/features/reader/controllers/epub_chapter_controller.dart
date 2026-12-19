@@ -1082,34 +1082,6 @@ class EpubChapterController extends ChangeNotifier {
     invalidateScrollBounds();
   }
 
-  @visibleForTesting
-  void setMockChapters({
-    required List<String> contents,
-    required List<String> plainTexts,
-    List<List<SentenceSpan>>? sentenceSpans,
-    List<List<String>>? chunks,
-    List<List<int>>? chunkOffsets,
-  }) {
-    _chapters = List.generate(
-      contents.length,
-      (i) => EpubChapterInfo(title: 'Chapter ${i + 1}'),
-    );
-    _rawChapterHtmls = List<String>.from(contents);
-    _parsedChapterFlags = List<bool>.filled(contents.length, true);
-    _allChapterContents = contents;
-    _allChapterPlainTexts = plainTexts;
-    _allChapterSentenceSpans = sentenceSpans ?? List.generate(contents.length, (_) => []);
-    _allChapterChunks = chunks ?? List.generate(contents.length, (i) => [contents[i]]);
-    _allChapterChunkOffsets = chunkOffsets ?? List.generate(contents.length, (_) => const [0]);
-    _chapterChunkKeys.clear();
-    _chapterKeys = List.generate(contents.length, (i) => GlobalKey(debugLabel: 'mock-chapter-$i'));
-    _currentContent = contents.isNotEmpty ? contents[_currentChapterIndex.clamp(0, contents.length - 1)] : '';
-    _currentPlainText = plainTexts.isNotEmpty ? plainTexts[_currentChapterIndex.clamp(0, plainTexts.length - 1)] : '';
-    _continuousAnchorChapter = contents.isEmpty ? 0 : _currentChapterIndex.clamp(0, contents.length - 1);
-    _continuousAnchorChunk = 0;
-    _invalidateChunkPlan();
-  }
-
   double estimateScrollOffsetForChapter(int chapterIndex, [double progress = 0.0]) {
     return ContinuousScrollHelper.estimateScrollOffsetForChapter(
       chapterIndex: chapterIndex,
@@ -1157,6 +1129,37 @@ class EpubChapterController extends ChangeNotifier {
     book.sectionIndex = safeTarget;
     book.scrollPosition = targetOffset;
 
+    _scrollController.dispose();
+    _scrollController = ScrollController(initialScrollOffset: 0.0);
+    _scrollEpoch++;
+    notifyListeners();
+  }
+
+  /// Re-anchors the centered continuous scroll view directly to `(chapterIndex, charOffset)`
+  /// in O(1) so Find in Chapter can jump to matches in off-screen chunks.
+  void jumpToCharOffsetInContinuousMode(int chapterIndex, int charOffset) {
+    final total = _chapters?.length ?? _allChapterContents.length;
+    if (total == 0) return;
+    final safeTarget = chapterIndex.clamp(0, total - 1);
+    _currentChapterIndex = safeTarget;
+
+    if (!isChapterParsed(safeTarget)) {
+      unawaited(ensureChapterParsed(safeTarget));
+    }
+
+    final chunkOffsets = safeTarget < _allChapterChunkOffsets.length
+        ? _allChapterChunkOffsets[safeTarget]
+        : const <int>[0];
+    final safeOffset = charOffset < 0 ? 0 : charOffset;
+    _continuousAnchorChapter = safeTarget;
+    _continuousAnchorChunk = ContinuousChunkPlan.findChunkIndexForCharOffset(
+      chunkOffsets,
+      safeOffset,
+    );
+    _invalidateChunkPlan();
+
+    _lastReadingSentenceStart = safeOffset;
+    _lastScrollPosition = 0.0;
     _scrollController.dispose();
     _scrollController = ScrollController(initialScrollOffset: 0.0);
     _scrollEpoch++;

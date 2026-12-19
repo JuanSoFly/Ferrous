@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
@@ -62,18 +63,22 @@ class EInkPaperNoiseOverlay extends StatefulWidget {
 
 class _EInkPaperNoiseOverlayState extends State<EInkPaperNoiseOverlay> {
   static ui.Image? _cachedNoiseImage;
-  static bool _isGenerating = false;
+  static Paint? _cachedNoisePaint;
+  static Future<void>? _noiseGenerationFuture;
 
   @override
   void initState() {
     super.initState();
-    if (_cachedNoiseImage == null && !_isGenerating) {
-      _generateNoiseImage();
+    if (_cachedNoiseImage == null) {
+      final future = _noiseGenerationFuture ??= _generateNoiseImage();
+      future.then((_) {
+        if (mounted) setState(() {});
+      });
     }
   }
 
-  void _generateNoiseImage() {
-    _isGenerating = true;
+  static Future<void> _generateNoiseImage() {
+    final completer = Completer<void>();
     const int size = 128;
     final Uint8List pixels = Uint8List(size * size * 4);
 
@@ -127,21 +132,38 @@ class _EInkPaperNoiseOverlayState extends State<EInkPaperNoiseOverlay> {
       ui.PixelFormat.rgba8888,
       (image) {
         _cachedNoiseImage = image;
-        _isGenerating = false;
-        if (mounted) setState(() {});
+        _cachedNoisePaint = Paint()
+          ..filterQuality = FilterQuality.low
+          ..color = Colors.black.withValues(alpha: 0.045)
+          ..shader = ImageShader(
+            image,
+            TileMode.repeated,
+            TileMode.repeated,
+            Float64List.fromList(const [
+              1, 0, 0, 0,
+              0, 1, 0, 0,
+              0, 0, 1, 0,
+              0, 0, 0, 1,
+            ]),
+          );
+        _noiseGenerationFuture = null;
+        completer.complete();
       },
     );
+    return completer.future;
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_cachedNoiseImage == null) {
+    final image = _cachedNoiseImage;
+    final paint = _cachedNoisePaint;
+    if (image == null || paint == null) {
       return const SizedBox.shrink();
     }
 
     return RepaintBoundary(
       child: CustomPaint(
-        painter: _NoiseOverlayPainter(image: _cachedNoiseImage!),
+        painter: _NoiseOverlayPainter(image: image, noisePaint: paint),
         size: Size.infinite,
       ),
     );
@@ -150,30 +172,19 @@ class _EInkPaperNoiseOverlayState extends State<EInkPaperNoiseOverlay> {
 
 class _NoiseOverlayPainter extends CustomPainter {
   final ui.Image image;
-  static final Paint _paint = Paint()
-    ..filterQuality = FilterQuality.low
-    ..color = Colors.black.withValues(alpha: 0.045);
+  final Paint noisePaint;
 
-  _NoiseOverlayPainter({required this.image}) {
-    _paint.shader = ImageShader(
-      image,
-      TileMode.repeated,
-      TileMode.repeated,
-      Float64List.fromList([
-        1, 0, 0, 0,
-        0, 1, 0, 0,
-        0, 0, 1, 0,
-        0, 0, 0, 1,
-      ]),
-    );
-  }
+  const _NoiseOverlayPainter({
+    required this.image,
+    required this.noisePaint,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
-    canvas.drawRect(Offset.zero & size, _paint);
+    canvas.drawRect(Offset.zero & size, noisePaint);
   }
 
   @override
   bool shouldRepaint(covariant _NoiseOverlayPainter oldDelegate) =>
-      oldDelegate.image != image;
+      oldDelegate.image != image || oldDelegate.noisePaint != noisePaint;
 }

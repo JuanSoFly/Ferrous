@@ -1,3 +1,12 @@
+## [1.4.9-alpha.2] - 2026-12-19
+
+### Added
+- **Find in chapter and document search.** Added a floating, non-blocking search bar with inline match highlighting across EPUB, MOBI, TXT, and DOCX readers in both paged and continuous reading modes, with full E-Ink theme support.
+
+### Improved
+- **Refined library views, book covers, and E-Ink styling.** Updated library screen layout, book covers, list/grid/dimension views, and E-Ink tokens for cleaner presentation and smoother browsing.
+- **General reader polish.** Refined paged layout handling, font loading, annotation preview jumping, background textures, appearance settings, TTS, and floating bubble behavior.
+
 ## [1.4.9-alpha.1] - 2026-12-19
 
 ### Added

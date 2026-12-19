@@ -14,6 +14,7 @@ import 'package:ferrous/features/reader/widgets/page_overflow_guard.dart';
 import 'package:ferrous/data/models/reader_theme_config.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
+import 'package:ferrous/features/reader/controllers/chapter_search_controller.dart';
 import 'package:ferrous/features/reader/controllers/mobi_chapter_controller.dart';
 import 'package:ferrous/features/reader/controllers/mobi_tts_controller.dart';
 import 'package:ferrous/features/reader/controllers/reader_selection_controller.dart';
@@ -33,6 +34,7 @@ class MobiPagedViewer extends StatefulWidget {
   final VoidCallback? onClearSelection;
   final ReaderSelectionController selectionController;
   final void Function(String cleanText) onAnnotate;
+  final ChapterSearchController? searchController;
 
   const MobiPagedViewer({
     super.key,
@@ -46,6 +48,7 @@ class MobiPagedViewer extends StatefulWidget {
     this.onClearSelection,
     required this.selectionController,
     required this.onAnnotate,
+    this.searchController,
   });
 
   @override
@@ -62,6 +65,7 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
   bool _isSwappingChapter = false;
   bool _isPageAnimating = false;
   int? _lastTtsHandledOffset;
+  int _lastSearchNavRevision = -1;
   Size? _lastMeasuredSize;
   String? _lastFontKey;
   final Map<String, double> _overflowAdjustments = {};
@@ -98,6 +102,7 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
 
     widget.chapterController.addListener(_onChapterControllerChanged);
     widget.ttsController.highlightNotifier.addListener(_onTtsControllerChanged);
+    widget.searchController?.addListener(_onSearchControllerChanged);
   }
 
   @override
@@ -135,6 +140,10 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
       oldWidget.ttsController.highlightNotifier.removeListener(_onTtsControllerChanged);
       widget.ttsController.highlightNotifier.addListener(_onTtsControllerChanged);
     }
+    if (oldWidget.searchController != widget.searchController) {
+      oldWidget.searchController?.removeListener(_onSearchControllerChanged);
+      widget.searchController?.addListener(_onSearchControllerChanged);
+    }
     if (oldWidget.readingMode != widget.readingMode) {
       _replaceViewPageController(_activeSlot);
     }
@@ -147,6 +156,7 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
     _prePaginatePrevTimer?.cancel();
     widget.chapterController.removeListener(_onChapterControllerChanged);
     widget.ttsController.highlightNotifier.removeListener(_onTtsControllerChanged);
+    widget.searchController?.removeListener(_onSearchControllerChanged);
     _viewPageController.dispose();
     super.dispose();
   }
@@ -249,6 +259,52 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
     }
   }
 
+  void _onSearchControllerChanged() {
+    if (!mounted || _isSwappingChapter) return;
+    final sc = widget.searchController;
+    if (sc == null || !sc.isActive || sc.chapterIndex != _currentChapter) return;
+    if (sc.navigationRevision == _lastSearchNavRevision) return;
+    final match = sc.activeMatch;
+    if (match == null) return;
+    _lastSearchNavRevision = sc.navigationRevision;
+
+    final themeRepo = context.read<ReaderThemeRepository>();
+    final annotationRepo = context.read<AnnotationRepository>();
+    final annotations = annotationRepo.getAnnotationsForBook(widget.chapterController.book.id);
+    final constraints = _getInnerConstraints();
+    final (availWidth, availHeight) = _computeAvailableDimensions(constraints, themeRepo.config);
+    final slices = _getPagedSlices(_currentChapter, availWidth, availHeight, themeRepo.config, annotations);
+    if (slices.isEmpty) return;
+
+    final leadingOffset = _currentChapter > 0 ? 1 : 0;
+    final targetSliceIdx = _findSliceForOffset(slices, match.start);
+    final targetSlot = (targetSliceIdx + leadingOffset).clamp(leadingOffset, leadingOffset + slices.length - 1);
+
+    if (targetSlot != _activeSlot) {
+      _activeSlot = targetSlot;
+      final useRealisticCurl = !_shouldForceInstantPageTurn(context) &&
+          widget.readingMode != ReadingMode.vertical &&
+          themeRepo.config.pageFlip;
+      if (useRealisticCurl) {
+        if (mounted) setState(() {});
+      } else if (_viewPageController.hasClients) {
+        _isPageAnimating = true;
+        _viewPageController
+            .animateToPage(
+              targetSlot,
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+            )
+            .then((_) => _isPageAnimating = false)
+            .catchError((_) => _isPageAnimating = false);
+      } else {
+        _replaceViewPageController(targetSlot);
+        if (mounted) setState(() {});
+      }
+      _saveReadingPositionForSlot(targetSliceIdx, slices);
+    }
+  }
+
   void _onTtsControllerChanged() {
     if (!mounted || _isSwappingChapter || _isPageAnimating) return;
     if (widget.ttsController.speakingChapterIndex != _currentChapter) return;
@@ -279,7 +335,8 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
 
     if (targetSlot != _activeSlot) {
       _activeSlot = targetSlot;
-      final useRealisticCurl = widget.readingMode != ReadingMode.vertical &&
+      final useRealisticCurl = !_shouldForceInstantPageTurn(context) &&
+          widget.readingMode != ReadingMode.vertical &&
           themeRepo.config.pageFlip;
 
       if (useRealisticCurl) {
@@ -477,7 +534,8 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
       widget.onClearSelection?.call();
       final target = _activeSlot - 1;
       final themeRepo = context.read<ReaderThemeRepository>();
-      final useRealisticCurl = widget.readingMode != ReadingMode.vertical &&
+      final useRealisticCurl = !_shouldForceInstantPageTurn(context) &&
+          widget.readingMode != ReadingMode.vertical &&
           themeRepo.config.pageFlip;
       if (useRealisticCurl) {
         _handleSlotChanged(target);
@@ -501,7 +559,8 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
       widget.onClearSelection?.call();
       final target = _activeSlot + 1;
       final themeRepo = context.read<ReaderThemeRepository>();
-      final useRealisticCurl = widget.readingMode != ReadingMode.vertical &&
+      final useRealisticCurl = !_shouldForceInstantPageTurn(context) &&
+          widget.readingMode != ReadingMode.vertical &&
           themeRepo.config.pageFlip;
       if (useRealisticCurl) {
         _handleSlotChanged(target);
@@ -765,6 +824,7 @@ class _MobiPagedViewerState extends State<MobiPagedViewer> {
                     ttsController: widget.ttsController,
                     pageSlice: slice,
                     availablePageHeight: metrics.availableHeight,
+                    searchController: widget.searchController,
                   ),
                 ),
               ),

@@ -2,6 +2,7 @@
 import 'package:flutter/rendering.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
+import 'package:ferrous/features/reader/controllers/chapter_search_controller.dart';
 import 'package:ferrous/features/reader/controllers/continuous_scroll_helper.dart';
 import 'package:ferrous/features/reader/controllers/mobi_chapter_controller.dart';
 import 'package:ferrous/features/reader/controllers/mobi_tts_controller.dart';
@@ -23,6 +24,7 @@ class MobiContinuousViewer extends StatefulWidget {
   final VoidCallback? onClearSelection;
   final ReaderSelectionController selectionController;
   final void Function(String cleanText) onAnnotate;
+  final ChapterSearchController? searchController;
 
   const MobiContinuousViewer({
     super.key,
@@ -38,6 +40,7 @@ class MobiContinuousViewer extends StatefulWidget {
     this.onClearSelection,
     required this.selectionController,
     required this.onAnnotate,
+    this.searchController,
   });
 
   @override
@@ -55,11 +58,13 @@ class _MobiContinuousViewerState extends State<MobiContinuousViewer> {
   })? _lastLayoutConfig;
   Size? _lastScreenSize;
   bool _hadSelectionOnTapDown = false;
+  int _lastSearchNavRevision = -1;
 
   @override
   void initState() {
     super.initState();
     widget.chapterController.setCenteredContinuousActive(true);
+    widget.searchController?.addListener(_onSearchControllerChanged);
   }
 
   @override
@@ -69,12 +74,46 @@ class _MobiContinuousViewerState extends State<MobiContinuousViewer> {
       oldWidget.chapterController.setCenteredContinuousActive(false);
       widget.chapterController.setCenteredContinuousActive(true);
     }
+    if (oldWidget.searchController != widget.searchController) {
+      oldWidget.searchController?.removeListener(_onSearchControllerChanged);
+      widget.searchController?.addListener(_onSearchControllerChanged);
+    }
   }
 
   @override
   void dispose() {
+    widget.searchController?.removeListener(_onSearchControllerChanged);
     widget.chapterController.setCenteredContinuousActive(false);
     super.dispose();
+  }
+
+  void _onSearchControllerChanged() {
+    if (!mounted) return;
+    final sc = widget.searchController;
+    if (sc == null || !sc.isActive) return;
+    if (sc.navigationRevision == _lastSearchNavRevision) return;
+    final match = sc.activeMatch;
+    if (match == null) return;
+    _lastSearchNavRevision = sc.navigationRevision;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (sc.activeMatchKey.currentContext != null) {
+        sc.maybeEnsureActiveMatchVisible();
+        return;
+      }
+      widget.chapterController.jumpToCharOffsetInContinuousMode(
+        sc.chapterIndex,
+        match.start,
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            sc.maybeEnsureActiveMatchVisible();
+          }
+        });
+      });
+    });
   }
 
   Widget _buildChunkItem(
@@ -126,6 +165,7 @@ class _MobiContinuousViewerState extends State<MobiContinuousViewer> {
         chapterController: controller,
         ttsController: widget.ttsController,
         useChunkKeys: true,
+        searchController: widget.searchController,
       ),
     );
   }
