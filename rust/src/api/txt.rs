@@ -191,7 +191,7 @@ fn split_grid_row(trimmed: &str, unicode: bool) -> Vec<String> {
     if parts.len() >= 2 && parts.first().is_some_and(|s| s.is_empty()) {
         parts.remove(0);
     }
-    if parts.len() >= 1 && parts.last().is_some_and(|s| s.is_empty()) {
+    if !parts.is_empty() && parts.last().is_some_and(|s| s.is_empty()) {
         parts.pop();
     }
     parts
@@ -764,8 +764,8 @@ pub(crate) fn parse_txt_to_chapters(full_text: &str) -> Vec<TxtChapter> {
         }
 
         // 9. Check for checkbox choice items
-        if trimmed.starts_with("()") {
-            let content = trimmed[2..].trim();
+        if let Some(rest) = trimmed.strip_prefix("()") {
+            let content = rest.trim();
             current_html.push_str(&format!(
                 "<p class='choice-item' style='margin-left: {}px;'>() &nbsp;{}</p>",
                 indent_px + 24,

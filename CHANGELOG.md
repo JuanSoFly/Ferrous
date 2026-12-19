@@ -9,7 +9,6 @@
 - **Better page splitting for tall tables.** Long tables in paged reading mode now fit and break across pages more naturally without cutting off content.
 - **More accurate read-aloud and highlights around tables.** Text-to-speech and highlights now avoid repeating table headers or getting confused by table layouts.
 - **Richer DOCX and TXT table loading.** Documents with tables now load with better structure, alignment, and formatting.
-- **Updated README.** Added details and troubleshooting tips for Floating Reading Bubbles.
 
 ## [1.4.8] - 2026-12-18
 
