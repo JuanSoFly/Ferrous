@@ -74,11 +74,15 @@ class BubbleNativeOverlayState {
   final bool isServiceRunning;
   final bool isCanvasVisible;
   final bool isExpanding;
+  final BubbleHostMode hostMode;
+  final bool isSuppressedForMainApp;
 
   const BubbleNativeOverlayState({
     required this.isServiceRunning,
     required this.isCanvasVisible,
     required this.isExpanding,
+    this.hostMode = BubbleHostMode.none,
+    this.isSuppressedForMainApp = false,
   });
 
   factory BubbleNativeOverlayState.fromMap(Map<dynamic, dynamic> map) {
@@ -86,6 +90,8 @@ class BubbleNativeOverlayState {
       isServiceRunning: (map['isServiceRunning'] as bool?) ?? false,
       isCanvasVisible: (map['isCanvasVisible'] as bool?) ?? false,
       isExpanding: (map['isExpanding'] as bool?) ?? false,
+      hostMode: BubbleHostMode.fromWireName(map['hostMode'] as String?),
+      isSuppressedForMainApp: (map['isSuppressedForMainApp'] as bool?) ?? false,
     );
   }
 }
@@ -180,6 +186,28 @@ enum BubbleAudioFocusEvent {
   }
 }
 
+/// Active Android Flutter host surface reported by `FerrousEngineHost`.
+enum BubbleHostMode {
+  none('none'),
+  main('main'),
+  bubble('bubble');
+
+  final String wireName;
+  const BubbleHostMode(this.wireName);
+
+  static BubbleHostMode fromWireName(String? value) {
+    switch (value) {
+      case 'main':
+        return BubbleHostMode.main;
+      case 'bubble':
+        return BubbleHostMode.bubble;
+      case 'none':
+      default:
+        return BubbleHostMode.none;
+    }
+  }
+}
+
 /// Notification quick actions controlling active TTS playback while collapsed.
 enum BubbleNotificationTtsAction {
   toggle('toggle'),
@@ -233,6 +261,10 @@ class BubblePlatformService {
   /// Fired when the user taps Play/Pause or Stop on the bubble notification.
   FutureOr<void> Function(BubbleNotificationTtsAction action)?
       onNotificationTtsAction;
+
+  /// Fired when Android's active Flutter host surface transitions between
+  /// `none`, `main`, and `bubble`.
+  FutureOr<void> Function(BubbleHostMode mode)? onHostModeChanged;
 
   bool _handlerRegistered = false;
 
@@ -317,6 +349,15 @@ class BubblePlatformService {
         final handler = onNotificationTtsAction;
         if (action != null && handler != null) {
           await handler(action);
+        }
+        return true;
+
+      case 'onHostModeChanged':
+        final args = call.arguments as Map<dynamic, dynamic>?;
+        final mode = BubbleHostMode.fromWireName(args?['mode'] as String?);
+        final handler = onHostModeChanged;
+        if (handler != null) {
+          await handler(mode);
         }
         return true;
 
@@ -457,12 +498,18 @@ class BubblePlatformService {
     }
   }
 
-  Future<bool> closeAllBubblesAndExit({bool closeMainApp = false}) async {
+  Future<bool> closeAllBubblesAndExit({
+    bool closeMainApp = false,
+    bool preserveAudioFocus = false,
+  }) async {
     if (!_isSupported) return false;
     try {
       return (await _channel.invokeMethod<bool>(
             'closeAllBubblesAndExit',
-            <String, dynamic>{'closeMainApp': closeMainApp},
+            <String, dynamic>{
+              'closeMainApp': closeMainApp,
+              'preserveAudioFocus': preserveAudioFocus,
+            },
           )) ??
           false;
     } on PlatformException catch (e) {
@@ -522,5 +569,6 @@ class BubblePlatformService {
     onAudioFocusChanged = null;
     onThermalStatusChanged = null;
     onNotificationTtsAction = null;
+    onHostModeChanged = null;
   }
 }

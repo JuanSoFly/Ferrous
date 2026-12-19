@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import com.juansofly.ferrous.bubble.BubbleChannel
+import com.juansofly.ferrous.bubble.BubbleOverlayService
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
@@ -62,6 +63,7 @@ class FerrousApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         engineHost = FerrousEngineHost(this)
+        wireHostModeListener()
         safHandler = SafHandler(
             appContext = applicationContext,
             currentActivityProvider = { engineHost.currentActivity },
@@ -81,6 +83,8 @@ class FerrousApplication : Application() {
             flutterEngine = cached
             if (bubbleChannel == null) {
                 registerApplicationChannels(cached)
+            } else {
+                wireHostModeListener()
             }
             return cached
         }
@@ -133,6 +137,14 @@ class FerrousApplication : Application() {
         bubbleChannel = channel
         onUserLeaveHintListener = {
             channel.notifyUserLeaveHint()
+        }
+        wireHostModeListener()
+    }
+
+    private fun wireHostModeListener() {
+        engineHost.onHostModeChanged = { mode ->
+            BubbleOverlayService.instance?.onHostModeChanged(mode)
+            bubbleChannel?.notifyHostModeChanged(mode)
         }
     }
 

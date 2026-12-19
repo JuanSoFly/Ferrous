@@ -28,6 +28,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.juansofly.ferrous.BubbleCanvasActivity
 import com.juansofly.ferrous.FerrousApplication
+import com.juansofly.ferrous.FerrousEngineHost
 import com.juansofly.ferrous.R
 import kotlin.math.hypot
 
@@ -130,10 +131,14 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
     private var isHeadManuallyHidden: Boolean = false
     private var isScreenOff: Boolean = false
     private var isShuttingDown: Boolean = false
+    private var isSuppressedForMainApp: Boolean = false
     private var suppressRestoreOnCanvasFinish: Boolean = false
 
     val isExpandedOrExpanding: Boolean
         get() = (isExpanded || isExpanding) && !isShuttingDown
+
+    val isSuppressedForMain: Boolean
+        get() = isSuppressedForMainApp
 
     private var thermalListenerObj: Any? = null
     private var screenReceiverRegistered: Boolean = false
@@ -156,6 +161,9 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
         createNotificationChannelIfNeeded()
+        isSuppressedForMainApp =
+            FerrousApplication.from(this).engineHost.currentHostMode ==
+                FerrousEngineHost.HostMode.MAIN
         registerScreenStateReceiver()
         registerThermalStatusListener()
         bindCanvasActivityCallbacks()
@@ -206,6 +214,9 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
         }
 
         val startExpanded = intent?.getBooleanExtra(EXTRA_START_EXPANDED, false) ?: false
+        isSuppressedForMainApp = !startExpanded &&
+            FerrousApplication.from(this).engineHost.currentHostMode ==
+                FerrousEngineHost.HostMode.MAIN
 
         if (!promoteToForeground()) {
             stopSelf()
@@ -236,10 +247,13 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
         } else {
             isExpanded = false
             isExpanding = false
-            if (!isScreenOff) {
+            if (!isScreenOff && !isSuppressedForMainApp) {
                 headView?.visibility = View.VISIBLE
                 headView?.restoreFromTuck(immediate = true)
                 headView?.scheduleIdleTuckTimer()
+            } else if (isSuppressedForMainApp) {
+                headView?.cancelAllAnimations()
+                headView?.visibility = View.GONE
             }
         }
 
@@ -266,7 +280,51 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
         super.onDestroy()
     }
 
-    // --- Public API invoked by BubbleChannel ---
+    // --- Public API invoked by FerrousEngineHost & BubbleChannel ---
+
+    fun onHostModeChanged(mode: FerrousEngineHost.HostMode) {
+        val apply = Runnable {
+            if (isShuttingDown) return@Runnable
+            when (mode) {
+                FerrousEngineHost.HostMode.MAIN -> {
+                    isSuppressedForMainApp = true
+                    isExpanded = false
+                    isExpanding = false
+                    headView?.cancelAllAnimations()
+                    headView?.cancelIdleTuckTimer()
+                    headView?.visibility = View.GONE
+                    dismissView?.hide(immediate = true)
+                    refreshForegroundNotification()
+                }
+                FerrousEngineHost.HostMode.NONE -> {
+                    if (isSuppressedForMainApp) {
+                        isSuppressedForMainApp = false
+                    }
+                    if (!isShuttingDown &&
+                        !isExpanded &&
+                        !isExpanding &&
+                        !isHeadManuallyHidden &&
+                        !isScreenOff &&
+                        Settings.canDrawOverlays(this)
+                    ) {
+                        ensureOverlayViewsAttached()
+                        headView?.visibility = View.VISIBLE
+                        headView?.restoreFromTuck(immediate = true)
+                        headView?.scheduleIdleTuckTimer()
+                    }
+                    refreshForegroundNotification()
+                }
+                FerrousEngineHost.HostMode.BUBBLE -> {
+                    isSuppressedForMainApp = false
+                }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            apply.run()
+        } else {
+            mainHandler.post(apply)
+        }
+    }
 
     fun updateHeadState(newState: BubbleHeadState) {
         mainHandler.post {
@@ -313,7 +371,7 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
             ensureOverlayViewsAttached()
             applyHeadStateToViews()
 
-            if (!isScreenOff) {
+            if (!isScreenOff && !isSuppressedForMainApp) {
                 headView?.visibility = View.VISIBLE
                 headView?.restoreFromTuck(immediate = true)
                 headView?.scheduleIdleTuckTimer()
@@ -436,7 +494,7 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
         // once BubbleCanvasActivity reports onFlutterUiDisplayed().
         headView?.cancelIdleTuckTimer()
         headView?.restoreFromTuck(immediate = true)
-        if (headView?.visibility != View.VISIBLE && !isScreenOff) {
+        if (headView?.visibility != View.VISIBLE && !isScreenOff && !isSuppressedForMainApp) {
             headView?.visibility = View.VISIBLE
         }
 
@@ -478,7 +536,14 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
             Log.e(TAG, "Failed to launch BubbleCanvasActivity: ${e.message}", e)
             isExpanding = false
             isExpanded = false
-            if (!isScreenOff && !isHeadManuallyHidden) {
+            val app = FerrousApplication.from(this)
+            if (app.engineHost.currentHostMode == FerrousEngineHost.HostMode.MAIN) {
+                isSuppressedForMainApp = true
+                headView?.cancelAllAnimations()
+                headView?.visibility = View.GONE
+                refreshForegroundNotification()
+                app.bubbleChannel?.notifyHostModeChanged(FerrousEngineHost.HostMode.MAIN)
+            } else if (!isScreenOff && !isHeadManuallyHidden && !isSuppressedForMainApp) {
                 headView?.visibility = View.VISIBLE
                 headView?.scheduleIdleTuckTimer()
             }
@@ -518,7 +583,7 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
             suppressRestoreOnCanvasFinish = false
             return
         }
-        if (!isHeadManuallyHidden && !isScreenOff) {
+        if (!isHeadManuallyHidden && !isScreenOff && !isSuppressedForMainApp) {
             headView?.visibility = View.VISIBLE
             headView?.restoreFromTuck(immediate = true)
             headView?.scheduleIdleTuckTimer()
@@ -536,7 +601,7 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
 
     private fun onScreenUnlocked() {
         isScreenOff = false
-        if (!isExpanded && !isExpanding && !isHeadManuallyHidden && !isShuttingDown) {
+        if (!isExpanded && !isExpanding && !isHeadManuallyHidden && !isShuttingDown && !isSuppressedForMainApp) {
             headView?.visibility = View.VISIBLE
             headView?.restoreFromTuck(immediate = true)
             headView?.scheduleIdleTuckTimer()
@@ -564,7 +629,7 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
             headView?.cancelAllAnimations()
             headView?.visibility = View.GONE
             dismissView?.hide(immediate = true)
-        } else if (!isExpanded && !isExpanding && !isScreenOff) {
+        } else if (!isExpanded && !isExpanding && !isScreenOff && !isSuppressedForMainApp) {
             ensureOverlayViewsAttached()
             headView?.visibility = View.VISIBLE
             headView?.restoreFromTuck(immediate = true)
@@ -687,6 +752,7 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
         val contentText = when {
             ttsForegroundActive && ttsIsPlaying -> "Reading aloud \u2022 $booksText"
             ttsForegroundActive && !ttsIsPlaying -> "TTS paused \u2022 $booksText"
+            isSuppressedForMainApp -> "Paused while Ferrous is open \u2022 $booksText"
             isHeadManuallyHidden -> "Bubble head hidden \u2022 $booksText"
             else -> "Tap to resume \u2022 $booksText"
         }
@@ -720,11 +786,13 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
             )
         }
 
-        builder.addAction(
-            0,
-            if (isHeadManuallyHidden) "Show head" else "Hide head",
-            toggleHeadPendingIntent,
-        )
+        if (!isSuppressedForMainApp) {
+            builder.addAction(
+                0,
+                if (isHeadManuallyHidden) "Show head" else "Hide head",
+                toggleHeadPendingIntent,
+            )
+        }
 
         return builder.build()
     }

@@ -143,7 +143,7 @@ class _MonogramFallback extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final monogram = BubbleBookAvatar.extractMonogram(title);
-    final fontSize = (size * 0.34).clamp(13.0, 22.0);
+    final fontSize = (size * 0.36).clamp(8.5, 22.0);
 
     if (isEInk) {
       return ColoredBox(
@@ -152,6 +152,7 @@ class _MonogramFallback extends StatelessWidget {
           child: Text(
             monogram,
             maxLines: 1,
+            textScaler: TextScaler.noScaling,
             style: TextStyle(
               color: EInkTokens.carbonInk,
               fontSize: fontSize,
@@ -177,6 +178,7 @@ class _MonogramFallback extends StatelessWidget {
         child: Text(
           monogram,
           maxLines: 1,
+          textScaler: TextScaler.noScaling,
           style: TextStyle(
             color: Colors.white,
             fontSize: fontSize,

@@ -6,6 +6,7 @@ import 'package:ferrous/core/models/app_dimension.dart';
 import 'package:ferrous/core/constants/dimension_tokens.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 import 'package:ferrous/features/settings/dimension_controller.dart';
+import 'package:ferrous/features/bubbles/widgets/parked_bubbles_banner.dart';
 import 'package:ferrous/features/library/library_screen.dart';
 import 'package:ferrous/features/settings/settings_screen.dart';
 import 'package:ferrous/features/annotations/annotations_hub_screen.dart';
@@ -77,7 +78,12 @@ class _AppShellState extends State<AppShell> {
         bottom: false,
         child: Column(
           children: [
-            if (isTopHud) _buildTopTerminalHud(theme, config),
+            if (isTopHud) ...[
+              _buildTopTerminalHud(theme, config),
+              const ParkedBubblesBanner(
+                navStyle: DimensionNavStyle.topTerminalHud,
+              ),
+            ],
             Expanded(
               child: IndexedStack(
                 index: _currentIndex,
@@ -92,7 +98,13 @@ class _AppShellState extends State<AppShell> {
       ),
       bottomNavigationBar: isTopHud
           ? null
-          : _buildBottomNavigation(theme, config, isEInk: isEInk),
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ParkedBubblesBanner(navStyle: config.navStyle),
+                _buildBottomNavigation(theme, config, isEInk: isEInk),
+              ],
+            ),
     );
   }
 

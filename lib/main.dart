@@ -204,7 +204,8 @@ class _ReaderAppState extends State<ReaderApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused &&
-        widget.bubbleSessionController.isExpanded) {
+        widget.bubbleSessionController.isExpanded &&
+        !widget.bubbleSessionController.isLaunchingExpandedFromMain) {
       widget.bubbleSessionController.handleAppPausedWhileExpanded();
     }
   }

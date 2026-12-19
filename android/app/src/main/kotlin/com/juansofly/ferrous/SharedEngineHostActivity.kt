@@ -16,6 +16,7 @@ import android.window.OnBackAnimationCallback
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.annotation.RequiresApi
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -76,6 +77,8 @@ abstract class SharedEngineHostActivity :
     internal lateinit var flutterView: FlutterView
         private set
 
+    internal var hasAttachedToEngineOnce: Boolean = false
+
     internal var platformPlugin: PlatformPlugin? = null
 
     private var hasRegisteredBackCallback: Boolean = false
@@ -106,10 +109,18 @@ abstract class SharedEngineHostActivity :
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             @Suppress("DEPRECATION")
             w.statusBarColor = 0x40000000
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                @Suppress("DEPRECATION")
+                w.navigationBarColor = Color.TRANSPARENT
+            }
         }
-        @Suppress("DEPRECATION")
-        w.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowCompat.setDecorFitsSystemWindows(w, false)
+        } else {
+            @Suppress("DEPRECATION")
+            w.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -142,6 +153,24 @@ abstract class SharedEngineHostActivity :
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
     }
 
+    /**
+     * Replaces the current [FlutterView] with a newly allocated instance so a
+     * `BubbleCanvasActivity` (TextureView) -> `MainActivity` (SurfaceView) handoff
+     * receives a fresh `SurfaceHolder` before attaching to the shared engine.
+     */
+    internal fun recreateFlutterView() {
+        if (::flutterView.isInitialized) {
+            if (flutterView.isAttachedToFlutterEngine) {
+                flutterView.detachFromFlutterEngine()
+            }
+            flutterView.removeOnFirstFrameRenderedListener(flutterUiDisplayListener)
+        }
+        flutterView = createFlutterView()
+        flutterView.id = View.generateViewId()
+        flutterView.addOnFirstFrameRenderedListener(flutterUiDisplayListener)
+        setContentView(flutterView)
+    }
+
     private fun createFlutterView(): FlutterView {
         return if (isTransparentHost) {
             // TextureView composes translucent Flutter content cleanly over underlying apps
@@ -149,6 +178,9 @@ abstract class SharedEngineHostActivity :
             val textureView = FlutterTextureView(this)
             FlutterView(this, textureView)
         } else {
+            // Note: If a specific OEM Vulkan/Impeller driver still blanks FlutterSurfaceView
+            // during immersiveSticky transitions, switching this branch to FlutterTextureView
+            // is the isolated 2-line fallback.
             val surfaceView = FlutterSurfaceView(this, false)
             FlutterView(this, surfaceView)
         }

@@ -2,6 +2,7 @@
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/features/bubbles/controllers/bubble_session_controller.dart';
 import 'package:ferrous/features/bubbles/controllers/bubble_settings_controller.dart';
 import 'package:ferrous/features/bubbles/widgets/bubble_action_helper.dart';
 import 'package:ferrous/features/reader/models/reader_host_context.dart';
@@ -23,6 +24,20 @@ class SplitReaderScreen extends StatefulWidget {
 
 class _SplitReaderScreenState extends State<SplitReaderScreen> {
   double _dividerPosition = 0.5;
+  bool _detachedSuspendedBooks = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_detachedSuspendedBooks) {
+      _detachedSuspendedBooks = true;
+      try {
+        final session = context.read<BubbleSessionController>();
+        session.detachBookIfSuspended(widget.leftBook.id);
+        session.detachBookIfSuspended(widget.rightBook.id);
+      } catch (_) {}
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

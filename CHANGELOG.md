@@ -1,3 +1,13 @@
+## [1.4.9-alpha.3] - 2026-12-19
+
+### Added
+- **Parked bubbles banner in the app.** When floating reading bubbles are paused while you are using Ferrous, a compact banner now appears above the bottom navigation (or below the top HUD) so you can see and resume your parked books at a glance.
+
+### Improved
+- **Smarter floating bubble visibility while using Ferrous.** Opening the main app now automatically suppresses and parks the floating bubble head so it stays out of your way, and updates the foreground notification accordingly.
+- **More reliable bubble switching and lifecycle handling.** Added active host mode tracking between the main app and bubble canvas, improved suspended session detachment when opening books in split reader, and safeguarded expanding bubbles from the main app.
+- **Cleaner bubble avatar monograms.** Adjusted fallback monogram scaling and disabled system text scaling inside avatars so initials always fit cleanly.
+
 ## [1.4.9-alpha.2] - 2026-12-19
 
 ### Added

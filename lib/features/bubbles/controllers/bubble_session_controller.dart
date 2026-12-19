@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:ferrous/core/models/annotation.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/services/diagnostic_logger.dart';
 import 'package:ferrous/core/services/reader_memory_governor.dart';
 import 'package:ferrous/data/models/reader_theme_config.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
@@ -23,6 +24,10 @@ enum BubbleDisplayState {
 
   /// Translucent expanded reading canvas hosted inside BubbleCanvasActivity.
   expanded,
+
+  /// MainActivity is foregrounded while bubble slots remain parked (native head
+  /// hidden with `View.GONE` and background TTS preserved uninterrupted).
+  suspendedInApp,
 }
 
 /// 3-tier memory hydration classification for an open bubble book slot.
@@ -116,6 +121,9 @@ class BubbleSessionController extends ChangeNotifier {
   String _lastSyncedTtsTitle = '';
   BubbleHeadPayload? _lastPushedHeadPayload;
   bool _isHandlingUserLeaveHint = false;
+  bool _isLaunchingExpandedFromMain = false;
+  bool _hasPreservedAudioFocus = false;
+  Timer? _expandLaunchGuardTimer;
   bool _disposed = false;
 
   _ActiveFullScreenReaderHandle? _activeFullScreenReader;
@@ -159,11 +167,24 @@ class BubbleSessionController extends ChangeNotifier {
 
   bool get isInApp => _displayState == BubbleDisplayState.inApp;
 
-  bool get isBubbleActive => _displayState != BubbleDisplayState.inApp;
+  bool get isSuspendedInApp =>
+      _displayState == BubbleDisplayState.suspendedInApp;
+
+  bool get hasSuspendedBubbles =>
+      _displayState == BubbleDisplayState.suspendedInApp && _slots.isNotEmpty;
+
+  bool get isBubbleActive =>
+      _displayState == BubbleDisplayState.collapsed ||
+      _displayState == BubbleDisplayState.expanded;
+
+  bool get hasActiveOrSuspendedSession =>
+      _displayState != BubbleDisplayState.inApp && _slots.isNotEmpty;
 
   bool get isCollapsed => _displayState == BubbleDisplayState.collapsed;
 
   bool get isExpanded => _displayState == BubbleDisplayState.expanded;
+
+  bool get isLaunchingExpandedFromMain => _isLaunchingExpandedFromMain;
 
   BubbleExpandRequest? get lastExpandRequest => _lastExpandRequest;
 
@@ -290,7 +311,20 @@ class BubbleSessionController extends ChangeNotifier {
   Future<void> _reconcileWithNativeOverlayOnStartup() async {
     if (_disposed) return;
     final nativeState = await _platform.getNativeOverlayState();
-    if (_disposed || nativeState == null || !nativeState.isServiceRunning) {
+    if (_disposed || nativeState == null) {
+      return;
+    }
+
+    if (!nativeState.isServiceRunning) {
+      // Clear stale persisted slots when the overlay service is no longer alive
+      // so cold-start recovery cannot resurrect ghost parked bubbles.
+      if (_slots.isNotEmpty || _activeBookId != null) {
+        _slots.clear();
+        _activeBookId = null;
+        _displayState = BubbleDisplayState.inApp;
+        await _persistSlots();
+        notifyListeners();
+      }
       return;
     }
 
@@ -304,7 +338,10 @@ class BubbleSessionController extends ChangeNotifier {
       return;
     }
 
-    if (nativeState.isCanvasVisible || nativeState.isExpanding) {
+    if (nativeState.hostMode == BubbleHostMode.main ||
+        nativeState.isSuppressedForMainApp) {
+      _displayState = BubbleDisplayState.suspendedInApp;
+    } else if (nativeState.isCanvasVisible || nativeState.isExpanding) {
       _displayState = BubbleDisplayState.expanded;
     } else {
       _displayState = BubbleDisplayState.collapsed;
@@ -323,12 +360,12 @@ class BubbleSessionController extends ChangeNotifier {
     if (_isEInk == nextEInk && _accentColorArgb == nextAccent) return;
     _isEInk = nextEInk;
     _accentColorArgb = nextAccent;
-    if (isBubbleActive) {
+    if (hasActiveOrSuspendedSession) {
       unawaited(_pushHeadUpdateToNative());
     }
   }
 
-  // --- Active full-screen reader tracking (for onUserLeaveHint) ---
+  // --- Active full-screen reader tracking (for onUserLeaveHint & A1 handoff) ---
 
   void registerFullScreenReader({
     required Object token,
@@ -340,6 +377,17 @@ class BubbleSessionController extends ChangeNotifier {
       bookId: bookId,
       popReader: popReader,
     );
+    detachBookIfSuspended(bookId);
+  }
+
+  /// Sub-policy A1 helper for non-full-screen reader hosts (such as Split View)
+  /// that should detach [bookId] from suspended parked bubble slots without
+  /// registering for single-book `onUserLeaveHint` auto-minimize.
+  void detachBookIfSuspended(String bookId) {
+    if (_displayState == BubbleDisplayState.suspendedInApp &&
+        containsBook(bookId)) {
+      unawaited(_detachBookFromSuspendedBubbles(bookId));
+    }
   }
 
   void unregisterFullScreenReader(Object token) {
@@ -414,6 +462,10 @@ class BubbleSessionController extends ChangeNotifier {
       );
     }
 
+    final previousSlots = List<BubbleBookSlot>.from(_slots);
+    final previousActiveBookId = _activeBookId;
+    final previousWasLaunchedFromMainApp = _wasLaunchedFromMainApp;
+
     if (overflow > 0 && replaceOldestIfFull) {
       final toReplace = findReplacementCandidates(
         overflow,
@@ -461,13 +513,19 @@ class BubbleSessionController extends ChangeNotifier {
     }
 
     final previousState = _displayState;
+    final isFromMainApp = previousState == BubbleDisplayState.inApp ||
+        previousState == BubbleDisplayState.suspendedInApp;
     _activeBookId = primaryBook.id;
-    if (launchedFromMainApp && previousState == BubbleDisplayState.inApp) {
+    if (launchedFromMainApp && isFromMainApp) {
       _wasLaunchedFromMainApp = true;
     }
 
     final targetState =
         startExpanded ? BubbleDisplayState.expanded : BubbleDisplayState.collapsed;
+
+    if (isFromMainApp && startExpanded) {
+      _startExpandLaunchGuard();
+    }
 
     // Set expanded state BEFORE entering native session so BubbleCanvasActivity
     // renders the bubble surface on its very first frame with zero AppShell flash.
@@ -477,23 +535,28 @@ class BubbleSessionController extends ChangeNotifier {
 
     final payload = _buildHeadPayload();
     bool ok;
-    if (previousState == BubbleDisplayState.inApp) {
+    if (isFromMainApp ||
+        (startExpanded && previousState == BubbleDisplayState.collapsed)) {
       ok = await _platform.enterBubbleSession(
         payload,
         startExpanded: startExpanded,
-      );
-    } else if (startExpanded && previousState == BubbleDisplayState.collapsed) {
-      ok = await _platform.enterBubbleSession(
-        payload,
-        startExpanded: true,
       );
     } else {
       ok = await _platform.updateBubbleHead(payload);
     }
 
     if (!ok) {
-      if (previousState == BubbleDisplayState.inApp) {
-        _displayState = BubbleDisplayState.inApp;
+      if (isFromMainApp && startExpanded) {
+        _clearExpandLaunchGuard();
+      }
+      _slots
+        ..clear()
+        ..addAll(previousSlots);
+      _activeBookId = previousActiveBookId;
+      _wasLaunchedFromMainApp = previousWasLaunchedFromMainApp;
+      _displayState = previousState;
+      await _persistSlots();
+      if (!_disposed) {
         notifyListeners();
       }
       return const BubbleOpenResult(BubbleOpenStatus.failed);
@@ -553,7 +616,7 @@ class BubbleSessionController extends ChangeNotifier {
     await _persistSlots();
     notifyListeners();
 
-    if (isBubbleActive) {
+    if (hasActiveOrSuspendedSession) {
       await _pushHeadUpdateToNative();
     }
   }
@@ -601,7 +664,7 @@ class BubbleSessionController extends ChangeNotifier {
     await _persistSlots();
     notifyListeners();
 
-    if (isBubbleActive) {
+    if (hasActiveOrSuspendedSession) {
       await _pushHeadUpdateToNative();
       _syncTtsForegroundToNative();
     }
@@ -615,6 +678,7 @@ class BubbleSessionController extends ChangeNotifier {
   Future<void> collapseToHead() async {
     if (_disposed || _displayState != BubbleDisplayState.expanded) return;
 
+    _clearExpandLaunchGuard();
     final outgoingSlot = activeSlot;
     _memoryGovernor.cancelActivePrefetches();
     _displayState = BubbleDisplayState.collapsed;
@@ -707,6 +771,8 @@ class BubbleSessionController extends ChangeNotifier {
   Future<void> closeAllBubbles({bool closeMainApp = false}) async {
     if (_disposed) return;
 
+    _clearExpandLaunchGuard();
+    _hasPreservedAudioFocus = false;
     _memoryGovernor.cancelActivePrefetches();
 
     final slotsToEvict = List<BubbleBookSlot>.from(_slots);
@@ -738,6 +804,68 @@ class BubbleSessionController extends ChangeNotifier {
     await _platform.closeAllBubblesAndExit(closeMainApp: closeMainApp);
   }
 
+  /// Re-opens the expanded bubble reading canvas from parked slots while
+  /// `MainActivity` is foregrounded (`suspendedInApp`).
+  Future<bool> resumeSuspendedBubbles() async {
+    if (_disposed ||
+        _displayState != BubbleDisplayState.suspendedInApp ||
+        _slots.isEmpty) {
+      return false;
+    }
+
+    final hasOverlay = await _platform.hasOverlayPermission();
+    if (_disposed || _displayState != BubbleDisplayState.suspendedInApp) {
+      return false;
+    }
+    if (!hasOverlay) {
+      return false;
+    }
+
+    _pruneMissingBooks();
+    if (_slots.isEmpty) {
+      await closeAllBubbles(closeMainApp: false);
+      return false;
+    }
+
+    final active = activeSlot;
+    if (active != null) {
+      final fresh = _bookRepository.getBook(active.bookId);
+      if (fresh != null) {
+        final idx = _slots.indexWhere((s) => s.bookId == fresh.id);
+        if (idx != -1) {
+          _slots[idx] = BubbleBookSlot.fromBook(
+            fresh,
+            lastActivatedAt: DateTime.now(),
+          );
+        }
+        _activeBookId = fresh.id;
+      }
+    }
+
+    _startExpandLaunchGuard();
+    _displayState = BubbleDisplayState.expanded;
+    await _persistSlots();
+    notifyListeners();
+
+    final payload = _buildHeadPayload();
+    final ok = await _platform.enterBubbleSession(
+      payload,
+      startExpanded: true,
+    );
+    if (!ok) {
+      _clearExpandLaunchGuard();
+      if (!_disposed) {
+        _displayState = BubbleDisplayState.suspendedInApp;
+        notifyListeners();
+      }
+      return false;
+    }
+
+    _lastPushedHeadPayload = payload;
+    _syncTtsForegroundToNative(force: true);
+    return true;
+  }
+
   /// Collapses the expanded canvas if the user leaves `BubbleCanvasActivity`
   /// via Home/Recents so tapping the Ferrous launcher icon never reveals a
   /// stale expanded route inside `MainActivity`.
@@ -755,6 +883,127 @@ class BubbleSessionController extends ChangeNotifier {
     _platform.onAudioFocusChanged = _handleAudioFocusChanged;
     _platform.onThermalStatusChanged = _handleThermalStatusChanged;
     _platform.onNotificationTtsAction = _handleNotificationTtsAction;
+    _platform.onHostModeChanged = _handleHostModeChanged;
+  }
+
+  Future<void> _handleHostModeChanged(BubbleHostMode mode) async {
+    if (_disposed) return;
+    final previousState = _displayState;
+    DiagnosticLogger.instance.log(
+      'Bubbles',
+      'hostMode=${mode.wireName} prevState=$previousState slots=${_slots.length}',
+    );
+
+    switch (mode) {
+      case BubbleHostMode.main:
+        _clearExpandLaunchGuard();
+        if (previousState == BubbleDisplayState.inApp) {
+          break;
+        }
+        final wasExpanded = _displayState == BubbleDisplayState.expanded;
+        final outgoingSlot = wasExpanded ? activeSlot : null;
+        final nextState = _slots.isNotEmpty
+            ? BubbleDisplayState.suspendedInApp
+            : BubbleDisplayState.inApp;
+
+        if (wasExpanded) {
+          _memoryGovernor.cancelActivePrefetches();
+        }
+        if (_displayState != nextState) {
+          _displayState = nextState;
+          notifyListeners();
+        }
+        if (wasExpanded) {
+          if (outgoingSlot != null &&
+              outgoingSlot.bookId != _activeFullScreenReader?.bookId) {
+            await _evictBookResources(
+              outgoingSlot.bookId,
+              slot: outgoingSlot,
+              stopTtsIfOwner: false,
+            );
+          }
+          _memoryGovernor.trimImageCache();
+        }
+        await _persistSlots();
+        break;
+
+      case BubbleHostMode.none:
+        if (_displayState == BubbleDisplayState.suspendedInApp) {
+          if (_slots.isNotEmpty) {
+            _displayState = BubbleDisplayState.collapsed;
+            notifyListeners();
+            await _pushHeadUpdateToNative(force: true);
+            _syncTtsForegroundToNative(force: true);
+          } else {
+            _displayState = BubbleDisplayState.inApp;
+            notifyListeners();
+          }
+        }
+        break;
+
+      case BubbleHostMode.bubble:
+        _clearExpandLaunchGuard();
+        break;
+    }
+  }
+
+  /// Sub-policy A1: when [bookId] opens full screen inside `MainActivity`
+  /// while bubbles are suspended, detach only that book from parked slots
+  /// without stopping its TTS lease or evicting its active PDF document.
+  Future<void> _detachBookFromSuspendedBubbles(String bookId) async {
+    await Future<void>.microtask(() {});
+    if (_disposed ||
+        _displayState != BubbleDisplayState.suspendedInApp ||
+        !containsBook(bookId)) {
+      return;
+    }
+
+    _slots.removeWhere((s) => s.bookId == bookId);
+    DiagnosticLogger.instance.log(
+      'Bubbles',
+      'A1 detached book=$bookId remaining=${_slots.length}',
+    );
+
+    if (_slots.isEmpty) {
+      final preserveAudioFocus = _ttsCoordinator.isActive;
+      _hasPreservedAudioFocus = preserveAudioFocus;
+      _activeBookId = null;
+      _displayState = BubbleDisplayState.inApp;
+      _wasLaunchedFromMainApp = false;
+      _lastPushedHeadPayload = null;
+      _lastSyncedTtsForegroundActive = false;
+      _lastSyncedTtsPlaying = false;
+      _lastSyncedTtsTitle = '';
+      await _persistSlots();
+      notifyListeners();
+      await _platform.closeAllBubblesAndExit(
+        closeMainApp: false,
+        preserveAudioFocus: preserveAudioFocus,
+      );
+      return;
+    }
+
+    if (_activeBookId == bookId) {
+      _activeBookId = _slots.first.bookId;
+    }
+    await _persistSlots();
+    notifyListeners();
+    await _pushHeadUpdateToNative(force: true);
+  }
+
+  void _startExpandLaunchGuard() {
+    _expandLaunchGuardTimer?.cancel();
+    _isLaunchingExpandedFromMain = true;
+    _expandLaunchGuardTimer = Timer(const Duration(milliseconds: 1500), () {
+      _expandLaunchGuardTimer = null;
+      _isLaunchingExpandedFromMain = false;
+    });
+  }
+
+  void _clearExpandLaunchGuard() {
+    _expandLaunchGuardTimer?.cancel();
+    _expandLaunchGuardTimer = null;
+    _isLaunchingExpandedFromMain = false;
   }
 
   Future<void> _handleExpandRequested(BubbleExpandRequest request) async {
@@ -769,6 +1018,21 @@ class BubbleSessionController extends ChangeNotifier {
     if (_slots.isEmpty) {
       await closeAllBubbles(closeMainApp: false);
       return;
+    }
+
+    // Pop any active full-screen reader before mounting /bubble_canvas so two
+    // live ReaderScreen trees are never mounted in the root Navigator.
+    final activeReader = _activeFullScreenReader;
+    if (activeReader != null) {
+      if (_ttsCoordinator.isBookActive(activeReader.bookId)) {
+        _ttsCoordinator.detachLeaseForBackground(activeReader.bookId);
+      }
+      _activeFullScreenReader = null;
+      activeReader.popReader();
+    }
+
+    if (_displayState == BubbleDisplayState.suspendedInApp) {
+      _startExpandLaunchGuard();
     }
 
     // Refresh active book metadata from Hive before mounting the reader
@@ -799,7 +1063,10 @@ class BubbleSessionController extends ChangeNotifier {
   Future<void> _handleUserLeaveHint() async {
     if (_disposed || _isHandlingUserLeaveHint) return;
     if (!_settings.effectiveAutoMinimizeOnHome) return;
-    if (_displayState != BubbleDisplayState.inApp) return;
+    if (_displayState != BubbleDisplayState.inApp &&
+        _displayState != BubbleDisplayState.suspendedInApp) {
+      return;
+    }
 
     final activeReader = _activeFullScreenReader;
     if (activeReader == null) return;
@@ -865,8 +1132,11 @@ class BubbleSessionController extends ChangeNotifier {
     if (!changed) return;
 
     if (_slots.isEmpty) {
-      if (isBubbleActive) {
-        unawaited(closeAllBubbles(closeMainApp: _wasLaunchedFromMainApp));
+      if (_displayState != BubbleDisplayState.inApp) {
+        final closeMain = _displayState == BubbleDisplayState.suspendedInApp
+            ? false
+            : _wasLaunchedFromMainApp;
+        unawaited(closeAllBubbles(closeMainApp: closeMain));
       } else {
         unawaited(_persistSlots());
         notifyListeners();
@@ -877,7 +1147,7 @@ class BubbleSessionController extends ChangeNotifier {
     unawaited(_persistSlots());
     notifyListeners();
 
-    if (isBubbleActive) {
+    if (hasActiveOrSuspendedSession) {
       unawaited(_pushHeadUpdateToNative());
       _syncTtsForegroundToNative();
     }
@@ -946,19 +1216,38 @@ class BubbleSessionController extends ChangeNotifier {
   void _onSettingsChanged() {
     if (_disposed) return;
     if (!_settings.bubbleModeEnabled) {
-      if (isBubbleActive || _slots.isNotEmpty) {
+      if (_displayState != BubbleDisplayState.inApp || _slots.isNotEmpty) {
         unawaited(closeAllBubbles(closeMainApp: false));
       }
       return;
     }
 
-    if (isBubbleActive) {
+    if (hasActiveOrSuspendedSession) {
       unawaited(_pushHeadUpdateToNative());
     }
   }
 
   void _onTtsCoordinatorChanged() {
-    if (_disposed || !isBubbleActive) return;
+    if (_disposed) return;
+    if (!hasActiveOrSuspendedSession) {
+      if (_hasPreservedAudioFocus && !_ttsCoordinator.isActive) {
+        _hasPreservedAudioFocus = false;
+        _lastSyncedTtsForegroundActive = false;
+        _lastSyncedTtsPlaying = false;
+        _lastSyncedTtsTitle = '';
+        unawaited(
+          _platform.setTtsForegroundActive(
+            active: false,
+            title: '',
+            isPlaying: false,
+          ),
+        );
+      }
+      return;
+    }
+    if (_ttsCoordinator.isActive) {
+      _hasPreservedAudioFocus = false;
+    }
     _syncTtsForegroundToNative();
     unawaited(_pushHeadUpdateToNative());
   }
@@ -980,7 +1269,7 @@ class BubbleSessionController extends ChangeNotifier {
   }
 
   Future<void> _pushHeadUpdateToNative({bool force = false}) async {
-    if (_disposed || !isBubbleActive || _slots.isEmpty) return;
+    if (_disposed || !hasActiveOrSuspendedSession || _slots.isEmpty) return;
     final payload = _buildHeadPayload();
     if (!force && payload == _lastPushedHeadPayload) return;
     _lastPushedHeadPayload = payload;
@@ -1000,7 +1289,7 @@ class BubbleSessionController extends ChangeNotifier {
   }
 
   void _syncTtsForegroundToNative({bool force = false}) {
-    final active = isBubbleActive && _ttsCoordinator.isActive;
+    final active = hasActiveOrSuspendedSession && _ttsCoordinator.isActive;
     final playing = active && _ttsCoordinator.isPlaying;
     final title = _ttsCoordinator.ownerBookTitle ?? activeSlot?.title ?? '';
 
@@ -1130,6 +1419,7 @@ class BubbleSessionController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _clearExpandLaunchGuard();
     _bookRepository.removeListener(_onBookRepositoryChanged);
     _settings.removeListener(_onSettingsChanged);
     _ttsCoordinator.removeListener(_onTtsCoordinatorChanged);
@@ -1139,6 +1429,7 @@ class BubbleSessionController extends ChangeNotifier {
     _platform.onAudioFocusChanged = null;
     _platform.onThermalStatusChanged = null;
     _platform.onNotificationTtsAction = null;
+    _platform.onHostModeChanged = null;
     super.dispose();
   }
 }

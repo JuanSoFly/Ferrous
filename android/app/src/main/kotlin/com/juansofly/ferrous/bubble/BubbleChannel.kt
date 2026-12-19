@@ -109,6 +109,8 @@ class BubbleChannel(
                         "isServiceRunning" to (service != null),
                         "isCanvasVisible" to (engineHost.currentHostMode == FerrousEngineHost.HostMode.BUBBLE),
                         "isExpanding" to (service?.isExpandedOrExpanding == true),
+                        "hostMode" to engineHost.currentHostMode.name.lowercase(),
+                        "isSuppressedForMainApp" to (service?.isSuppressedForMain == true),
                     ),
                 )
             }
@@ -136,12 +138,22 @@ class BubbleChannel(
                 startExpanded = startExpanded,
             )
 
-            // Minimize MainActivity so the floating bubble (or translucent canvas)
-            // sits over the user's underlying app / home screen.
-            if (engineHost.currentHostMode == FerrousEngineHost.HostMode.MAIN) {
-                (engineHost.currentActivity as? MainActivity)?.moveTaskToBack(true)
+            // Only move MainActivity to back when collapsing directly into the head.
+            // When startExpanded is true, FerrousEngineHost.attach() moves MainActivity
+            // to back AFTER BubbleCanvasActivity claims ownership, preserving BAL safety
+            // and avoiding a spurious appIsPaused() race.
+            var moveFailed = false
+            if (!startExpanded && engineHost.currentHostMode == FerrousEngineHost.HostMode.MAIN) {
+                val moved = (engineHost.currentActivity as? MainActivity)?.moveTaskToBack(true) ?: false
+                moveFailed = !moved
             }
             result.success(true)
+            if (moveFailed) {
+                Log.w(TAG, "moveTaskToBack(true) returned false; keeping MainActivity in suspended mode")
+                mainHandler.post {
+                    notifyHostModeChanged(FerrousEngineHost.HostMode.MAIN)
+                }
+            }
         } catch (e: Exception) {
             Log.e(TAG, "enterBubbleSession failed: ${e.message}", e)
             result.error("BUBBLE_START_FAILED", e.message, null)
@@ -166,8 +178,11 @@ class BubbleChannel(
         val bookId = call.argument<String>("bookId") ?: ""
         val keepRemainingBubbles = call.argument<Boolean>("keepRemainingBubbles") ?: false
 
-        if (keepRemainingBubbles && BubbleOverlayService.isRunning) {
-            BubbleOverlayService.instance?.showHeadForCollapse()
+        val keepRemaining = keepRemainingBubbles && BubbleOverlayService.isRunning
+        if (keepRemaining) {
+            // Suppress restoring the native head during the brief transition so it
+            // does not flash over MainActivity before HostMode.MAIN hides it.
+            BubbleOverlayService.instance?.prepareForPromoteOrShutdown()
             engineHost.finishBubbleCanvasIfRunning()
         } else {
             BubbleOverlayService.instance?.prepareForPromoteOrShutdown()
@@ -190,14 +205,20 @@ class BubbleChannel(
             result.success(true)
         } catch (e: Exception) {
             Log.e(TAG, "promoteToFullApp failed: ${e.message}", e)
+            if (keepRemaining) {
+                BubbleOverlayService.instance?.showHeadForCollapse()
+            }
             result.error("PROMOTE_FAILED", e.message, null)
         }
     }
 
     private fun handleCloseAllBubblesAndExit(call: MethodCall, result: MethodChannel.Result) {
         val closeMainApp = call.argument<Boolean>("closeMainApp") ?: false
+        val preserveAudioFocus = call.argument<Boolean>("preserveAudioFocus") ?: false
 
-        audioFocusManager.abandonFocus()
+        if (!preserveAudioFocus) {
+            audioFocusManager.abandonFocus()
+        }
         BubbleOverlayService.instance?.prepareForPromoteOrShutdown()
         BubbleOverlayService.stop(appContext)
         engineHost.finishBubbleCanvasIfRunning()
@@ -365,6 +386,10 @@ class BubbleChannel(
 
     fun notifyNotificationTtsAction(action: String) {
         invokeOnMainThread("onNotificationTtsAction", mapOf("action" to action))
+    }
+
+    fun notifyHostModeChanged(mode: FerrousEngineHost.HostMode) {
+        invokeOnMainThread("onHostModeChanged", mapOf("mode" to mode.name.lowercase()))
     }
 
     private fun invokeOnMainThread(
