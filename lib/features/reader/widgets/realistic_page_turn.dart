@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:ferrous/features/reader/widgets/table_gesture_coordinator.dart';
 
 /// Callback when a page turn begins or finishes.
 typedef PageTurnCallback = void Function(int newIndex);
@@ -517,6 +518,7 @@ class RealisticPageTurnState extends State<RealisticPageTurn>
         final width = constraints.maxWidth;
         final height = constraints.maxHeight;
         final size = Size(width, height);
+        final tableCoordinator = TableGestureCoordinatorScope.maybeOf(context);
 
         return RawGestureDetector(
           behavior: HitTestBehavior.translucent,
@@ -530,9 +532,13 @@ class RealisticPageTurnState extends State<RealisticPageTurn>
                     widget.enabled &&
                     !_isAnimating &&
                     (widget.canSwipe?.call() ?? true),
+                shouldYieldDirection: (dx) =>
+                    tableCoordinator?.shouldYieldHorizontalDrag(dx) ?? false,
               ),
               (_DominantHorizontalDragGestureRecognizer instance) {
                 instance
+                  ..shouldYieldDirection = ((dx) =>
+                      tableCoordinator?.shouldYieldHorizontalDrag(dx) ?? false)
                   ..onDown = _handleHorizontalDragDown
                   ..onStart = _handleHorizontalDragStart
                   ..onUpdate = (details) {
@@ -896,16 +902,39 @@ class _DominantHorizontalDragGestureRecognizer
   _DominantHorizontalDragGestureRecognizer({
     super.debugOwner,
     this.canDrag,
+    this.shouldYieldDirection,
   });
 
   final ValueGetter<bool>? canDrag;
+  bool Function(double dx)? shouldYieldDirection;
+  double? _downX;
+  double _lastDx = 0.0;
 
   @override
   void addAllowedPointer(PointerDownEvent event) {
     if (canDrag != null && !canDrag!()) {
       return;
     }
+    _downX = event.position.dx;
+    _lastDx = 0.0;
     super.addAllowedPointer(event);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event is PointerMoveEvent && _downX != null) {
+      _lastDx = event.position.dx - _downX!;
+      if (shouldYieldDirection != null &&
+          _lastDx.abs() > 1.0 &&
+          shouldYieldDirection!(_lastDx)) {
+        resolve(GestureDisposition.rejected);
+        return;
+      }
+    } else if (event is PointerUpEvent || event is PointerCancelEvent) {
+      _downX = null;
+      _lastDx = 0.0;
+    }
+    super.handleEvent(event);
   }
 
   @override
@@ -914,6 +943,9 @@ class _DominantHorizontalDragGestureRecognizer
     double? deviceTouchSlop,
   ) {
     if (canDrag != null && !canDrag!()) {
+      return false;
+    }
+    if (shouldYieldDirection != null && shouldYieldDirection!(_lastDx)) {
       return false;
     }
     // Android pan slop is ~8.0. By declaring victory when horizontal delta exceeds

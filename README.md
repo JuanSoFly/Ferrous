@@ -73,7 +73,7 @@ Download precompiled Android APKs from [GitHub Releases](https://github.com/Juan
 > sha256sum -c SHA256SUMS.txt
 >
 > # Or verify build provenance via GitHub CLI
-> gh attestation verify ferrous-v1.4.7-arm64-v8a.apk --repo JuanSoFly/Ferrous
+> gh attestation verify ferrous-v1.4.8-arm64-v8a.apk --repo JuanSoFly/Ferrous
 > ```
 > *(F-Droid metadata is tracked in [`fdroid/com.juansofly.ferrous.yml`](fdroid/com.juansofly.ferrous.yml)).*
 
@@ -137,6 +137,7 @@ Ferrous Reader is an open-source, offline-first reader for Android built for spe
 
 ## Key Features
 
+- **Floating Reading Bubbles**: Keep up to 5 books floating as compact cover heads over any app. Tap a bubble to read in a floating card, switch books from the top head strip, launch from the library, readers, or Split View, auto-minimize on Home, or drag down to `X` to close. *(Opt-in via **Settings > Floating Reading Bubbles**; off by default.)*
 - **Screen-Fitted Paging**: Fits EPUB, MOBI/AZW, and TXT chapters cleanly to your screen in horizontal or vertical paged modes, plus continuous scroll.
 - **Typography & Paper Themes**: Customizable fonts, spacing, and margins with 8 color palettes, 9 realistic paper textures, and subtle book spine shading.
 - **3D Page Turn**: Smooth page-curl animations alongside slide and instant page transitions.
@@ -144,7 +145,7 @@ Ferrous Reader is an open-source, offline-first reader for Android built for spe
 - **E-Ink Mode**: High-contrast monochrome reading theme with instant page turns.
 - **Fast PDF Engine**: Powered by Google PDFium for crisp rendering, quick page flipping, text selection, and automatic margin cropping.
 - **Comic & Manga Reader**: Direct CBZ, CBR, ZIP, and RAR support with smooth zooming and adaptive edge colors.
-- **Text-to-Speech (TTS)**: Sentence-synced narration with customizable highlight styles, speed, and pitch.
+- **Text-to-Speech (TTS)**: Sentence-synced narration with customizable highlight styles, speed, pitch, and background playback across floating bubbles with notification controls.
 - **Instant Dictionary**: Look up word definitions directly from the text selection menu.
 - **Fast Local Scanning**: Indexes books across device folders and Android storage trees in seconds.
 - **Private & Offline**: Zero telemetry, zero analytics, local Hive storage, and built-in diagnostic log export.
@@ -204,7 +205,8 @@ flowchart LR
 
 ### Separation of Concerns
 
-- **Flutter (Frontend)**: Material 3 UI, 5 layout dimensions, paged and continuous readers, local Hive storage, annotations, and dictionary lookup.
+- **Flutter (Frontend)**: Material 3 UI, 5 layout dimensions, paged and continuous readers, expanded floating bubble canvas, local Hive storage, annotations, and dictionary lookup.
+- **Android Native (Kotlin)**: Scoped storage (SAF) bridge and the opt-in floating bubble head overlay service with foreground notification controls.
 - **Rust (Backend)**: Async I/O with `tokio`, PDFium rendering and caching, streaming ZIP/RAR and JPEG decoding, TTS sentence segmentation, and text encoding detection.
 
 ---
@@ -321,9 +323,9 @@ flutter build apk --split-per-abi --release --obfuscate --split-debug-info=build
 ```
 
 Outputs are generated in `build/app/outputs/flutter-apk/`:
-- `ferrous-v1.4.7-arm64-v8a.apk` (modern 64-bit devices)
-- `ferrous-v1.4.7-armeabi-v7a.apk` (legacy 32-bit devices)
-- `ferrous-v1.4.7-x86_64.apk` (emulators & ChromeOS)
+- `ferrous-v1.4.8-arm64-v8a.apk` (modern 64-bit devices)
+- `ferrous-v1.4.8-armeabi-v7a.apk` (legacy 32-bit devices)
+- `ferrous-v1.4.8-x86_64.apk` (emulators & ChromeOS)
 
 ### Android App Bundle (AAB)
 
@@ -343,7 +345,7 @@ Output:
 ```text
 Ferrous/
 ├── .github/workflows/       # CI/CD lint, release packaging & download stats
-├── android/                 # Android native project & SAF integration
+├── android/                 # Android native project, SAF & floating bubble overlay
 │   └── app/src/main/jniLibs # Target ABI native libraries (libpdfium.so)
 ├── assets/                  # Launcher icons, showcase animations & visuals
 ├── docs/                    # Technical guides (PDFium setup, architecture notes)
@@ -354,11 +356,12 @@ Ferrous/
 │   ├── data/                # Hive adapters, repositories, SAF & TTS services
 │   ├── features/            # Feature modules
 │   │   ├── annotations/     # Notes & centralized Annotations Hub
+│   │   ├── bubbles/         # Floating reading bubbles, head strip & quick picker
 │   │   ├── collections/     # Custom shelves & book grouping
 │   │   ├── dictionary/      # In-app word definitions dialog
 │   │   ├── library/         # Library carousel, grid views & book cards
 │   │   ├── reader/          # Format readers (PDF, EPUB, MOBI, CBZ, TXT, DOCX, Split)
-│   │   └── settings/        # Themes, spatial dimensions & library locations
+│   │   └── settings/        # Themes, spatial dimensions, bubbles & library locations
 │   └── src/rust/            # Auto-generated Dart FFI bridge code
 ├── rust/                    # Native Rust compute crate (crate:rust_lib_ferrous)
 │   ├── Cargo.toml           # Crate dependencies & fat LTO release profile
@@ -370,6 +373,17 @@ Ferrous/
 ---
 
 ## Troubleshooting
+
+### Floating Reading Bubbles Permission (Android 13+ / Sideloaded APKs)
+
+If **Display over other apps** is greyed out after installing via GitHub Releases or Obtainium:
+
+1. Open **Settings > Floating Reading Bubbles** in Ferrous and tap **Open App Info** (or open Ferrous in Android App Info).
+2. Tap the **⋮** menu in the top-right corner and select **Allow restricted settings**.
+3. Return to **Settings > Floating Reading Bubbles** and enable **Display over other apps**.
+
+> [!TIP]
+> On Xiaomi/POCO, OPPO, and Vivo devices, also allow **Display pop-up windows while running in the background** and set battery optimization to **Unrestricted** so tapping a collapsed bubble opens smoothly.
 
 ### Missing PDFium Library (`dlopen failed`)
 

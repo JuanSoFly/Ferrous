@@ -1,3 +1,16 @@
+## [1.4.9-alpha.1] - 2026-12-19
+
+### Added
+- **Much better tables across books and documents.** Tables in EPUB, MOBI, TXT, and DOCX books now display cleanly with clearer borders, spacing, and consistent styling across light, dark, and E-Ink themes.
+- **Smooth side-to-side scrolling for wide tables.** Wide tables can now be swiped left and right without accidentally turning the page, while swiping past the edge of a table still turns the page normally.
+- **Automatic cleanup of messy tables.** Broken or overly complex tables, unnecessary layout wrappers, and stray spacing are now tidied up automatically so they are easier to read on any screen size.
+
+### Improved
+- **Better page splitting for tall tables.** Long tables in paged reading mode now fit and break across pages more naturally without cutting off content.
+- **More accurate read-aloud and highlights around tables.** Text-to-speech and highlights now avoid repeating table headers or getting confused by table layouts.
+- **Richer DOCX and TXT table loading.** Documents with tables now load with better structure, alignment, and formatting.
+- **Updated README.** Added details and troubleshooting tips for Floating Reading Bubbles.
+
 ## [1.4.8] - 2026-12-18
 
 ### Added

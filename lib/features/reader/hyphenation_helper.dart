@@ -150,7 +150,7 @@ class HyphenationHelper {
   static void _injectIndentTagsRecursive(dom.Node node, {Map<String, ResolvedCssRule>? cssRules}) {
     if (node is dom.Element) {
       final tag = node.localName?.toLowerCase();
-      if ({'pre', 'code', 'script', 'style', 'tt', 'kbd', 'samp', 'var', 'a'}.contains(tag)) {
+      if ({'pre', 'code', 'script', 'style', 'tt', 'kbd', 'samp', 'var', 'a', 'table'}.contains(tag)) {
         return;
       }
       if (_isParagraphElement(node, cssRules: cssRules)) {
@@ -325,7 +325,10 @@ class HyphenationHelper {
     while (current != null) {
       if (current is dom.Element) {
         final tag = current.localName?.toLowerCase();
-        if ({'pre', 'code', 'script', 'style', 'tt', 'kbd', 'samp', 'var'}.contains(tag)) {
+        if ({
+          'pre', 'code', 'script', 'style', 'tt', 'kbd', 'samp', 'var',
+          'table', 'td', 'th', 'caption',
+        }.contains(tag)) {
           return true;
         }
       }
@@ -343,7 +346,7 @@ class HyphenationHelper {
     if (node == null) return;
 
     if (node is dom.Element &&
-        {'pre', 'code', 'script', 'style', 'tt', 'kbd', 'samp', 'var', 'a'}.contains(node.localName?.toLowerCase())) {
+        {'pre', 'code', 'script', 'style', 'tt', 'kbd', 'samp', 'var', 'a', 'table'}.contains(node.localName?.toLowerCase())) {
       return;
     }
 
@@ -384,7 +387,7 @@ class HyphenationHelper {
 
     if (node is dom.Element) {
       final tag = node.localName?.toLowerCase();
-      if ({'pre', 'code', 'script', 'style', 'tt', 'kbd', 'samp', 'var', 'a'}.contains(tag)) {
+      if ({'pre', 'code', 'script', 'style', 'tt', 'kbd', 'samp', 'var', 'a', 'table'}.contains(tag)) {
         return;
       }
 
@@ -437,6 +440,10 @@ class HyphenationHelper {
       'ul', 'ol', 'li', 'blockquote', 'caption',
       'p-indent', 'indent', 'annotation-highlight', 'tts-highlight'
     }.contains(tag)) {
+      return false;
+    }
+
+    if (_hasExcludedAncestor(el)) {
       return false;
     }
 

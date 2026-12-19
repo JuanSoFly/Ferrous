@@ -167,11 +167,23 @@ class HtmlDefragmenter {
     }
   }
 
+  static const Set<String> _tableSkipTags = {
+    'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'caption',
+  };
+
   /// Recursively processes block containers and merges eligible adjacent `<p>` elements.
   static void _defragmentContainer(dom.Element container) {
+    final containerTag = container.localName?.toLowerCase();
+    if (containerTag != null && _tableSkipTags.contains(containerTag)) {
+      return;
+    }
+
     // 1. Recursively defragment child containers
     for (final child in List<dom.Element>.from(container.children)) {
-      if (child.localName != 'p' && child.children.any((c) => c.localName == 'p')) {
+      final childTag = child.localName?.toLowerCase();
+      if (childTag != 'p' &&
+          !_tableSkipTags.contains(childTag) &&
+          child.children.any((c) => c.localName == 'p')) {
         _defragmentContainer(child);
       }
     }

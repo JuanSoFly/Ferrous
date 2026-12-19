@@ -156,6 +156,31 @@ hr {
   margin-top: 8px !important;
   margin-bottom: 8px !important;
 }
+table {
+  border-collapse: collapse;
+  margin-top: 8px;
+  margin-bottom: ${spacingPx}px;
+}
+th, td {
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+  text-indent: 0px !important;
+}
+th p, td p {
+  margin-top: 0px !important;
+  margin-bottom: 4px !important;
+  text-align: left;
+  text-indent: 0px !important;
+}
+th p:last-child, td p:last-child {
+  margin-bottom: 0px !important;
+}
+caption {
+  font-weight: 600;
+  text-align: left;
+  margin-bottom: 6px;
+}
 ''';
 
     final ferrousInvariants = '''
@@ -468,6 +493,62 @@ $ferrousInvariants
         margin: Margins.zero,
         padding: HtmlPaddings.zero,
         display: Display.block,
+      ),
+      "table": Style(
+        margin: Margins.only(top: 0.0, bottom: themeConfig.paragraphSpacing),
+        padding: HtmlPaddings.zero,
+        display: Display.block,
+        backgroundColor: bgClear,
+      ),
+      "caption": Style(
+        fontSize: FontSize((themeConfig.fontSize * 0.85).clamp(11.0, themeConfig.fontSize)),
+        fontFamily: boldFontData.fontFamily,
+        fontFamilyFallback: boldFontData.fontFamilyFallback,
+        fontWeight: boldFontData.fontWeight,
+        margin: Margins.only(bottom: 6.0),
+        textAlign: TextAlign.left,
+        color: effectiveTextColor,
+        backgroundColor: bgClear,
+      ),
+      "th": Style(
+        fontSize: FontSize((themeConfig.fontSize * 0.88).clamp(11.0, themeConfig.fontSize)),
+        lineHeight: LineHeight(1.32),
+        fontFamily: boldFontData.fontFamily,
+        fontFamilyFallback: boldFontData.fontFamilyFallback,
+        fontWeight: boldFontData.fontWeight,
+        padding: HtmlPaddings.symmetric(horizontal: 10.0, vertical: 7.0),
+        textAlign: TextAlign.left,
+        color: effectiveTextColor,
+        backgroundColor: bgClear,
+      ),
+      "td": Style(
+        fontSize: FontSize((themeConfig.fontSize * 0.88).clamp(11.0, themeConfig.fontSize)),
+        lineHeight: LineHeight(1.32),
+        padding: HtmlPaddings.symmetric(horizontal: 10.0, vertical: 7.0),
+        textAlign: TextAlign.left,
+        color: effectiveTextColor,
+        backgroundColor: bgClear,
+      ),
+      "td p": Style(
+        margin: Margins.only(top: 0.0, bottom: 4.0),
+        padding: HtmlPaddings.zero,
+        textAlign: TextAlign.left,
+        fontSize: FontSize((themeConfig.fontSize * 0.88).clamp(11.0, themeConfig.fontSize)),
+        lineHeight: LineHeight(1.32),
+        color: effectiveTextColor,
+        backgroundColor: bgClear,
+      ),
+      "th p": Style(
+        margin: Margins.only(top: 0.0, bottom: 4.0),
+        padding: HtmlPaddings.zero,
+        textAlign: TextAlign.left,
+        fontSize: FontSize((themeConfig.fontSize * 0.88).clamp(11.0, themeConfig.fontSize)),
+        lineHeight: LineHeight(1.32),
+        fontFamily: boldFontData.fontFamily,
+        fontFamilyFallback: boldFontData.fontFamilyFallback,
+        fontWeight: boldFontData.fontWeight,
+        color: effectiveTextColor,
+        backgroundColor: bgClear,
       ),
       ".ferrous-prose-split-tail": Style(
         margin: Margins.only(bottom: 0.0),

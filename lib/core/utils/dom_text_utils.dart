@@ -7,6 +7,7 @@ class DomTextUtils {
     'dl', 'dt', 'fieldset', 'figcaption', 'figure', 'footer', 'form',
     'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'li', 'main', 'nav',
     'noscript', 'ol', 'p', 'pre', 'section', 'table', 'tfoot', 'ul', 'tr',
+    'td', 'th', 'caption',
   };
 
   /// Returns whether [tag] appends a block-level newline in [extractPlainText].
@@ -30,6 +31,9 @@ class DomTextUtils {
     if (node is dom.Element) {
       final tag = node.localName?.toLowerCase();
       if (tag == 'script' || tag == 'style' || tag == 'noscript') {
+        return;
+      }
+      if (node.attributes['data-ferrous-repeated'] == 'true') {
         return;
       }
       if (tag == 'br') {

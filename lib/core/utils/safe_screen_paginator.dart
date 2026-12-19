@@ -14,6 +14,8 @@ import 'package:ferrous/features/reader/hyphenation_helper.dart';
 import 'package:ferrous/core/utils/xml_html_normalizer.dart';
 import 'package:ferrous/core/utils/css_rule_resolver.dart';
 import 'package:ferrous/core/utils/paged_layout_contract.dart';
+import 'package:ferrous/core/utils/table_dom_normalizer.dart';
+import 'package:ferrous/core/utils/table_layout_model.dart';
 
 /// Represents a single screen-fitted slice of an EPUB/MOBI chapter.
 class PageSlice {
@@ -472,6 +474,384 @@ class SafeScreenPaginator {
       }
 
       final tag = node.localName?.toLowerCase() ?? '';
+
+      // Row-aware table measurement and rowspan-safe pagination
+      if (!isAnonymous && tag == 'table') {
+        final totalTableTextLen =
+            rawTextLenOverride ?? DomTextUtils.extractPlainText(node).length;
+
+        dom.Element normalizedTable = node;
+        if (!node.attributes.containsKey(TableDomNormalizer.roleAttribute)) {
+          final tempWrapper = dom.Element.tag('div');
+          final tempClone = node.clone(true);
+          tempWrapper.append(tempClone);
+          TableDomNormalizer.normalize(tempWrapper, cssRules);
+          normalizedTable = tempWrapper.querySelector('table') ?? tempClone;
+        }
+
+        final ir = TableIrBuilder.fromElement(normalizedTable);
+        if (ir.isEmpty) {
+          runningCharOffset += totalTableTextLen;
+          return;
+        }
+
+        final tableFontSize = (fontSize * 0.88).clamp(11.0, fontSize);
+        final tableBold =
+            ReaderFontHelper.resolveBoldFont(fontFamily ?? '', fontWeight.value);
+        final tableBodyStyle = baseStyle.copyWith(
+          fontSize: tableFontSize,
+          height: 1.32,
+        );
+        final tableHeaderStyle = baseStyle.copyWith(
+          fontSize: tableFontSize,
+          height: 1.32,
+          fontFamily: tableBold.fontFamily,
+          fontFamilyFallback: tableBold.fontFamilyFallback,
+          fontWeight: tableBold.fontWeight,
+        );
+        final cellPadH = ir.isLayout ? 6.0 : 10.0;
+        final cellPadV = ir.isLayout ? 4.0 : 7.0;
+        final tableMargin = ir.isLayout ? 6.0 : (ir.isCallout ? 10.0 : 12.0);
+        // Full top+bottom outer margin (24.0 for data tables) plus live chrome:
+        // Tier 3 uses HtmlTableViewer header (~36.0) replacing separate caption height;
+        // Tier 2 adds subtle expand row (~28.0) when shown without caption.
+        final probeMetrics = TableColumnSizer.compute(
+          ir: ir,
+          availableWidth: availableWidth,
+          bodyStyle: tableBodyStyle,
+          headerStyle: tableHeaderStyle,
+          cellHorizontalPadding: cellPadH,
+          cellVerticalPadding: cellPadV,
+          borderWidth: 0.75,
+          includeCardChrome: false,
+        );
+        final hasCaption = ir.captionText.isNotEmpty;
+        final bool tier2ShowsExpandRow = ir.isData &&
+            !probeMetrics.isScrollable &&
+            !hasCaption &&
+            (ir.rowCount >= 4 || ir.columnCount >= 3);
+        final double liveChromeHeight = !ir.isData
+            ? tableMargin * 2.0
+            : (probeMetrics.isScrollable
+                ? (tableMargin * 2.0 + 36.0)
+                : (tableMargin * 2.0 + (tier2ShowsExpandRow ? 28.0 : 0.0)));
+        final double effectiveWholeTableHeight = probeMetrics.totalTableHeight -
+            ((ir.isData && probeMetrics.isScrollable)
+                ? probeMetrics.captionHeight
+                : 0.0) +
+            liveChromeHeight;
+        final tableMetrics = probeMetrics;
+
+        double tableGap = currentContentBottom == 0.0
+            ? 0.0
+            : math.max(pendingBottomMargin, tableMargin);
+
+        // 1. Whole table fits on current page
+        if (currentContentBottom + tableGap + effectiveWholeTableHeight <=
+            maxPageHeight) {
+          currentBuffer.write(normalizedTable.outerHtml);
+          currentContentBottom += tableGap + effectiveWholeTableHeight;
+          pendingBottomMargin = tableMargin;
+          runningCharOffset += totalTableTextLen;
+          return;
+        }
+
+        // 2. Whole table fits on a fresh full page
+        if (effectiveWholeTableHeight <= maxPageHeight) {
+          if (currentContentBottom > 0.0) {
+            flushPage();
+            tableGap = 0.0;
+          }
+          currentBuffer.write(normalizedTable.outerHtml);
+          currentContentBottom += effectiveWholeTableHeight;
+          pendingBottomMargin = tableMargin;
+          runningCharOffset += totalTableTextLen;
+          return;
+        }
+
+        final theadRows = ir.rows
+            .where((r) => r.section == TableSectionKind.thead)
+            .toList();
+        final tbodyRows = ir.rows
+            .where((r) => r.section == TableSectionKind.tbody)
+            .toList();
+        final tfootRows = ir.rows
+            .where((r) => r.section == TableSectionKind.tfoot)
+            .toList();
+
+        // 3. Layout/callout or single-row tables cannot be split across rows
+        if (!ir.isData || tbodyRows.length <= 1) {
+          if (currentContentBottom > 0.0) {
+            flushPage();
+          }
+          final tallClone = normalizedTable.clone(true);
+          tallClone.attributes[TableDomNormalizer.tallTableAttribute] = 'true';
+          currentBuffer.write(tallClone.outerHtml);
+          currentContentBottom +=
+              math.min(effectiveWholeTableHeight, maxPageHeight);
+          pendingBottomMargin = tableMargin;
+          runningCharOffset += totalTableTextLen;
+          if (effectiveWholeTableHeight >= maxPageHeight * 0.6) {
+            flushPage();
+          }
+          return;
+        }
+
+        // 4. Split multi-row data table into atomic rowspan-safe row clusters
+        final clusters = <List<TableIrRow>>[];
+        var rowIdx = 0;
+        while (rowIdx < tbodyRows.length) {
+          var clusterEnd = rowIdx;
+          var cursor = rowIdx;
+          while (cursor <= clusterEnd) {
+            for (final cell in tbodyRows[cursor].cells) {
+              final int targetEnd = math.min<int>(
+                tbodyRows.length - 1,
+                cursor + math.max<int>(0, cell.rowSpan - 1),
+              );
+              if (targetEnd > clusterEnd) {
+                clusterEnd = targetEnd;
+              }
+            }
+            cursor++;
+          }
+          clusters.add(tbodyRows.sublist(rowIdx, clusterEnd + 1));
+          rowIdx = clusterEnd + 1;
+        }
+
+        // Record exact starting plain-text offset of every direct <tr> using
+        // the exact same traversal order as DomTextUtils._walkNode so
+        // inter-<tr> whitespace nodes never cause fragment offset drift.
+        final rowStartOffsets = <dom.Element, int>{};
+        var walkOffset = 0;
+        void recordRowOffsets(dom.Node n) {
+          if (n is dom.Text) {
+            var data = n.data;
+            if (data.contains('\u00AD')) {
+              data = data.replaceAll('\u00AD', '');
+            }
+            if (data.contains('&shy;')) {
+              data = data.replaceAll('&shy;', '');
+            }
+            walkOffset += data.length;
+            return;
+          }
+          if (n is dom.Element) {
+            final t = n.localName?.toLowerCase();
+            if (t == 'script' || t == 'style' || t == 'noscript') return;
+            if (n.attributes[TableDomNormalizer.repeatedAttribute] == 'true') {
+              return;
+            }
+            if (t == 'tr') {
+              rowStartOffsets.putIfAbsent(n, () => walkOffset);
+            }
+            if (t == 'br') {
+              walkOffset += 1;
+              return;
+            }
+            for (final c in n.nodes) {
+              recordRowOffsets(c);
+            }
+            if (DomTextUtils.isBlockTag(t)) {
+              walkOffset += 1;
+            }
+          } else {
+            for (final c in n.nodes) {
+              recordRowOffsets(c);
+            }
+          }
+        }
+        recordRowOffsets(normalizedTable);
+
+        final bw = tableMetrics.borderWidth;
+        final colgroupEls = normalizedTable.children
+            .where((c) => {
+                  'colgroup',
+                  'col',
+                }.contains(c.localName?.toLowerCase()))
+            .toList();
+        final captionEl = ir.captionElement;
+        final clusterHeights = clusters
+            .map(
+              (c) => c.fold<double>(
+                0.0,
+                (sum, r) => sum + tableMetrics.rowHeights[r.rowIndex] + bw,
+              ),
+            )
+            .toList();
+        final theadHeight = theadRows.fold<double>(
+          0.0,
+          (sum, r) => sum + tableMetrics.rowHeights[r.rowIndex] + bw,
+        );
+        final tfootHeight = tfootRows.fold<double>(
+          0.0,
+          (sum, r) => sum + tableMetrics.rowHeights[r.rowIndex] + bw,
+        );
+        final baseChrome = liveChromeHeight + bw;
+
+        dom.Element buildFragmentTable({
+          required bool isFirstFragment,
+          required bool isLastFragment,
+          required bool isTallAtomic,
+          required List<TableIrRow> fragmentBodyRows,
+          required bool includeTfoot,
+        }) {
+          final frag = dom.Element.tag('table');
+          normalizedTable.attributes.forEach((key, value) {
+            final k = key.toString();
+            if (!isFirstFragment && k == 'id') return;
+            frag.attributes[k] = value;
+          });
+          if (isTallAtomic) {
+            frag.attributes[TableDomNormalizer.tallTableAttribute] = 'true';
+          }
+          for (final cg in colgroupEls) {
+            frag.append(cg.clone(true));
+          }
+          if (isFirstFragment && captionEl != null) {
+            frag.append(captionEl.clone(true));
+          }
+          if (theadRows.isNotEmpty) {
+            final thead = dom.Element.tag('thead');
+            if (!isFirstFragment) {
+              thead.attributes[TableDomNormalizer.repeatedAttribute] = 'true';
+            }
+            for (final r in theadRows) {
+              thead.append(r.element.clone(true));
+            }
+            frag.append(thead);
+          }
+          if (fragmentBodyRows.isNotEmpty) {
+            final tbody = dom.Element.tag('tbody');
+            for (final r in fragmentBodyRows) {
+              tbody.append(r.element.clone(true));
+            }
+            frag.append(tbody);
+          }
+          if (includeTfoot && tfootRows.isNotEmpty) {
+            final tfoot = dom.Element.tag('tfoot');
+            for (final r in tfootRows) {
+              tfoot.append(r.element.clone(true));
+            }
+            frag.append(tfoot);
+          }
+          return frag;
+        }
+
+        var emittedChars = 0;
+        var emittedTfoot = false;
+        var fragmentIndex = 0;
+        var clusterCursor = 0;
+
+        while (clusterCursor < clusters.length) {
+          final isFirstFrag = fragmentIndex == 0;
+          final fragGap = currentContentBottom == 0.0
+              ? 0.0
+              : math.max(pendingBottomMargin, tableMargin);
+          final captionBudget =
+              (isFirstFrag && !tableMetrics.isScrollable)
+                  ? tableMetrics.captionHeight
+                  : 0.0;
+          final fixedHeaderH = baseChrome + theadHeight + captionBudget;
+          final availH = maxPageHeight - (currentContentBottom + fragGap);
+
+          // If not even header + next cluster fits on remaining page space, flush first.
+          if (currentContentBottom > 0.0 &&
+              fixedHeaderH + clusterHeights[clusterCursor] > availH) {
+            flushPage();
+            continue;
+          }
+
+          final fragRows = <TableIrRow>[];
+          var fragHeight = fixedHeaderH;
+          var isTallAtomic = false;
+
+          while (clusterCursor < clusters.length) {
+            final nextH = clusterHeights[clusterCursor];
+            if (fragRows.isNotEmpty && fragHeight + nextH > availH) {
+              break;
+            }
+            fragRows.addAll(clusters[clusterCursor]);
+            fragHeight += nextH;
+            clusterCursor++;
+
+            if (fragRows.length == clusters[clusterCursor - 1].length &&
+                fragHeight > maxPageHeight) {
+              isTallAtomic = true;
+              break;
+            }
+          }
+
+          final isLastCluster = clusterCursor >= clusters.length;
+          var includeTfoot = false;
+          if (isLastCluster && tfootRows.isNotEmpty) {
+            if (fragHeight + tfootHeight <= availH || fragRows.isEmpty) {
+              includeTfoot = true;
+              emittedTfoot = true;
+              fragHeight += tfootHeight;
+            }
+          }
+
+          final isVeryFinal =
+              isLastCluster && (tfootRows.isEmpty || includeTfoot);
+          final fragEl = buildFragmentTable(
+            isFirstFragment: isFirstFrag,
+            isLastFragment: isVeryFinal,
+            isTallAtomic: isTallAtomic,
+            fragmentBodyRows: fragRows,
+            includeTfoot: includeTfoot,
+          );
+
+          final int charDelta;
+          if (isVeryFinal) {
+            charDelta = math.max(0, totalTableTextLen - emittedChars);
+          } else {
+            final nextBoundaryRow = clusterCursor < clusters.length
+                ? clusters[clusterCursor].first.element
+                : (tfootRows.isNotEmpty ? tfootRows.first.element : null);
+            final boundaryOffset = nextBoundaryRow != null
+                ? (rowStartOffsets[nextBoundaryRow] ?? totalTableTextLen)
+                : totalTableTextLen;
+            final rawDelta = boundaryOffset - emittedChars;
+            charDelta = rawDelta.clamp(0, math.max(0, totalTableTextLen - emittedChars));
+          }
+
+          currentBuffer.write(fragEl.outerHtml);
+          currentContentBottom += fragGap + math.min(fragHeight, maxPageHeight);
+          pendingBottomMargin = tableMargin;
+          runningCharOffset += charDelta;
+          emittedChars += charDelta;
+          fragmentIndex++;
+
+          if (!isVeryFinal) {
+            flushPage();
+          }
+        }
+
+        // Explicitly emit pending tfoot even if it contains only empty/image cells.
+        if (tfootRows.isNotEmpty && !emittedTfoot) {
+          if (currentContentBottom > 0.0) {
+            flushPage();
+          }
+          final tfootFrag = buildFragmentTable(
+            isFirstFragment: false,
+            isLastFragment: true,
+            isTallAtomic: false,
+            fragmentBodyRows: const [],
+            includeTfoot: true,
+          );
+          currentBuffer.write(tfootFrag.outerHtml);
+          currentContentBottom += math.min(
+            baseChrome + theadHeight + tfootHeight,
+            maxPageHeight,
+          );
+          pendingBottomMargin = tableMargin;
+        }
+        if (emittedChars < totalTableTextLen) {
+          runningCharOffset += totalTableTextLen - emittedChars;
+        }
+        return;
+      }
 
       // Structural container elements with block children
       final hasBlockChildren = !isAnonymous &&
@@ -1065,6 +1445,7 @@ class SafeScreenPaginator {
       if ({'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'table', 'blockquote', 'hr', 'img', 'svg'}.contains(tag)) {
         return false;
       }
+      if (TableDomNormalizer.isInsideTable(el)) return false;
       if (el.classes.contains('ceps') || el.classes.contains('ferrous-attribution')) return false;
       if (el.classes.contains('atx1') || el.classes.contains('ctag1') || el.classes.contains('ferrous-epigraph')) return false;
       if (el.classes.contains('cepiv') || el.classes.contains('ferrous-blockquote')) return false;

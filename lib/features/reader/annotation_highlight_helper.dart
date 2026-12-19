@@ -33,9 +33,9 @@ class AnnotationHighlightHelper {
         if (targetText.isEmpty) continue;
 
         final textNodes = DomTextUtils.collectTextNodes(root)
-            .where((n) => n.parent != null && n.data.isNotEmpty)
+            .where((n) => n.data.isNotEmpty)
             .toList();
-        if (textNodes.isEmpty) continue;
+        if (textNodes.every((n) => n.parent == null)) continue;
 
         _highlightInDom(textNodes, annotation, targetText);
       }
@@ -186,7 +186,19 @@ class AnnotationHighlightHelper {
     var inWhitespace = false;
 
     for (int nodeIdx = 0; nodeIdx < textNodes.length; nodeIdx++) {
-      final raw = textNodes[nodeIdx].data;
+      final node = textNodes[nodeIdx];
+      // Synthetic block separators emitted by DomTextUtils have parent == null.
+      // Emit a single space delimiter without mapping them back to a DOM node
+      // so multi-cell table selections match cleanly without mutating separators.
+      if (node.parent == null) {
+        if (buffer.isNotEmpty && !inWhitespace) {
+          buffer.write(' ');
+          mappings.add((nodeIndex: -1, rawOffset: -1));
+          inWhitespace = true;
+        }
+        continue;
+      }
+      final raw = node.data;
       var rawOffset = 0;
 
       for (final rune in raw.runes) {
@@ -249,6 +261,7 @@ class AnnotationHighlightHelper {
     final nodeSlices = <int, List<int>>{};
     for (int i = matchIdx; i < matchEnd; i++) {
       final m = mappings[i];
+      if (m.nodeIndex < 0) continue;
       nodeSlices.putIfAbsent(m.nodeIndex, () => []).add(m.rawOffset);
     }
 

@@ -1,16 +1,18 @@
-﻿import 'dart:io';
+﻿import 'dart:convert';
+import 'dart:io';
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_html/flutter_html.dart';
-import 'package:flutter_html_table/flutter_html_table.dart';
-import 'package:ferrous/features/reader/widgets/html_table_viewer.dart';
+import 'package:ferrous/features/reader/widgets/ferrous_table_extension.dart';
+import 'package:ferrous/features/reader/widgets/table_theme_tokens.dart';
 import 'package:html/parser.dart' as html_parser;
 import 'package:html/dom.dart' as dom;
 import 'package:uuid/uuid.dart';
 import 'package:ferrous/core/utils/dom_chunker.dart';
+import 'package:ferrous/core/utils/table_dom_normalizer.dart';
 import 'package:ferrous/core/models/annotation.dart';
 import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/core/utils/annotation_color_palette.dart';
@@ -785,6 +787,7 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
     // apply hyphenation in the same single DOM walk when enabled.
     final body = document.body ?? document.documentElement;
     if (body != null) {
+      TableDomNormalizer.normalize(body);
       if (params.applyHyphenation) {
         HyphenationHelper.processElement(
           body,
@@ -1061,88 +1064,6 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                 currentTheme = context.watch<AppTheme?>();
               } catch (_) {}
               final isEInk = currentTheme == AppTheme.eInk;
-
-              final extensions = [
-                TagWrapExtension(
-                  tagsToWrap: {'table'},
-                  builder: (child) => HtmlTableViewer(child: child),
-                ),
-                const TableHtmlExtension(),
-                TagExtension.inline(
-                  tagsToExtend: {'p-indent', 'indent'},
-                  builder: (ctx) {
-                    if (!themeConfig.paragraphIndent) {
-                      return const TextSpan(text: '');
-                    }
-                    final indentWidth = (themeConfig.fontSize * 1.6).clamp(18.0, 42.0);
-                    return WidgetSpan(
-                      alignment: PlaceholderAlignment.middle,
-                      child: SizedBox(
-                        width: indentWidth,
-                        height: 1.0,
-                      ),
-                    );
-                  },
-                ),
-                TtsHighlightExtension.build(
-                  isSpeaking: () => _ttsController.ttsService.state != TtsState.stopped,
-                  isPaged: false,
-                  ttsHighlightKey: _ttsController.ttsHighlightKey,
-                  highlightStyle: themeRepo.highlightStyle,
-                  primaryColor: Theme.of(context).colorScheme.primary,
-                  isEInk: isEInk,
-                ),
-                TagExtension.inline(
-                  tagsToExtend: {AnnotationHighlightHelper.highlightTag},
-                  builder: (ctx) {
-                    final text = ctx.node.text ?? '';
-                    final id = ctx.attributes['data-id'] ?? '';
-                    final colorVal = int.tryParse(ctx.attributes['data-color'] ?? '') ?? 0xFFFFF176;
-                    final resolvedVal = isEInk
-                        ? AnnotationColorPalette.resolveEInkColor(colorVal)
-                        : AnnotationColorPalette.resolveStandardColor(colorVal);
-                    final color = Color(resolvedVal);
-                    final style = ctx.style?.generateTextStyle() ?? const TextStyle();
-                    final highlightStyle = style.copyWith(
-                      backgroundColor: isEInk ? color : color.withValues(alpha: 0.35),
-                      color: isEInk ? AnnotationColorPalette.eInkForegroundFor(resolvedVal) : null,
-                    );
-
-                    void handleTap() {
-                      final all = annotationRepo.getAllAnnotations();
-                      final target = all.cast<Annotation?>().firstWhere(
-                            (a) => a?.id == id,
-                            orElse: () => null,
-                          );
-                      if (target != null) {
-                        showAnnotationDetailSheet(context, target);
-                      }
-                    }
-
-                    final children = ctx.inlineSpanChildren;
-                    if (children != null && children.isNotEmpty) {
-                      final styledChildren = isEInk
-                          ? AnnotationColorPalette.recolorInlineSpans(
-                              children,
-                              color: AnnotationColorPalette.eInkForegroundFor(resolvedVal),
-                              backgroundColor: color,
-                            )
-                          : children;
-                      return TextSpan(
-                        children: styledChildren,
-                        style: highlightStyle,
-                        recognizer: TapGestureRecognizer()..onTap = handleTap,
-                      );
-                    }
-                    return TextSpan(
-                      text: text,
-                      style: highlightStyle,
-                      recognizer: TapGestureRecognizer()..onTap = handleTap,
-                    );
-                  },
-                ),
-              ];
-
               final textureInfo = BookTextures.getById(themeConfig.paperTexture);
               final effectiveTextColor = isEInk
                   ? const Color(0xFF1A1A18)
@@ -1158,6 +1079,212 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                 themeConfig.fontFamily,
                 themeConfig.fontWeight,
               );
+              final tableTokens = TableThemeTokens.resolve(
+                context,
+                themeConfig,
+                isEInk: isEInk,
+              );
+              final linkColor = isEInk
+                  ? const Color(0xFF1A1A18)
+                  : Theme.of(context).colorScheme.primary;
+
+              Future<void> handleLinkTap(
+                String? url,
+                Map<String, String> attributes,
+                dom.Element? element,
+              ) async {
+                if (url == null || url.isEmpty) return;
+                if (url.startsWith('#')) {
+                  _scrollToAnchor(url);
+                } else {
+                  final uri = Uri.tryParse(url);
+                  if (uri != null && await canLaunchUrl(uri)) {
+                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                  }
+                }
+              }
+
+              final fileImageExtension = TagExtension(
+                tagsToExtend: {'img'},
+                builder: (ctx) {
+                  final src = ctx.attributes['src']?.trim() ?? '';
+                  final alt = ctx.attributes['alt'];
+                  if (src.isEmpty) return const SizedBox.shrink();
+
+                  ImageProvider? provider;
+                  if (src.startsWith('data:image/')) {
+                    final commaIdx = src.indexOf(',');
+                    if (commaIdx != -1) {
+                      try {
+                        provider = MemoryImage(
+                          base64Decode(src.substring(commaIdx + 1).trim()),
+                        );
+                      } catch (_) {
+                        provider = null;
+                      }
+                    }
+                  } else if (src.startsWith('file://')) {
+                    try {
+                      final uri = Uri.parse(src);
+                      final file = File(uri.toFilePath());
+                      if (file.existsSync()) {
+                        provider = FileImage(file);
+                      } else {
+                        final fallback = File(src.substring(7));
+                        if (fallback.existsSync()) {
+                          provider = FileImage(fallback);
+                        }
+                      }
+                    } catch (_) {
+                      provider = null;
+                    }
+                  }
+
+                  if (provider == null) {
+                    if (alt != null && alt.isNotEmpty) {
+                      return Text(
+                        alt,
+                        style: const TextStyle(fontStyle: FontStyle.italic),
+                      );
+                    }
+                    return const SizedBox.shrink();
+                  }
+
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6.0),
+                    child: Image(
+                      image: provider,
+                      fit: BoxFit.contain,
+                      alignment: Alignment.center,
+                      filterQuality: FilterQuality.medium,
+                      errorBuilder: (context, error, stackTrace) {
+                        if (alt != null && alt.isNotEmpty) {
+                          return Text(
+                            alt,
+                            style: const TextStyle(fontStyle: FontStyle.italic),
+                          );
+                        }
+                        return const SizedBox.shrink();
+                      },
+                    ),
+                  );
+                },
+              );
+
+              HtmlExtension buildTtsExtension({required bool forFullView}) {
+                return TtsHighlightExtension.build(
+                  isSpeaking: () =>
+                      _ttsController.ttsService.state != TtsState.stopped,
+                  isPaged: false,
+                  ttsHighlightKey:
+                      forFullView ? null : _ttsController.ttsHighlightKey,
+                  highlightStyle: themeRepo.highlightStyle,
+                  primaryColor: Theme.of(context).colorScheme.primary,
+                  isEInk: isEInk,
+                );
+              }
+
+              final annotationExtension = TagExtension.inline(
+                tagsToExtend: {AnnotationHighlightHelper.highlightTag},
+                builder: (ctx) {
+                  final text = ctx.node.text ?? '';
+                  final id = ctx.attributes['data-id'] ?? '';
+                  final colorVal =
+                      int.tryParse(ctx.attributes['data-color'] ?? '') ??
+                          0xFFFFF176;
+                  final resolvedVal = isEInk
+                      ? AnnotationColorPalette.resolveEInkColor(colorVal)
+                      : AnnotationColorPalette.resolveStandardColor(colorVal);
+                  final color = Color(resolvedVal);
+                  final style =
+                      ctx.style?.generateTextStyle() ?? const TextStyle();
+                  final highlightStyle = style.copyWith(
+                    backgroundColor:
+                        isEInk ? color : color.withValues(alpha: 0.35),
+                    color: isEInk
+                        ? AnnotationColorPalette.eInkForegroundFor(resolvedVal)
+                        : null,
+                  );
+
+                  void handleTap() {
+                    final all = annotationRepo.getAllAnnotations();
+                    final target = all.cast<Annotation?>().firstWhere(
+                          (a) => a?.id == id,
+                          orElse: () => null,
+                        );
+                    if (target != null) {
+                      showAnnotationDetailSheet(context, target);
+                    }
+                  }
+
+                  final children = ctx.inlineSpanChildren;
+                  if (children != null && children.isNotEmpty) {
+                    final styledChildren = isEInk
+                        ? AnnotationColorPalette.recolorInlineSpans(
+                            children,
+                            color: AnnotationColorPalette.eInkForegroundFor(
+                              resolvedVal,
+                            ),
+                            backgroundColor: color,
+                          )
+                        : children;
+                    return TextSpan(
+                      children: styledChildren,
+                      style: highlightStyle,
+                      recognizer: TapGestureRecognizer()..onTap = handleTap,
+                    );
+                  }
+                  return TextSpan(
+                    text: text,
+                    style: highlightStyle,
+                    recognizer: TapGestureRecognizer()..onTap = handleTap,
+                  );
+                },
+              );
+
+              final liveTtsExtension = buildTtsExtension(forFullView: false);
+
+              final extensions = [
+                fileImageExtension,
+                FerrousTableExtension(
+                  themeConfig: themeConfig,
+                  fontData: fontData,
+                  boldFontData: boldFontData,
+                  tokens: tableTokens,
+                  linkColor: linkColor,
+                  onLinkTap: handleLinkTap,
+                  cellExtensionsBuilder: ({
+                    required isNested,
+                    required forFullView,
+                  }) =>
+                      [
+                    fileImageExtension,
+                    forFullView
+                        ? buildTtsExtension(forFullView: true)
+                        : liveTtsExtension,
+                    annotationExtension,
+                  ],
+                ),
+                TagExtension.inline(
+                  tagsToExtend: {'p-indent', 'indent'},
+                  builder: (ctx) {
+                    if (!themeConfig.paragraphIndent) {
+                      return const TextSpan(text: '');
+                    }
+                    final indentWidth =
+                        (themeConfig.fontSize * 1.6).clamp(18.0, 42.0);
+                    return WidgetSpan(
+                      alignment: PlaceholderAlignment.middle,
+                      child: SizedBox(
+                        width: indentWidth,
+                        height: 1.0,
+                      ),
+                    );
+                  },
+                ),
+                liveTtsExtension,
+                annotationExtension,
+              ];
 
               final htmlStyles = {
                 "body": Style(
@@ -1272,26 +1399,51 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                 ),
                 "table": Style(
                   width: Width(100, Unit.percent),
-                  margin: Margins.symmetric(vertical: 14.0),
-                  border: Border.all(color: Theme.of(context).colorScheme.outlineVariant, width: 1.0),
+                  margin: Margins.zero,
+                  padding: HtmlPaddings.zero,
                 ),
                 "th": Style(
-                  padding: HtmlPaddings.symmetric(horizontal: 8.0, vertical: 6.0),
-                  backgroundColor: isEInk ? const Color(0xFFE0DCD3) : Theme.of(context).colorScheme.surfaceContainerHigh,
+                  padding: HtmlPaddings.symmetric(horizontal: 10.0, vertical: 7.0),
+                  backgroundColor: tableTokens.headerBackground,
                   fontFamily: boldFontData.fontFamily,
                   fontFamilyFallback: boldFontData.fontFamilyFallback,
                   fontWeight: boldFontData.fontWeight,
-                  fontSize: FontSize((themeConfig.fontSize * 0.85).clamp(11.0, 15.0)),
-                  lineHeight: LineHeight(1.25),
-                  color: effectiveTextColor,
-                  border: Border.all(color: Theme.of(context).colorScheme.outlineVariant, width: 0.5),
+                  fontSize: FontSize((themeConfig.fontSize * 0.88).clamp(11.0, themeConfig.fontSize)),
+                  lineHeight: LineHeight(1.32),
+                  textAlign: TextAlign.left,
+                  color: tableTokens.textColor,
+                  border: Border.all(
+                    color: tableTokens.cellBorderColor,
+                    width: tableTokens.cellBorderWidth,
+                  ),
                 ),
                 "td": Style(
-                  padding: HtmlPaddings.symmetric(horizontal: 8.0, vertical: 5.0),
-                  fontSize: FontSize((themeConfig.fontSize * 0.85).clamp(11.0, 15.0)),
-                  lineHeight: LineHeight(1.25),
-                  color: effectiveTextColor,
-                  border: Border.all(color: Theme.of(context).colorScheme.outlineVariant, width: 0.5),
+                  padding: HtmlPaddings.symmetric(horizontal: 10.0, vertical: 7.0),
+                  fontSize: FontSize((themeConfig.fontSize * 0.88).clamp(11.0, themeConfig.fontSize)),
+                  lineHeight: LineHeight(1.32),
+                  textAlign: TextAlign.left,
+                  color: tableTokens.textColor,
+                  border: Border.all(
+                    color: tableTokens.cellBorderColor,
+                    width: tableTokens.cellBorderWidth,
+                  ),
+                ),
+                "td p": Style(
+                  margin: Margins.only(top: 0.0, bottom: 4.0),
+                  textAlign: TextAlign.left,
+                  fontSize: FontSize((themeConfig.fontSize * 0.88).clamp(11.0, themeConfig.fontSize)),
+                  lineHeight: LineHeight(1.32),
+                  color: tableTokens.textColor,
+                ),
+                "th p": Style(
+                  margin: Margins.only(top: 0.0, bottom: 4.0),
+                  textAlign: TextAlign.left,
+                  fontSize: FontSize((themeConfig.fontSize * 0.88).clamp(11.0, themeConfig.fontSize)),
+                  lineHeight: LineHeight(1.32),
+                  fontFamily: boldFontData.fontFamily,
+                  fontFamilyFallback: boldFontData.fontFamilyFallback,
+                  fontWeight: boldFontData.fontWeight,
+                  color: tableTokens.textColor,
                 ),
                 "blockquote": Style(
                   margin: Margins.symmetric(horizontal: 16, vertical: 8),
@@ -1361,17 +1513,7 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                     key: ValueKey('html-reader-chunk-$chunkIdx'),
                     data: displayContent,
                     extensions: extensions,
-                    onLinkTap: (url, attributes, element) async {
-                      if (url == null || url.isEmpty) return;
-                      if (url.startsWith('#')) {
-                        _scrollToAnchor(url);
-                      } else {
-                        final uri = Uri.tryParse(url);
-                        if (uri != null && await canLaunchUrl(uri)) {
-                          await launchUrl(uri, mode: LaunchMode.externalApplication);
-                        }
-                      }
-                    },
+                    onLinkTap: handleLinkTap,
                     style: htmlStyles,
                   ),
                 );

@@ -15,6 +15,7 @@ import 'package:ferrous/features/reader/hyphenation_helper.dart';
 import 'package:ferrous/src/rust/api/txt.dart' as rust_txt;
 import 'package:ferrous/core/services/diagnostic_logger.dart';
 import 'package:ferrous/core/utils/dom_chunker.dart';
+import 'package:ferrous/core/utils/table_dom_normalizer.dart';
 import 'continuous_scroll_helper.dart';
 import 'reader_mode_controller.dart';
 
@@ -643,7 +644,9 @@ class TxtChapterController extends ChangeNotifier {
 
       // Rust txt.rs emits clean, unfragmented <p>/<h1> blocks: single DOM pass, zero defragmentation!
       final doc = html_parser.parse(content);
-      HyphenationHelper.injectIndentTagsInDom(doc.body ?? doc.documentElement);
+      final root = doc.body ?? doc.documentElement;
+      TableDomNormalizer.normalize(root);
+      HyphenationHelper.injectIndentTagsInDom(root);
       final contentWithIndent = doc.body?.innerHtml ?? content;
       final chunkResult = DomChunker.splitDocument(
         doc,

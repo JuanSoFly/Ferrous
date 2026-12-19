@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_html/flutter_html.dart';
-import 'package:flutter_html_table/flutter_html_table.dart';
-import 'package:ferrous/features/reader/widgets/html_table_viewer.dart';
+import 'package:ferrous/features/reader/widgets/ferrous_table_extension.dart';
+import 'package:ferrous/features/reader/widgets/table_theme_tokens.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/constants/book_textures.dart';
 import 'package:ferrous/core/models/annotation.dart';
@@ -306,13 +306,102 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
       currentTheme = context.watch<AppTheme?>();
     } catch (_) {}
     final isEInk = currentTheme == AppTheme.eInk;
+    final fontData = ReaderFontHelper.resolveFont(
+      themeConfig.fontFamily,
+      themeConfig.fontWeight,
+    );
+    final boldFontData = ReaderFontHelper.resolveBoldFont(
+      themeConfig.fontFamily,
+      themeConfig.fontWeight,
+    );
+    final tableTokens = TableThemeTokens.resolve(
+      context,
+      themeConfig,
+      isEInk: isEInk,
+    );
+    final linkColor =
+        isEInk ? const Color(0xFF1A1A18) : Theme.of(context).colorScheme.primary;
+
+    HtmlExtension buildTtsExtension({required bool forFullView}) {
+      return TtsHighlightExtension.build(
+        isSpeaking: () =>
+            widget.chapterIndex == widget.ttsController.speakingChapterIndex,
+        isPaged: widget.pageSlice != null,
+        ttsHighlightKey:
+            forFullView ? null : widget.ttsController.ttsHighlightKey,
+        highlightStyle: highlightStyle,
+        primaryColor: Theme.of(context).colorScheme.primary,
+        isEInk: isEInk,
+      );
+    }
+
+    final annotationExtension = TagExtension.inline(
+      tagsToExtend: {AnnotationHighlightHelper.highlightTag},
+      builder: (ctx) {
+        final text = ctx.node.text ?? '';
+        final id = ctx.attributes['data-id'] ?? '';
+        final colorVal =
+            int.tryParse(ctx.attributes['data-color'] ?? '') ?? 0xFFFFF176;
+        final resolvedVal = isEInk
+            ? AnnotationColorPalette.resolveEInkColor(colorVal)
+            : AnnotationColorPalette.resolveStandardColor(colorVal);
+        final color = Color(resolvedVal);
+        final style = ctx.style?.generateTextStyle() ?? const TextStyle();
+        final hStyle = style.copyWith(
+          backgroundColor: isEInk ? color : color.withValues(alpha: 0.35),
+          color: isEInk
+              ? AnnotationColorPalette.eInkForegroundFor(resolvedVal)
+              : null,
+        );
+
+        void handleTap() {
+          final all = annotationRepo.getAllAnnotations();
+          final target = all.cast<Annotation?>().firstWhere(
+                (a) => a?.id == id,
+                orElse: () => null,
+              );
+          if (target != null) {
+            showAnnotationDetailSheet(context, target);
+          }
+        }
+
+        final children = ctx.inlineSpanChildren;
+        if (children != null && children.isNotEmpty) {
+          final styledChildren = isEInk
+              ? AnnotationColorPalette.recolorInlineSpans(
+                  children,
+                  color: AnnotationColorPalette.eInkForegroundFor(resolvedVal),
+                  backgroundColor: color,
+                )
+              : children;
+          return TextSpan(
+            children: styledChildren,
+            style: hStyle,
+            recognizer: TapGestureRecognizer()..onTap = handleTap,
+          );
+        }
+        return TextSpan(
+          text: text,
+          style: hStyle,
+          recognizer: TapGestureRecognizer()..onTap = handleTap,
+        );
+      },
+    );
+
+    final liveTtsExtension = buildTtsExtension(forFullView: false);
 
     return [
-      TagWrapExtension(
-        tagsToWrap: {'table'},
-        builder: (child) => HtmlTableViewer(child: child),
+      FerrousTableExtension(
+        themeConfig: themeConfig,
+        fontData: fontData,
+        boldFontData: boldFontData,
+        tokens: tableTokens,
+        linkColor: linkColor,
+        cellExtensionsBuilder: ({required isNested, required forFullView}) => [
+          forFullView ? buildTtsExtension(forFullView: true) : liveTtsExtension,
+          annotationExtension,
+        ],
       ),
-      const TableHtmlExtension(),
       TagExtension.inline(
         tagsToExtend: {'p-indent', 'indent'},
         builder: (extensionContext) {
@@ -352,63 +441,8 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
           );
         },
       ),
-      TtsHighlightExtension.build(
-        isSpeaking: () => widget.chapterIndex == widget.ttsController.speakingChapterIndex,
-        isPaged: widget.pageSlice != null,
-        ttsHighlightKey: widget.ttsController.ttsHighlightKey,
-        highlightStyle: highlightStyle,
-        primaryColor: Theme.of(context).colorScheme.primary,
-        isEInk: isEInk,
-      ),
-      TagExtension.inline(
-        tagsToExtend: {AnnotationHighlightHelper.highlightTag},
-        builder: (ctx) {
-          final text = ctx.node.text ?? '';
-          final id = ctx.attributes['data-id'] ?? '';
-          final colorVal = int.tryParse(ctx.attributes['data-color'] ?? '') ?? 0xFFFFF176;
-          final resolvedVal = isEInk
-              ? AnnotationColorPalette.resolveEInkColor(colorVal)
-              : AnnotationColorPalette.resolveStandardColor(colorVal);
-          final color = Color(resolvedVal);
-          final style = ctx.style?.generateTextStyle() ?? const TextStyle();
-          final hStyle = style.copyWith(
-            backgroundColor: isEInk ? color : color.withValues(alpha: 0.35),
-            color: isEInk ? AnnotationColorPalette.eInkForegroundFor(resolvedVal) : null,
-          );
-
-          void handleTap() {
-            final all = annotationRepo.getAllAnnotations();
-            final target = all.cast<Annotation?>().firstWhere(
-                  (a) => a?.id == id,
-                  orElse: () => null,
-                );
-            if (target != null) {
-              showAnnotationDetailSheet(context, target);
-            }
-          }
-
-          final children = ctx.inlineSpanChildren;
-          if (children != null && children.isNotEmpty) {
-            final styledChildren = isEInk
-                ? AnnotationColorPalette.recolorInlineSpans(
-                    children,
-                    color: AnnotationColorPalette.eInkForegroundFor(resolvedVal),
-                    backgroundColor: color,
-                  )
-                : children;
-            return TextSpan(
-              children: styledChildren,
-              style: hStyle,
-              recognizer: TapGestureRecognizer()..onTap = handleTap,
-            );
-          }
-          return TextSpan(
-            text: text,
-            style: hStyle,
-            recognizer: TapGestureRecognizer()..onTap = handleTap,
-          );
-        },
-      ),
+      liveTtsExtension,
+      annotationExtension,
     ];
   }
 

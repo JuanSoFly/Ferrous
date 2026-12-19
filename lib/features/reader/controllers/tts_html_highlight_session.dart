@@ -319,7 +319,8 @@ class TtsHtmlHighlightSession {
   }
 
   /// Scrolls the TTS highlight anchor into view only when it leaves the comfortable
-  /// reading band ([topBandFraction]..[bottomBandFraction] of viewport height).
+  /// reading band ([topBandFraction]..[bottomBandFraction] of viewport height) or
+  /// sits horizontally outside the visible area (e.g. inside a wide scrolled table).
   static void ensureHighlightVisibleIfOutsideBand(
     BuildContext context, {
     double topBandFraction = 0.20,
@@ -327,24 +328,56 @@ class TtsHtmlHighlightSession {
     double targetAlignment = 0.35,
   }) {
     final renderObject = context.findRenderObject();
+    var verticallyVisible = false;
+    var horizontallyOutside = false;
+
     if (renderObject is RenderBox && renderObject.hasSize && renderObject.attached) {
-      final viewportHeight = MediaQuery.maybeSizeOf(context)?.height;
-      if (viewportHeight != null && viewportHeight > 0) {
-        final topY = renderObject.localToGlobal(Offset.zero).dy;
+      final viewportSize = MediaQuery.maybeSizeOf(context);
+      final globalTopLeft = renderObject.localToGlobal(Offset.zero);
+      if (viewportSize != null && viewportSize.height > 0) {
+        final topY = globalTopLeft.dy;
         final bottomY = topY + renderObject.size.height;
-        final bandTop = viewportHeight * topBandFraction;
-        final bandBottom = viewportHeight * bottomBandFraction;
-        if (topY >= bandTop && bottomY <= bandBottom) {
-          return;
+        final bandTop = viewportSize.height * topBandFraction;
+        final bandBottom = viewportSize.height * bottomBandFraction;
+        verticallyVisible = topY >= bandTop && bottomY <= bandBottom;
+      }
+      // Check horizontal bounds against an enclosing horizontal Scrollable (wide table).
+      final hScrollable = Scrollable.maybeOf(context, axis: Axis.horizontal);
+      if (hScrollable != null) {
+        final scrollBox = hScrollable.context.findRenderObject();
+        if (scrollBox is RenderBox && scrollBox.hasSize && scrollBox.attached) {
+          final viewportLeft = scrollBox.localToGlobal(Offset.zero).dx;
+          final viewportRight = viewportLeft + scrollBox.size.width;
+          final cellLeft = globalTopLeft.dx;
+          final cellRight = cellLeft + renderObject.size.width;
+          horizontallyOutside = cellLeft < viewportLeft + 8.0 || cellRight > viewportRight - 8.0;
         }
       }
     }
 
-    Scrollable.ensureVisible(
-      context,
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
-      alignment: targetAlignment,
-    );
+    if (verticallyVisible && !horizontallyOutside) {
+      return;
+    }
+
+    if (horizontallyOutside) {
+      final hScrollable = Scrollable.maybeOf(context, axis: Axis.horizontal);
+      if (hScrollable != null && renderObject != null) {
+        hScrollable.position.ensureVisible(
+          renderObject,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          alignment: 0.2,
+        );
+      }
+    }
+
+    if (!verticallyVisible) {
+      Scrollable.ensureVisible(
+        context,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        alignment: targetAlignment,
+      );
+    }
   }
 }

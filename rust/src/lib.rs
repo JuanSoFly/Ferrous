@@ -7,6 +7,14 @@ mod frb_generated; /* AUTO INJECTED BY flutter_rust_bridge */
 #[path = "../tests/unit/tts_text_tests.rs"]
 mod tts_text_tests;
 
+#[cfg(test)]
+#[path = "../tests/unit/docx_tests.rs"]
+mod docx_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/txt_tests.rs"]
+mod txt_tests;
+
 #[macro_export]
 macro_rules! timed {
     ($name:expr, $body:expr) => {{

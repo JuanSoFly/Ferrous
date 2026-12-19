@@ -23,6 +23,7 @@ import 'package:ferrous/core/services/diagnostic_logger.dart';
 import 'package:ferrous/core/utils/dom_chunker.dart';
 import 'package:ferrous/core/utils/xml_html_normalizer.dart';
 import 'package:ferrous/core/utils/css_rule_resolver.dart';
+import 'package:ferrous/core/utils/table_dom_normalizer.dart';
 import 'continuous_scroll_helper.dart';
 import 'reader_mode_controller.dart';
 
@@ -746,6 +747,7 @@ class EpubChapterController extends ChangeNotifier {
     );
 
     final doc = html_parser.parse(content);
+    TableDomNormalizer.normalize(doc.body ?? doc.documentElement, rules);
     HtmlDefragmenter.defragmentDocument(doc);
     if (title == null || title.isEmpty) {
       final heading = doc.querySelector('h1, h2, h3, h4, title')?.text.trim();
@@ -959,6 +961,7 @@ class EpubChapterController extends ChangeNotifier {
       if ({'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'table', 'blockquote', 'hr', 'img', 'svg'}.contains(tag)) {
         return false;
       }
+      if (TableDomNormalizer.isInsideTable(el)) return false;
       if (el.classes.contains('ceps') || el.classes.contains('ferrous-attribution')) return false;
       if (el.classes.contains('atx1') || el.classes.contains('ctag1') || el.classes.contains('ferrous-epigraph')) return false;
       if (el.classes.contains('cepiv') || el.classes.contains('ferrous-blockquote')) return false;

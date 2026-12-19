@@ -1,7 +1,6 @@
 use anyhow::{Context, Result};
 use docx_rs::{
     read_docx, Bold, DocumentChild, Italic, Paragraph, ParagraphChild, RunChild, Table,
-    TableCellContent, TableCellProperty, TableChild, TableRowChild,
 };
 use regex::Regex;
 use std::collections::HashMap;
@@ -183,11 +182,15 @@ fn parse_run_json_to_html(
     let mut close_tags = String::new();
 
     if let Some(p) = prop {
-        if p.get("bold").is_some() {
+        if p.get("bold")
+            .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
+        {
             open_tags.push_str("<b>");
             close_tags.insert_str(0, "</b>");
         }
-        if p.get("italic").is_some() {
+        if p.get("italic")
+            .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
+        {
             open_tags.push_str("<i>");
             close_tags.insert_str(0, "</i>");
         }
@@ -455,80 +458,482 @@ fn convert_paragraph_to_html_block(
     output
 }
 
+/// Extracts OOXML `<w:tblHeader>` flags per `<w:tbl>` in document order directly
+/// from `word/document.xml` (since `docx-rs 0.4` does not expose `tableHeader`).
+fn extract_table_header_rows(zip_bytes: &[u8]) -> Vec<Vec<bool>> {
+    use std::io::Cursor;
+    let cursor = Cursor::new(zip_bytes);
+    let Ok(mut archive) = zip::ZipArchive::new(cursor) else {
+        return Vec::new();
+    };
+    let Ok(mut xml_file) = archive.by_name("word/document.xml") else {
+        return Vec::new();
+    };
+    let mut xml = String::new();
+    if xml_file.read_to_string(&mut xml).is_err() {
+        return Vec::new();
+    }
+    let Ok(doc) = roxmltree::Document::parse(&xml) else {
+        return Vec::new();
+    };
+
+    let Some(body) = doc.descendants().find(|n| n.has_tag_name("body")) else {
+        return Vec::new();
+    };
+    let mut tables = Vec::new();
+    for node in body.children() {
+        if node.has_tag_name("tbl") {
+            let mut flags = Vec::new();
+            for child in node.children() {
+                if child.has_tag_name("tr") {
+                    let mut is_header = false;
+                    if let Some(tr_pr) = child.children().find(|c| c.has_tag_name("trPr")) {
+                        if let Some(th) = tr_pr.children().find(|c| c.has_tag_name("tblHeader")) {
+                            let val = th
+                                .attributes()
+                                .find(|a| a.name() == "val")
+                                .map(|a| a.value().trim().to_ascii_lowercase());
+                            is_header = !matches!(val.as_deref(), Some("0") | Some("false"));
+                        }
+                    }
+                    flags.push(is_header);
+                }
+            }
+            tables.push(flags);
+        }
+    }
+    tables
+}
+
+fn is_border_none(border_val: &serde_json::Value) -> bool {
+    let btype = border_val
+        .get("borderType")
+        .or_else(|| border_val.get("val"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase());
+    let size = border_val.get("size").and_then(|v| v.as_u64());
+    matches!(btype.as_deref(), Some("none") | Some("nil") | Some("single") if size == Some(0))
+        || matches!(btype.as_deref(), Some("none") | Some("nil"))
+}
+
+fn detect_borderless_table(table_data: &serde_json::Value) -> bool {
+    let Some(borders) = table_data
+        .get("property")
+        .and_then(|p| p.get("borders"))
+        .and_then(|b| b.as_object())
+    else {
+        return false;
+    };
+    let sides = ["top", "left", "bottom", "right", "insideH", "insideV"];
+    let mut saw_any = false;
+    for side in sides {
+        if let Some(val) = borders.get(side) {
+            if val.is_null() {
+                continue;
+            }
+            saw_any = true;
+            if !is_border_none(val) {
+                return false;
+            }
+        }
+    }
+    saw_any
+}
+
+fn parse_vmerge_state(cell_prop: Option<&serde_json::Value>) -> Option<&'static str> {
+    let vm = cell_prop?.get("verticalMerge")?;
+    if vm.is_null() {
+        return None;
+    }
+    let val = vm
+        .get("val")
+        .and_then(|v| v.as_str())
+        .or_else(|| vm.as_str())
+        .map(|s| s.trim().to_ascii_lowercase());
+    match val.as_deref() {
+        Some("restart") => Some("restart"),
+        Some("continue") | Some("") | None => Some("continue"),
+        _ => Some("continue"),
+    }
+}
+
+fn extract_cell_valign(cell_prop: Option<&serde_json::Value>) -> Option<&'static str> {
+    let va = cell_prop?.get("verticalAlign")?;
+    let val = va
+        .get("val")
+        .and_then(|v| v.as_str())
+        .or_else(|| va.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())?;
+    match val.as_str() {
+        "center" | "middle" => Some("middle"),
+        "bottom" => Some("bottom"),
+        "top" => Some("top"),
+        _ => None,
+    }
+}
+
+fn extract_cell_align(cell_data: &serde_json::Value) -> Option<&'static str> {
+    let children = cell_data.get("children")?.as_array()?;
+    for child in children {
+        let c_type = child.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        if c_type == "paragraph" {
+            let p_data = child.get("data").unwrap_or(child);
+            if let Some(align) = p_data
+                .get("property")
+                .and_then(|p| p.get("alignment"))
+                .and_then(|a| a.get("val").or(Some(a)))
+                .and_then(|v| v.as_str())
+            {
+                return match align.trim().to_ascii_lowercase().as_str() {
+                    "center" => Some("center"),
+                    "right" | "end" => Some("right"),
+                    "left" | "start" => Some("left"),
+                    _ => None,
+                };
+            }
+        }
+    }
+    None
+}
+
+fn row_has_shading(row_cells: &[serde_json::Value]) -> bool {
+    row_cells.iter().any(|cell| {
+        let cell_data = cell.get("data").unwrap_or(cell);
+        let cell_prop = cell_data
+            .get("property")
+            .or_else(|| cell_data.get("tableCellProperty"));
+        cell_prop
+            .and_then(|p| p.get("shading"))
+            .and_then(|s| s.get("fill"))
+            .and_then(|f| f.as_str())
+            .is_some_and(|fill| {
+                let lower = fill.trim().to_ascii_lowercase();
+                !lower.is_empty() && lower != "auto" && lower != "none" && lower != "ffffff"
+            })
+    })
+}
+
+fn row_has_bold_text(row_cells: &[serde_json::Value]) -> bool {
+    for cell in row_cells {
+        let cell_data = cell.get("data").unwrap_or(cell);
+        if let Some(children) = cell_data.get("children").and_then(|c| c.as_array()) {
+            for child in children {
+                let p_data = child.get("data").unwrap_or(child);
+                if let Some(runs) = p_data.get("children").and_then(|c| c.as_array()) {
+                    for run in runs {
+                        let r_data = run.get("data").unwrap_or(run);
+                        let is_bold = r_data
+                            .get("runProperty")
+                            .and_then(|p| p.get("bold"))
+                            .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false));
+                        if is_bold {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+struct ResolvedDocxCell {
+    cell_data: serde_json::Value,
+    colspan: usize,
+    rowspan: usize,
+    skipped: bool,
+    align: Option<&'static str>,
+    valign: Option<&'static str>,
+}
+
+pub(crate) fn serialize_table_json_to_html(
+    table_val: &serde_json::Value,
+    media_dir: &str,
+    rels_map: &HashMap<String, String>,
+    tbl_header_rows: Option<&[bool]>,
+) -> String {
+    let table_data = table_val.get("data").unwrap_or(table_val);
+    let rows_arr = table_data
+        .get("rows")
+        .and_then(|r| r.as_array())
+        .map(|v| v.as_slice())
+        .unwrap_or(&[]);
+    if rows_arr.is_empty() {
+        return String::new();
+    }
+
+    let is_borderless = detect_borderless_table(table_data);
+
+    // Quick max_cols scan so header_row_count is resolved before vMerge processing,
+    // ensuring vMerge never spans across <thead> into <tbody>.
+    let mut max_cols: usize = 0;
+    for row in rows_arr {
+        let row_data = row.get("data").unwrap_or(row);
+        let cells_arr = row_data
+            .get("cells")
+            .and_then(|c| c.as_array())
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+        let row_cols: usize = cells_arr
+            .iter()
+            .map(|cell| {
+                let cell_data = cell.get("data").unwrap_or(cell);
+                let cell_prop = cell_data
+                    .get("property")
+                    .or_else(|| cell_data.get("tableCellProperty"));
+                cell_prop
+                    .and_then(|p| p.get("gridSpan"))
+                    .and_then(|g| g.get("val").or(Some(g)))
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n.clamp(1, 64) as usize)
+                    .unwrap_or(1)
+            })
+            .sum();
+        if row_cols > max_cols {
+            max_cols = row_cols;
+        }
+    }
+
+    // Header row detection: explicit w:tblHeader first, conservative fallback second.
+    let mut explicit_header_count = 0usize;
+    let mut saw_explicit_header = false;
+    for (idx, row) in rows_arr.iter().enumerate() {
+        let row_data = row.get("data").unwrap_or(row);
+        let row_prop = row_data.get("property");
+        let prop_header = row_prop
+            .and_then(|p| p.get("tableHeader"))
+            .and_then(|h| h.as_bool().or_else(|| h.get("val").and_then(|v| v.as_bool())))
+            .unwrap_or(false);
+        let xml_header = tbl_header_rows
+            .and_then(|flags| flags.get(idx).copied())
+            .unwrap_or(false);
+        if prop_header || xml_header {
+            saw_explicit_header = true;
+            if idx == explicit_header_count {
+                explicit_header_count += 1;
+            }
+        }
+    }
+
+    let header_row_count = if saw_explicit_header {
+        explicit_header_count
+    } else if !is_borderless && rows_arr.len() >= 2 && max_cols >= 2 {
+        let r0_cells = rows_arr[0]
+            .get("data")
+            .unwrap_or(&rows_arr[0])
+            .get("cells")
+            .and_then(|c| c.as_array())
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+        let r1_cells = rows_arr[1]
+            .get("data")
+            .unwrap_or(&rows_arr[1])
+            .get("cells")
+            .and_then(|c| c.as_array())
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+        let distinct_shading = row_has_shading(r0_cells) && !row_has_shading(r1_cells);
+        let distinct_bold = row_has_bold_text(r0_cells) && !row_has_bold_text(r1_cells);
+        if distinct_shading || distinct_bold {
+            1
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+
+    // Build 2D resolved grid handling gridSpan (colspan) and w:vMerge (rowspan).
+    let mut resolved_rows: Vec<Vec<ResolvedDocxCell>> = Vec::with_capacity(rows_arr.len());
+    let mut active_vmerge: Vec<Option<(usize, usize)>> = Vec::new();
+
+    for (row_idx, row) in rows_arr.iter().enumerate() {
+        // Never allow vertical merges to bleed across <thead> into <tbody>.
+        if row_idx == header_row_count {
+            active_vmerge.fill(None);
+        }
+
+        let row_data = row.get("data").unwrap_or(row);
+        let cells_arr = row_data
+            .get("cells")
+            .and_then(|c| c.as_array())
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+
+        let mut logical_col = 0usize;
+        let mut row_cells: Vec<ResolvedDocxCell> = Vec::with_capacity(cells_arr.len());
+        let mut incremented_origins: Vec<(usize, usize)> = Vec::new();
+
+        for cell in cells_arr {
+            let cell_data = cell.get("data").unwrap_or(cell);
+            let cell_prop = cell_data
+                .get("property")
+                .or_else(|| cell_data.get("tableCellProperty"));
+
+            let colspan = cell_prop
+                .and_then(|p| p.get("gridSpan"))
+                .and_then(|g| g.get("val").or(Some(g)))
+                .and_then(|v| v.as_u64())
+                .map(|n| n.clamp(1, 64) as usize)
+                .unwrap_or(1);
+
+            let vmerge = parse_vmerge_state(cell_prop);
+            let end_col = logical_col + colspan;
+            if active_vmerge.len() < end_col {
+                active_vmerge.resize(end_col, None);
+            }
+
+            let mut skipped = false;
+            match vmerge {
+                Some("continue") => {
+                    if let Some(origin_pos) = active_vmerge[logical_col] {
+                        let (orig_r, orig_c) = origin_pos;
+                        if let Some(origin) = resolved_rows
+                            .get_mut(orig_r)
+                            .and_then(|r| r.get_mut(orig_c))
+                        {
+                            if !incremented_origins.contains(&origin_pos) {
+                                origin.rowspan += 1;
+                                incremented_origins.push(origin_pos);
+                            }
+                            skipped = true;
+                        }
+                    }
+                }
+                Some("restart") => {
+                    let cell_pos = row_cells.len();
+                    for slot in &mut active_vmerge[logical_col..end_col] {
+                        *slot = Some((row_idx, cell_pos));
+                    }
+                }
+                _ => {
+                    for slot in &mut active_vmerge[logical_col..end_col] {
+                        *slot = None;
+                    }
+                }
+            }
+
+            row_cells.push(ResolvedDocxCell {
+                cell_data: cell_data.clone(),
+                colspan,
+                rowspan: 1,
+                skipped,
+                align: extract_cell_align(cell_data),
+                valign: extract_cell_valign(cell_prop),
+            });
+            logical_col = end_col;
+        }
+        // Ragged/shorter rows terminate any vertical merges past logical_col.
+        if logical_col < active_vmerge.len() {
+            for slot in &mut active_vmerge[logical_col..] {
+                *slot = None;
+            }
+        }
+        resolved_rows.push(row_cells);
+    }
+
+    let mut html = String::new();
+    if is_borderless {
+        html.push_str("<table data-ferrous-borderless=\"true\">");
+    } else {
+        html.push_str("<table>");
+    }
+
+    // Emit <colgroup> proportional widths from w:tblGrid (dxa).
+    if let Some(grid) = table_data.get("grid").and_then(|g| g.as_array()) {
+        let widths: Vec<f64> = grid
+            .iter()
+            .filter_map(|v| v.as_f64())
+            .filter(|w| *w > 0.0)
+            .collect();
+        let total: f64 = widths.iter().sum();
+        if !widths.is_empty() && total > 0.0 {
+            html.push_str("<colgroup>");
+            for w in widths {
+                let pct = (w / total) * 100.0;
+                html.push_str(&format!("<col width=\"{:.2}%\"/>", pct));
+            }
+            html.push_str("</colgroup>");
+        }
+    }
+
+    let write_row = |buf: &mut String, row_cells: &[ResolvedDocxCell], is_header: bool| {
+        buf.push_str("<tr>");
+        let cell_tag = if is_header { "th" } else { "td" };
+        for cell in row_cells {
+            if cell.skipped {
+                continue;
+            }
+            buf.push_str(&format!("<{}", cell_tag));
+            if cell.colspan > 1 {
+                buf.push_str(&format!(" colspan=\"{}\"", cell.colspan));
+            }
+            if cell.rowspan > 1 {
+                buf.push_str(&format!(" rowspan=\"{}\"", cell.rowspan));
+            }
+            if let Some(align) = cell.align {
+                buf.push_str(&format!(" align=\"{}\"", align));
+            }
+            if let Some(valign) = cell.valign {
+                buf.push_str(&format!(" valign=\"{}\"", valign));
+            }
+            buf.push('>');
+
+            if let Some(children) = cell.cell_data.get("children").and_then(|c| c.as_array()) {
+                for child in children {
+                    buf.push_str(&process_json_node_inner(child, media_dir, rels_map, true));
+                }
+            }
+            buf.push_str(&format!("</{}>", cell_tag));
+        }
+        buf.push_str("</tr>");
+    };
+
+    if header_row_count > 0 {
+        html.push_str("<thead>");
+        for row_cells in resolved_rows.iter().take(header_row_count) {
+            write_row(&mut html, row_cells, true);
+        }
+        html.push_str("</thead>");
+    }
+
+    if header_row_count < resolved_rows.len() {
+        html.push_str("<tbody>");
+        for row_cells in resolved_rows.iter().skip(header_row_count) {
+            write_row(&mut html, row_cells, false);
+        }
+        html.push_str("</tbody>");
+    }
+
+    html.push_str("</table>");
+    html
+}
+
 fn parse_table_to_html(
     table: &Table,
     media_dir: &str,
     rels_map: &HashMap<String, String>,
+    tbl_header_rows: Option<&[bool]>,
 ) -> String {
-    let mut html = String::new();
-    html.push_str("<div class='table-container' style='overflow-x: auto; margin: 16px 0; -webkit-overflow-scrolling: touch;'>");
-    html.push_str("<table style='border-collapse: collapse; min-width: 100%; border: 1px solid rgba(128,128,128,0.3);'>");
-
-    for (row_idx, table_child) in table.rows.iter().enumerate() {
-        let TableChild::TableRow(row) = table_child;
-        let is_header_row = row_idx == 0;
-
-        html.push_str("<tr>");
-
-        for cell_child in &row.cells {
-            let TableRowChild::TableCell(cell) = cell_child;
-
-            // Extract colspan (gridSpan) from cell properties (skip default unspanned cells)
-            let mut colspan_attr = String::new();
-            if cell.property != TableCellProperty::default() {
-                if let Ok(cell_val) = serde_json::to_value(&cell.property) {
-                    if let Some(grid_span) = cell_val
-                        .get("gridSpan")
-                        .and_then(|g| g.get("val").or(Some(g)))
-                        .and_then(|v| v.as_u64())
-                    {
-                        if grid_span > 1 {
-                            colspan_attr = format!(" colspan='{}'", grid_span);
-                        }
-                    }
-                }
-            }
-
-            let cell_tag = if is_header_row { "th" } else { "td" };
-            let cell_style = if is_header_row {
-                "border: 1px solid rgba(128,128,128,0.3); padding: 6px 8px; font-size: 0.88em; font-weight: bold; text-align: left; background-color: rgba(128,128,128,0.1);"
-            } else {
-                "border: 1px solid rgba(128,128,128,0.3); padding: 6px 8px; font-size: 0.88em; vertical-align: top;"
-            };
-
-            html.push_str(&format!("<{} style='{}'{}>", cell_tag, cell_style, colspan_attr));
-
-            for cell_content in &cell.children {
-                match cell_content {
-                    TableCellContent::Paragraph(para) => {
-                        html.push_str(&convert_paragraph_to_html_block(para, media_dir, rels_map));
-                    }
-                    TableCellContent::Table(nested_table) => {
-                        html.push_str(&parse_table_to_html(nested_table, media_dir, rels_map));
-                    }
-                    _ => {
-                        // TableCellContent::StructuredDataTag, etc.
-                        if let Ok(content_val) = serde_json::to_value(cell_content) {
-                            html.push_str(&process_json_node(&content_val, media_dir, rels_map));
-                        }
-                    }
-                }
-            }
-
-            html.push_str(&format!("</{}>", cell_tag));
-        }
-
-        html.push_str("</tr>");
+    match serde_json::to_value(table) {
+        Ok(val) => serialize_table_json_to_html(&val, media_dir, rels_map, tbl_header_rows),
+        Err(_) => String::new(),
     }
-
-    html.push_str("</table></div>");
-    html
 }
 
 fn process_json_node(
     node: &serde_json::Value,
     media_dir: &str,
     rels_map: &HashMap<String, String>,
+) -> String {
+    process_json_node_inner(node, media_dir, rels_map, false)
+}
+
+fn process_json_node_inner(
+    node: &serde_json::Value,
+    media_dir: &str,
+    rels_map: &HashMap<String, String>,
+    in_table_cell: bool,
 ) -> String {
     let mut html = String::new();
     let n_type = node.get("type").and_then(|t| t.as_str()).unwrap_or("");
@@ -581,59 +986,20 @@ fn process_json_node(
             }
 
             if text.trim().is_empty() {
-                html.push_str("<div style='height: 12px;'></div>");
+                if !in_table_cell {
+                    html.push_str("<div style='height: 12px;'></div>");
+                }
             } else {
                 html.push_str(&format!("<p>{}</p>", text));
             }
         }
         "table" => {
-            html.push_str("<div class='table-container' style='overflow-x: auto; margin: 16px 0; -webkit-overflow-scrolling: touch;'>");
-            html.push_str("<table style='border-collapse: collapse; min-width: 100%; border: 1px solid rgba(128,128,128,0.3);'>");
-            if let Some(rows) = data.get("rows").and_then(|r| r.as_array()) {
-                for (row_idx, row) in rows.iter().enumerate() {
-                    let is_header = row_idx == 0;
-                    let row_data = row.get("data").unwrap_or(row);
-                    html.push_str("<tr>");
-                    if let Some(cells) = row_data.get("cells").and_then(|c| c.as_array()) {
-                        for cell in cells {
-                            let cell_data = cell.get("data").unwrap_or(cell);
-                            let cell_prop = cell_data.get("property").or_else(|| cell_data.get("tableCellProperty"));
-                            let grid_span = cell_prop
-                                .and_then(|p| p.get("gridSpan"))
-                                .and_then(|g| g.get("val").or(Some(g)))
-                                .and_then(|v| v.as_u64())
-                                .unwrap_or(1);
-                            let colspan_attr = if grid_span > 1 {
-                                format!(" colspan='{}'", grid_span)
-                            } else {
-                                String::new()
-                            };
-
-                            let cell_tag = if is_header { "th" } else { "td" };
-                            let cell_style = if is_header {
-                                "border: 1px solid rgba(128,128,128,0.3); padding: 6px 8px; font-size: 0.88em; font-weight: bold; text-align: left; background-color: rgba(128,128,128,0.1);"
-                            } else {
-                                "border: 1px solid rgba(128,128,128,0.3); padding: 6px 8px; font-size: 0.88em; vertical-align: top;"
-                            };
-
-                            html.push_str(&format!("<{} style='{}'{}>", cell_tag, cell_style, colspan_attr));
-                            if let Some(children) = cell_data.get("children").and_then(|c| c.as_array()) {
-                                for child in children {
-                                    html.push_str(&process_json_node(child, media_dir, rels_map));
-                                }
-                            }
-                            html.push_str(&format!("</{}>", cell_tag));
-                        }
-                    }
-                    html.push_str("</tr>");
-                }
-            }
-            html.push_str("</table></div>");
+            html.push_str(&serialize_table_json_to_html(node, media_dir, rels_map, None));
         }
         "structuredDataTag" | "tableOfContents" | "section" => {
             if let Some(children) = data.get("children").and_then(|c| c.as_array()) {
                 for child in children {
-                    html.push_str(&process_json_node(child, media_dir, rels_map));
+                    html.push_str(&process_json_node_inner(child, media_dir, rels_map, in_table_cell));
                 }
             }
         }
@@ -641,7 +1007,7 @@ fn process_json_node(
             // General children traversal
             if let Some(children) = data.get("children").and_then(|c| c.as_array()) {
                 for child in children {
-                    html.push_str(&process_json_node(child, media_dir, rels_map));
+                    html.push_str(&process_json_node_inner(child, media_dir, rels_map, in_table_cell));
                 }
             }
         }
@@ -660,6 +1026,8 @@ pub fn read_docx_to_html(path: String) -> Result<String> {
     // Derive media cache directory from resolved DOCX path and open ZIP once in memory
     let media_dir = format!("{}_media", path);
     let rels_map = extract_media_and_relationships(&buffer, &media_dir).unwrap_or_default();
+    let table_header_flags = extract_table_header_rows(&buffer);
+    let mut table_cursor = 0usize;
 
     // Check for multi-column section styling
     let mut container_style = String::new();
@@ -685,7 +1053,9 @@ pub fn read_docx_to_html(path: String) -> Result<String> {
                 html_output.push_str(&convert_paragraph_to_html_block(&paragraph, &media_dir, &rels_map));
             }
             DocumentChild::Table(table) => {
-                html_output.push_str(&parse_table_to_html(&table, &media_dir, &rels_map));
+                let flags = table_header_flags.get(table_cursor).map(|v| v.as_slice());
+                table_cursor += 1;
+                html_output.push_str(&parse_table_to_html(&table, &media_dir, &rels_map, flags));
             }
             _ => {
                 // StructuredDataTag, TableOfContents, Section, etc.

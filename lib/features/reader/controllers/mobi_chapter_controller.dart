@@ -22,6 +22,7 @@ import 'package:ferrous/core/services/diagnostic_logger.dart';
 import 'package:ferrous/core/services/app_cache_service.dart';
 import 'package:ferrous/core/utils/dom_chunker.dart';
 import 'package:ferrous/core/utils/css_rule_resolver.dart';
+import 'package:ferrous/core/utils/table_dom_normalizer.dart';
 import 'continuous_scroll_helper.dart';
 import 'reader_mode_controller.dart';
 
@@ -635,6 +636,7 @@ class MobiChapterController extends ChangeNotifier {
     cleanContent = XmlHtmlNormalizer.normalizeXmlSelfClosingTags(cleanContent);
 
     final doc = html_parser.parse(cleanContent);
+    TableDomNormalizer.normalize(doc.body ?? doc.documentElement, mobiRules);
     HtmlDefragmenter.defragmentDocument(doc);
     if (title.isEmpty) {
       final heading = doc.querySelector('h1, h2, h3, h4, title')?.text.trim();
@@ -648,6 +650,7 @@ class MobiChapterController extends ChangeNotifier {
     final body = doc.body ?? doc.documentElement;
     if (body != null) {
       for (final el in body.querySelectorAll('p, div, blockquote')) {
+        if (TableDomNormalizer.isInsideTable(el)) continue;
         final tag = el.localName?.toLowerCase() ?? '';
         if (tag == 'blockquote' || (el.attributes['style'] ?? '').contains('margin-left')) {
           el.classes.add('ferrous-blockquote');
@@ -792,6 +795,7 @@ class MobiChapterController extends ChangeNotifier {
       if ({'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'table', 'blockquote', 'hr', 'img', 'svg'}.contains(tag)) {
         return false;
       }
+      if (TableDomNormalizer.isInsideTable(el)) return false;
       if (el.classes.contains('ceps') || el.classes.contains('ferrous-attribution')) return false;
       if (el.classes.contains('atx1') || el.classes.contains('ctag1') || el.classes.contains('ferrous-epigraph')) return false;
       if (el.classes.contains('cepiv') || el.classes.contains('ferrous-blockquote')) return false;

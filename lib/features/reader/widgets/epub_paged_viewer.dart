@@ -20,6 +20,7 @@ import 'package:ferrous/features/reader/controllers/reader_selection_controller.
 import 'package:ferrous/features/reader/widgets/reader_selection_menu_builder.dart';
 import 'epub_content_viewer.dart';
 import 'realistic_page_turn.dart';
+import 'table_gesture_coordinator.dart';
 
 class EpubPagedViewer extends StatefulWidget {
   final EpubChapterController chapterController;
@@ -53,6 +54,7 @@ class EpubPagedViewer extends StatefulWidget {
 
 class _EpubPagedViewerState extends State<EpubPagedViewer> {
   final GlobalKey<RealisticPageTurnState> _realisticPageTurnKey = GlobalKey<RealisticPageTurnState>();
+  final TableGestureCoordinator _tableGestureCoordinator = TableGestureCoordinator();
   bool _hadSelectionOnTapDown = false;
   late int _currentChapter;
   late int _activeSlot;
@@ -690,6 +692,13 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
                         slice.html.contains('<img')) {
                       return;
                     }
+                    if (slice.html.contains('data-ferrous-tall-table="true"') ||
+                        (slice.html.contains('<table') &&
+                            slice.html.contains('data-ferrous-table-role="data"') &&
+                            (!slice.html.contains('ferrous-prose') ||
+                                slice.endCharOffset - slice.startCharOffset <= 1200))) {
+                      return;
+                    }
                     final nextAdj = (currentAdj + overflowPx + 4.0)
                         .clamp(0.0, metrics.availableHeight * 0.25);
                     if (nextAdj <= currentAdj + 0.5) return;
@@ -930,7 +939,9 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
               themeConfig.pageFlip;
 
           if (useRealisticCurl) {
-            return RealisticPageTurn(
+            return TableGestureCoordinatorScope(
+              coordinator: _tableGestureCoordinator,
+              child: RealisticPageTurn(
               key: _realisticPageTurnKey,
               chapterIndex: _currentChapter,
               pageCount: totalSlots,
@@ -996,6 +1007,7 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
                   annotations: annotations,
                 );
               },
+            ),
             );
           }
 
@@ -1031,7 +1043,9 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
               }
               return false;
             },
-            child: PageView.builder(
+            child: TableGestureCoordinatorScope(
+              coordinator: _tableGestureCoordinator,
+              child: PageView.builder(
               key: ValueKey('epub-paged-pv-$_currentChapter-${widget.readingMode.name}'),
               controller: _viewPageController,
               scrollDirection: widget.readingMode == ReadingMode.vertical
@@ -1092,6 +1106,7 @@ class _EpubPagedViewerState extends State<EpubPagedViewer> {
                   annotations: annotations,
                 );
               },
+            ),
             ),
           );
         },
