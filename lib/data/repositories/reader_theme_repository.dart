@@ -206,6 +206,71 @@ class ReaderThemeRepository extends ChangeNotifier {
     }
   }
 
+  /// Applies restored reader typography and TTS settings immediately without
+  /// debouncing, cancelling any queued save timer.
+  Future<void> applyRestoredSettings({
+    required ReaderThemeConfig config,
+    TtsHighlightStyle? highlightStyle,
+    TtsHighlightMode? highlightMode,
+    double? ttsSpeechRate,
+  }) async {
+    if (_debounceSaveTimer?.isActive ?? false) {
+      _debounceSaveTimer?.cancel();
+      _debounceSaveTimer = null;
+    }
+
+    final clampedFontSize = config.fontSize.clamp(12.0, 100.0);
+    _config = config.copyWith(
+      fontSize: clampedFontSize,
+      lineHeight: ReaderThemeConfig.sanitizeLineHeight(config.lineHeight),
+    );
+
+    if (highlightStyle != null) {
+      _highlightStyle = highlightStyle;
+    }
+    if (highlightMode != null) {
+      _highlightMode = highlightMode;
+    }
+    if (ttsSpeechRate != null && ttsSpeechRate.isFinite) {
+      final clamped = ttsSpeechRate.clamp(minTtsSpeechRate, maxTtsSpeechRate);
+      _ttsSpeechRate = (clamped * 10).round() / 10.0;
+    }
+
+    try {
+      if (_box == null || !_box!.isOpen) {
+        _box = await Hive.openBox<ReaderThemeConfig>(
+          _boxName,
+          compactionStrategy: (entries, deletedEntries) => deletedEntries > 50,
+        );
+      }
+      await _box!.put(_key, _config);
+      await _box!.flush();
+    } catch (e) {
+      debugPrint('Failed to persist restored reader theme config: $e');
+    }
+
+    try {
+      final settingsBox = await Hive.openBox(
+        'settings',
+        compactionStrategy: (entries, deletedEntries) => deletedEntries > 50,
+      );
+      if (highlightStyle != null) {
+        await settingsBox.put(_keyHighlightStyle, _highlightStyle.name);
+      }
+      if (highlightMode != null) {
+        await settingsBox.put(_keyHighlightMode, _highlightMode.name);
+      }
+      if (ttsSpeechRate != null && ttsSpeechRate.isFinite) {
+        await settingsBox.put(_keyTtsSpeechRate, _ttsSpeechRate);
+      }
+      await settingsBox.flush();
+    } catch (e) {
+      debugPrint('Failed to persist restored TTS reader settings: $e');
+    }
+
+    notifyListeners();
+  }
+
   @override
   void dispose() {
     if (_debounceSaveTimer?.isActive ?? false) {

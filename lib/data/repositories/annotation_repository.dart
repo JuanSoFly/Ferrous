@@ -26,6 +26,8 @@ class AnnotationRepository extends ChangeNotifier {
     return box.values.toList();
   }
 
+  Annotation? getAnnotation(String id) => box.get(id);
+
   List<Annotation> getAnnotationsForBook(String bookId) {
     return box.values.where((a) => a.bookId == bookId).toList();
   }
@@ -37,6 +39,26 @@ class AnnotationRepository extends ChangeNotifier {
 
   Future<void> updateAnnotation(Annotation annotation) async {
     await box.put(annotation.id, annotation);
+    notifyListeners();
+  }
+
+  /// Replaces all annotations in one batched write and notifies listeners once.
+  Future<void> replaceAllAnnotations(List<Annotation> items) async {
+    await box.clear();
+    if (items.isNotEmpty) {
+      final Map<String, Annotation> map = {for (final a in items) a.id: a};
+      await box.putAll(map);
+    }
+    await box.flush();
+    notifyListeners();
+  }
+
+  /// Inserts or updates [items] in one batched write and notifies listeners once.
+  Future<void> upsertAnnotations(List<Annotation> items) async {
+    if (items.isEmpty) return;
+    final Map<String, Annotation> map = {for (final a in items) a.id: a};
+    await box.putAll(map);
+    await box.flush();
     notifyListeners();
   }
 

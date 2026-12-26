@@ -264,6 +264,7 @@ abstract class SharedEngineHostActivity :
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         ferrousApp.safHandler.handleActivityResult(requestCode, resultCode, data)
+        ferrousApp.backupHandler.handleActivityResult(requestCode, resultCode, data)
         if (engineHost.isCurrentHost(this)) {
             flutterEngine?.activityControlSurface?.onActivityResult(requestCode, resultCode, data)
         }
@@ -275,6 +276,11 @@ abstract class SharedEngineHostActivity :
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        ferrousApp.annotationReminderChannel?.handleRequestPermissionsResult(
+            requestCode,
+            permissions,
+            grantResults,
+        )
         if (engineHost.isCurrentHost(this)) {
             flutterEngine?.activityControlSurface?.onRequestPermissionsResult(
                 requestCode,

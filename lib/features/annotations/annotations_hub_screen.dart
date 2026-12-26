@@ -4,15 +4,13 @@ import 'package:provider/provider.dart';
 import 'package:ferrous/core/constants/app_constants.dart';
 import 'package:ferrous/core/models/annotation.dart';
 import 'package:ferrous/core/models/book.dart';
-import 'package:ferrous/core/models/book_format.dart';
 import 'package:ferrous/core/utils/annotation_color_palette.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
 import 'package:ferrous/features/annotations/annotation_detail_sheet.dart';
 import 'package:ferrous/features/annotations/annotation_dialog.dart';
+import 'package:ferrous/features/annotations/utils/annotation_navigation_helper.dart';
 import 'package:ferrous/features/library/widgets/book_cover.dart';
-import 'package:ferrous/features/reader/models/annotation_preview_jump.dart';
-import 'package:ferrous/features/reader/reader_screen.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 
 class AnnotationsHubScreen extends StatefulWidget {
@@ -247,8 +245,12 @@ class _AnnotationsHubScreenState extends State<AnnotationsHubScreen> {
           context,
           annotation,
           book: book,
-          onPeekInBook: _supportsSafeJump(book)
-              ? () => _openAnnotationSafeJump(context, book, annotation)
+          onPeekInBook: AnnotationNavigationHelper.supportsSafeJump(book)
+              ? () => AnnotationNavigationHelper.openAnnotationSafeJump(
+                    context,
+                    book,
+                    annotation,
+                  )
               : null,
         );
       },
@@ -380,40 +382,6 @@ class _AnnotationsHubScreenState extends State<AnnotationsHubScreen> {
               ],
             ),
           ],
-        ),
-      ),
-    );
-  }
-
-  bool _supportsSafeJump(Book book) {
-    final format = BookFormat.fromString(book.format);
-    return format == BookFormat.epub ||
-        format == BookFormat.mobi ||
-        format == BookFormat.azw ||
-        format == BookFormat.azw3 ||
-        format == BookFormat.txt;
-  }
-
-  void _openAnnotationSafeJump(BuildContext context, Book book, Annotation annotation) {
-    final latestBook = context.read<BookRepository>().getBook(book.id) ?? book;
-    final targetChapter = annotation.chapterIndex >= 0 ? annotation.chapterIndex : 0;
-    final targetBook = latestBook.copyWith(
-      sectionIndex: targetChapter,
-      currentPage: targetChapter,
-      scrollPosition: 0.0,
-      lastReadingSentenceStart: annotation.startOffset,
-      lastReadingSentenceEnd: annotation.endOffset,
-    );
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (context) => ReaderScreen(
-          book: targetBook,
-          previewJump: AnnotationPreviewJump(
-            savedSectionIndex: latestBook.sectionIndex,
-            targetChapterIndex: targetChapter,
-            targetOffset: annotation.startOffset,
-            targetText: annotation.selectedText,
-          ),
         ),
       ),
     );

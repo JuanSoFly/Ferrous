@@ -61,6 +61,9 @@ class DimensionController extends StateNotifier<DimensionState> {
     _loadDimension();
   }
 
+  /// Current active [DimensionState].
+  DimensionState get currentState => state;
+
   Future<void> _loadDimension() async {
     try {
       final box = await Hive.openBox(
@@ -111,6 +114,28 @@ class DimensionController extends StateNotifier<DimensionState> {
       await box.put(_keyAutoSync, enabled);
     } catch (e) {
       debugPrint('Error persisting auto-sync: $e');
+    }
+  }
+
+  /// Applies restored dimension and auto-sync preferences from a backup without
+  /// bumping [DimensionState.themeLayoutSyncRevision].
+  Future<void> applyRestoredState({
+    required AppDimension dimension,
+    required bool autoSyncWithTheme,
+  }) async {
+    state = state.copyWith(
+      dimension: dimension,
+      autoSyncWithTheme: autoSyncWithTheme,
+    );
+    try {
+      final box = await Hive.openBox(
+        _boxName,
+        compactionStrategy: (entries, deletedEntries) => deletedEntries > 50,
+      );
+      await box.put(_keyDimension, dimension.name);
+      await box.put(_keyAutoSync, autoSyncWithTheme);
+    } catch (e) {
+      debugPrint('Error persisting restored dimension state: $e');
     }
   }
 

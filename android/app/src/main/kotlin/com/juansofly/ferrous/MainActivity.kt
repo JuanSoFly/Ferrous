@@ -1,6 +1,7 @@
 package com.juansofly.ferrous
 
 import android.app.ActivityManager
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
@@ -29,6 +30,7 @@ class MainActivity : SharedEngineHostActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         engineHost.registerMainActivity(this)
+        ferrousApp.handleAnnotationReminderIntent(intent)
 
         // Set task description for recent apps/task switcher icon.
         // Without this, Android may show a generic icon in the recent apps view.
@@ -50,6 +52,11 @@ class MainActivity : SharedEngineHostActivity() {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to set task description", e)
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        ferrousApp.handleAnnotationReminderIntent(intent)
     }
 
     override fun onUserLeaveHint() {

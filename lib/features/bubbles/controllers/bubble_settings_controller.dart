@@ -153,4 +153,45 @@ class BubbleSettingsController extends ChangeNotifier {
       debugPrint('Failed to persist $keyMaxCount: $e');
     }
   }
+
+  /// Applies restored bubble settings in one batch, clamping [maxCount] and
+  /// persisting to Hive before notifying listeners.
+  Future<void> applyRestoredSettings({
+    bool? bubbleModeEnabled,
+    bool? autoMinimizeOnHome,
+    bool? autoTuck,
+    int? maxCount,
+  }) async {
+    if (bubbleModeEnabled != null) {
+      _bubbleModeEnabled = bubbleModeEnabled;
+    }
+    if (autoMinimizeOnHome != null) {
+      _autoMinimizeOnHome = autoMinimizeOnHome;
+    }
+    if (autoTuck != null) {
+      _autoTuck = autoTuck;
+    }
+    if (maxCount != null) {
+      _maxCount = maxCount.clamp(minMaxCount, maxAllowedCount);
+    }
+
+    final box = await _ensureBox();
+    try {
+      if (bubbleModeEnabled != null) {
+        await box?.put(keyBubbleModeEnabled, _bubbleModeEnabled);
+      }
+      if (autoMinimizeOnHome != null) {
+        await box?.put(keyAutoMinimizeOnHome, _autoMinimizeOnHome);
+      }
+      if (autoTuck != null) {
+        await box?.put(keyAutoTuck, _autoTuck);
+      }
+      if (maxCount != null) {
+        await box?.put(keyMaxCount, _maxCount);
+      }
+    } catch (e) {
+      debugPrint('Failed to persist restored bubble settings: $e');
+    }
+    notifyListeners();
+  }
 }

@@ -4,6 +4,7 @@
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
 import 'api.dart';
+import 'api/backup.dart';
 import 'api/cbz.dart';
 import 'api/covers.dart';
 import 'api/crop.dart';
@@ -31,16 +32,58 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AnyhowException dco_decode_AnyhowException(dynamic raw);
 
   @protected
+  Map<String, String> dco_decode_Map_String_String_None(dynamic raw);
+
+  @protected
+  Map<String, BigInt> dco_decode_Map_String_u_64_None(dynamic raw);
+
+  @protected
+  RustStreamSink<BackupProgressEvent>
+      dco_decode_StreamSink_backup_progress_event_Sse(dynamic raw);
+
+  @protected
   String dco_decode_String(dynamic raw);
 
   @protected
+  BackupEntryInput dco_decode_backup_entry_input(dynamic raw);
+
+  @protected
+  BackupProgressEvent dco_decode_backup_progress_event(dynamic raw);
+
+  @protected
+  BackupRustExportSummary dco_decode_backup_rust_export_summary(dynamic raw);
+
+  @protected
+  BackupRustInspectResult dco_decode_backup_rust_inspect_result(dynamic raw);
+
+  @protected
+  BackupRustRestoreSummary dco_decode_backup_rust_restore_summary(dynamic raw);
+
+  @protected
+  BackupRustSkippedFile dco_decode_backup_rust_skipped_file(dynamic raw);
+
+  @protected
   BookMetadata dco_decode_book_metadata(dynamic raw);
+
+  @protected
+  bool dco_decode_bool(dynamic raw);
+
+  @protected
+  BackupRustExportSummary dco_decode_box_autoadd_backup_rust_export_summary(
+      dynamic raw);
+
+  @protected
+  BackupRustRestoreSummary dco_decode_box_autoadd_backup_rust_restore_summary(
+      dynamic raw);
 
   @protected
   int dco_decode_box_autoadd_i_32(dynamic raw);
 
   @protected
   SentenceSpan dco_decode_box_autoadd_sentence_span(dynamic raw);
+
+  @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
   CbzPageData dco_decode_cbz_page_data(dynamic raw);
@@ -61,19 +104,44 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
+  List<BackupEntryInput> dco_decode_list_backup_entry_input(dynamic raw);
+
+  @protected
+  List<BackupRustSkippedFile> dco_decode_list_backup_rust_skipped_file(
+      dynamic raw);
+
+  @protected
   List<BookMetadata> dco_decode_list_book_metadata(dynamic raw);
 
   @protected
   List<MobiChapter> dco_decode_list_mobi_chapter(dynamic raw);
 
   @protected
+  List<PdfOutlineItem> dco_decode_list_pdf_outline_item(dynamic raw);
+
+  @protected
+  List<PdfPageDimension> dco_decode_list_pdf_page_dimension(dynamic raw);
+
+  @protected
   List<PdfTextRect> dco_decode_list_pdf_text_rect(dynamic raw);
+
+  @protected
+  Uint32List dco_decode_list_prim_u_32_strict(dynamic raw);
 
   @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
+  List<(String, String)> dco_decode_list_record_string_string(dynamic raw);
+
+  @protected
+  List<(String, BigInt)> dco_decode_list_record_string_u_64(dynamic raw);
+
+  @protected
   List<SentenceSpan> dco_decode_list_sentence_span(dynamic raw);
+
+  @protected
+  List<TxtChapter> dco_decode_list_txt_chapter(dynamic raw);
 
   @protected
   List<WordSpan> dco_decode_list_word_span(dynamic raw);
@@ -82,37 +150,45 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobiChapter dco_decode_mobi_chapter(dynamic raw);
 
   @protected
+  String? dco_decode_opt_String(dynamic raw);
+
+  @protected
+  BackupRustExportSummary?
+      dco_decode_opt_box_autoadd_backup_rust_export_summary(dynamic raw);
+
+  @protected
+  BackupRustRestoreSummary?
+      dco_decode_opt_box_autoadd_backup_rust_restore_summary(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_i_32(dynamic raw);
 
   @protected
   SentenceSpan? dco_decode_opt_box_autoadd_sentence_span(dynamic raw);
 
   @protected
-  PdfPageRenderResult dco_decode_pdf_page_render_result(dynamic raw);
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
   PdfOutlineItem dco_decode_pdf_outline_item(dynamic raw);
 
   @protected
-  List<PdfOutlineItem> dco_decode_list_pdf_outline_item(dynamic raw);
-
-  @protected
   PdfPageDimension dco_decode_pdf_page_dimension(dynamic raw);
 
   @protected
-  List<PdfPageDimension> dco_decode_list_pdf_page_dimension(dynamic raw);
-
-  @protected
-  SanitizedPdfText dco_decode_sanitized_pdf_text(dynamic raw);
-
-  @protected
-  Uint32List dco_decode_list_prim_u_32_strict(dynamic raw);
-
-  @protected
-  int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+  PdfPageRenderResult dco_decode_pdf_page_render_result(dynamic raw);
 
   @protected
   PdfTextRect dco_decode_pdf_text_rect(dynamic raw);
+
+  @protected
+  (String, String) dco_decode_record_string_string(dynamic raw);
+
+  @protected
+  (String, BigInt) dco_decode_record_string_u_64(dynamic raw);
+
+  @protected
+  SanitizedPdfText dco_decode_sanitized_pdf_text(dynamic raw);
 
   @protected
   SentenceSpan dco_decode_sentence_span(dynamic raw);
@@ -121,7 +197,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TextHighlightData dco_decode_text_highlight_data(dynamic raw);
 
   @protected
+  TxtChapter dco_decode_txt_chapter(dynamic raw);
+
+  @protected
   int dco_decode_u_32(dynamic raw);
+
+  @protected
+  BigInt dco_decode_u_64(dynamic raw);
 
   @protected
   int dco_decode_u_8(dynamic raw);
@@ -130,16 +212,66 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void dco_decode_unit(dynamic raw);
 
   @protected
+  BigInt dco_decode_usize(dynamic raw);
+
+  @protected
   WordSpan dco_decode_word_span(dynamic raw);
 
   @protected
   AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
 
   @protected
+  Map<String, String> sse_decode_Map_String_String_None(
+      SseDeserializer deserializer);
+
+  @protected
+  Map<String, BigInt> sse_decode_Map_String_u_64_None(
+      SseDeserializer deserializer);
+
+  @protected
+  RustStreamSink<BackupProgressEvent>
+      sse_decode_StreamSink_backup_progress_event_Sse(
+          SseDeserializer deserializer);
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
+  BackupEntryInput sse_decode_backup_entry_input(SseDeserializer deserializer);
+
+  @protected
+  BackupProgressEvent sse_decode_backup_progress_event(
+      SseDeserializer deserializer);
+
+  @protected
+  BackupRustExportSummary sse_decode_backup_rust_export_summary(
+      SseDeserializer deserializer);
+
+  @protected
+  BackupRustInspectResult sse_decode_backup_rust_inspect_result(
+      SseDeserializer deserializer);
+
+  @protected
+  BackupRustRestoreSummary sse_decode_backup_rust_restore_summary(
+      SseDeserializer deserializer);
+
+  @protected
+  BackupRustSkippedFile sse_decode_backup_rust_skipped_file(
+      SseDeserializer deserializer);
+
+  @protected
   BookMetadata sse_decode_book_metadata(SseDeserializer deserializer);
+
+  @protected
+  bool sse_decode_bool(SseDeserializer deserializer);
+
+  @protected
+  BackupRustExportSummary sse_decode_box_autoadd_backup_rust_export_summary(
+      SseDeserializer deserializer);
+
+  @protected
+  BackupRustRestoreSummary sse_decode_box_autoadd_backup_rust_restore_summary(
+      SseDeserializer deserializer);
 
   @protected
   int sse_decode_box_autoadd_i_32(SseDeserializer deserializer);
@@ -147,6 +279,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   SentenceSpan sse_decode_box_autoadd_sentence_span(
       SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
   CbzPageData sse_decode_cbz_page_data(SseDeserializer deserializer);
@@ -167,6 +302,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
+  List<BackupEntryInput> sse_decode_list_backup_entry_input(
+      SseDeserializer deserializer);
+
+  @protected
+  List<BackupRustSkippedFile> sse_decode_list_backup_rust_skipped_file(
+      SseDeserializer deserializer);
+
+  @protected
   List<BookMetadata> sse_decode_list_book_metadata(
       SseDeserializer deserializer);
 
@@ -174,20 +317,55 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<MobiChapter> sse_decode_list_mobi_chapter(SseDeserializer deserializer);
 
   @protected
+  List<PdfOutlineItem> sse_decode_list_pdf_outline_item(
+      SseDeserializer deserializer);
+
+  @protected
+  List<PdfPageDimension> sse_decode_list_pdf_page_dimension(
+      SseDeserializer deserializer);
+
+  @protected
   List<PdfTextRect> sse_decode_list_pdf_text_rect(SseDeserializer deserializer);
 
   @protected
+  Uint32List sse_decode_list_prim_u_32_strict(SseDeserializer deserializer);
+
+  @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  List<(String, String)> sse_decode_list_record_string_string(
+      SseDeserializer deserializer);
+
+  @protected
+  List<(String, BigInt)> sse_decode_list_record_string_u_64(
+      SseDeserializer deserializer);
 
   @protected
   List<SentenceSpan> sse_decode_list_sentence_span(
       SseDeserializer deserializer);
 
   @protected
+  List<TxtChapter> sse_decode_list_txt_chapter(SseDeserializer deserializer);
+
+  @protected
   List<WordSpan> sse_decode_list_word_span(SseDeserializer deserializer);
 
   @protected
   MobiChapter sse_decode_mobi_chapter(SseDeserializer deserializer);
+
+  @protected
+  String? sse_decode_opt_String(SseDeserializer deserializer);
+
+  @protected
+  BackupRustExportSummary?
+      sse_decode_opt_box_autoadd_backup_rust_export_summary(
+          SseDeserializer deserializer);
+
+  @protected
+  BackupRustRestoreSummary?
+      sse_decode_opt_box_autoadd_backup_rust_restore_summary(
+          SseDeserializer deserializer);
 
   @protected
   int? sse_decode_opt_box_autoadd_i_32(SseDeserializer deserializer);
@@ -197,34 +375,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       SseDeserializer deserializer);
 
   @protected
-  PdfPageRenderResult sse_decode_pdf_page_render_result(
-      SseDeserializer deserializer);
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
   PdfOutlineItem sse_decode_pdf_outline_item(SseDeserializer deserializer);
 
   @protected
-  List<PdfOutlineItem> sse_decode_list_pdf_outline_item(
-      SseDeserializer deserializer);
-
-  @protected
   PdfPageDimension sse_decode_pdf_page_dimension(SseDeserializer deserializer);
 
   @protected
-  List<PdfPageDimension> sse_decode_list_pdf_page_dimension(
+  PdfPageRenderResult sse_decode_pdf_page_render_result(
       SseDeserializer deserializer);
 
   @protected
-  SanitizedPdfText sse_decode_sanitized_pdf_text(SseDeserializer deserializer);
-
-  @protected
-  Uint32List sse_decode_list_prim_u_32_strict(SseDeserializer deserializer);
-
-  @protected
-  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
-
-  @protected
   PdfTextRect sse_decode_pdf_text_rect(SseDeserializer deserializer);
+
+  @protected
+  (String, String) sse_decode_record_string_string(
+      SseDeserializer deserializer);
+
+  @protected
+  (String, BigInt) sse_decode_record_string_u_64(SseDeserializer deserializer);
+
+  @protected
+  SanitizedPdfText sse_decode_sanitized_pdf_text(SseDeserializer deserializer);
 
   @protected
   SentenceSpan sse_decode_sentence_span(SseDeserializer deserializer);
@@ -234,7 +408,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       SseDeserializer deserializer);
 
   @protected
+  TxtChapter sse_decode_txt_chapter(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_u_32(SseDeserializer deserializer);
+
+  @protected
+  BigInt sse_decode_u_64(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_8(SseDeserializer deserializer);
@@ -243,20 +423,67 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_decode_unit(SseDeserializer deserializer);
 
   @protected
-  WordSpan sse_decode_word_span(SseDeserializer deserializer);
+  BigInt sse_decode_usize(SseDeserializer deserializer);
 
   @protected
-  bool sse_decode_bool(SseDeserializer deserializer);
+  WordSpan sse_decode_word_span(SseDeserializer deserializer);
 
   @protected
   void sse_encode_AnyhowException(
       AnyhowException self, SseSerializer serializer);
 
   @protected
+  void sse_encode_Map_String_String_None(
+      Map<String, String> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_Map_String_u_64_None(
+      Map<String, BigInt> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_StreamSink_backup_progress_event_Sse(
+      RustStreamSink<BackupProgressEvent> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
+  void sse_encode_backup_entry_input(
+      BackupEntryInput self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_backup_progress_event(
+      BackupProgressEvent self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_backup_rust_export_summary(
+      BackupRustExportSummary self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_backup_rust_inspect_result(
+      BackupRustInspectResult self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_backup_rust_restore_summary(
+      BackupRustRestoreSummary self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_backup_rust_skipped_file(
+      BackupRustSkippedFile self, SseSerializer serializer);
+
+  @protected
   void sse_encode_book_metadata(BookMetadata self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_bool(bool self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_backup_rust_export_summary(
+      BackupRustExportSummary self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_backup_rust_restore_summary(
+      BackupRustRestoreSummary self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_i_32(int self, SseSerializer serializer);
@@ -264,6 +491,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_sentence_span(
       SentenceSpan self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_cbz_page_data(CbzPageData self, SseSerializer serializer);
@@ -284,6 +514,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_backup_entry_input(
+      List<BackupEntryInput> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_backup_rust_skipped_file(
+      List<BackupRustSkippedFile> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_book_metadata(
       List<BookMetadata> self, SseSerializer serializer);
 
@@ -292,22 +530,57 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       List<MobiChapter> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_pdf_outline_item(
+      List<PdfOutlineItem> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_pdf_page_dimension(
+      List<PdfPageDimension> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_pdf_text_rect(
       List<PdfTextRect> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_prim_u_32_strict(
+      Uint32List self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_prim_u_8_strict(
       Uint8List self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_record_string_string(
+      List<(String, String)> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_record_string_u_64(
+      List<(String, BigInt)> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_sentence_span(
       List<SentenceSpan> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_txt_chapter(
+      List<TxtChapter> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_word_span(List<WordSpan> self, SseSerializer serializer);
 
   @protected
   void sse_encode_mobi_chapter(MobiChapter self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_backup_rust_export_summary(
+      BackupRustExportSummary? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_backup_rust_restore_summary(
+      BackupRustRestoreSummary? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_i_32(int? self, SseSerializer serializer);
@@ -317,39 +590,34 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       SentenceSpan? self, SseSerializer serializer);
 
   @protected
-  void sse_encode_pdf_page_render_result(
-      PdfPageRenderResult self, SseSerializer serializer);
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
   void sse_encode_pdf_outline_item(
       PdfOutlineItem self, SseSerializer serializer);
 
   @protected
-  void sse_encode_list_pdf_outline_item(
-      List<PdfOutlineItem> self, SseSerializer serializer);
-
-  @protected
   void sse_encode_pdf_page_dimension(
       PdfPageDimension self, SseSerializer serializer);
 
   @protected
-  void sse_encode_list_pdf_page_dimension(
-      List<PdfPageDimension> self, SseSerializer serializer);
+  void sse_encode_pdf_page_render_result(
+      PdfPageRenderResult self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_pdf_text_rect(PdfTextRect self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_record_string_string(
+      (String, String) self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_record_string_u_64(
+      (String, BigInt) self, SseSerializer serializer);
 
   @protected
   void sse_encode_sanitized_pdf_text(
       SanitizedPdfText self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_list_prim_u_32_strict(
-      Uint32List self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_opt_box_autoadd_u_32(
-      int? self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_pdf_text_rect(PdfTextRect self, SseSerializer serializer);
 
   @protected
   void sse_encode_sentence_span(SentenceSpan self, SseSerializer serializer);
@@ -359,7 +627,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       TextHighlightData self, SseSerializer serializer);
 
   @protected
+  void sse_encode_txt_chapter(TxtChapter self, SseSerializer serializer);
+
+  @protected
   void sse_encode_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_u_64(BigInt self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_8(int self, SseSerializer serializer);
@@ -368,10 +642,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_unit(void self, SseSerializer serializer);
 
   @protected
-  void sse_encode_word_span(WordSpan self, SseSerializer serializer);
+  void sse_encode_usize(BigInt self, SseSerializer serializer);
 
   @protected
-  void sse_encode_bool(bool self, SseSerializer serializer);
+  void sse_encode_word_span(WordSpan self, SseSerializer serializer);
 }
 
 // Section: wire_class

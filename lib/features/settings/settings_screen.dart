@@ -5,9 +5,12 @@ import 'package:ferrous/core/constants/app_constants.dart';
 import 'package:ferrous/core/services/app_cache_service.dart';
 import 'package:ferrous/core/services/update_service.dart';
 import 'package:ferrous/core/widgets/update_dialog.dart';
+import 'package:ferrous/features/annotations/controllers/annotation_reminder_controller.dart';
 import 'package:ferrous/features/bubbles/controllers/bubble_settings_controller.dart';
+import 'package:ferrous/features/settings/annotation_reminder_settings_screen.dart';
 import 'package:ferrous/features/settings/appearance_screen.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
+import 'package:ferrous/features/settings/backup_restore_screen.dart';
 import 'package:ferrous/features/settings/bubble_settings_screen.dart';
 import 'package:ferrous/features/settings/library_locations/library_locations_screen.dart';
 import 'package:ferrous/features/settings/widgets/diagnostic_log_sheet.dart';
@@ -142,6 +145,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (_) {}
     final bubblesEnabled = bubbleSettings?.bubbleModeEnabled ?? false;
 
+    AnnotationReminderController? annotationReminder;
+    try {
+      annotationReminder = context.watch<AnnotationReminderController>();
+    } catch (_) {}
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Settings'),
@@ -209,12 +217,57 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
             const SizedBox(height: 24),
-            _buildSectionHeader(theme, 'Storage & Cache', isEInk: isEInk),
+            _buildSectionHeader(theme, 'Notifications & Reminders', isEInk: isEInk),
             const SizedBox(height: 8),
             _buildInsetGroup(
               theme: theme,
               isEInk: isEInk,
               children: [
+                _buildSettingsTile(
+                  context: context,
+                  theme: theme,
+                  isEInk: isEInk,
+                  icon: Icons.notifications_active_outlined,
+                  title: 'Daily Annotation Reminder',
+                  subtitle: _buildAnnotationReminderSubtitle(
+                    context,
+                    annotationReminder,
+                  ),
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const AnnotationReminderSettingsScreen(),
+                      ),
+                    );
+                  },
+                  showChevron: true,
+                ),
+              ],
+            ),
+            const SizedBox(height: 24),
+            _buildSectionHeader(theme, 'Storage & Backup', isEInk: isEInk),
+            const SizedBox(height: 8),
+            _buildInsetGroup(
+              theme: theme,
+              isEInk: isEInk,
+              children: [
+                _buildSettingsTile(
+                  context: context,
+                  theme: theme,
+                  isEInk: isEInk,
+                  icon: Icons.backup_outlined,
+                  title: 'Backup & Restore',
+                  subtitle: 'Export or restore books, progress, notes & settings',
+                  showChevron: true,
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const BackupRestoreScreen(),
+                      ),
+                    );
+                  },
+                ),
+                _buildDivider(theme, isEInk: isEInk),
                 _buildSettingsTile(
                   context: context,
                   theme: theme,
@@ -319,6 +372,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       ),
     );
+  }
+
+  String _buildAnnotationReminderSubtitle(
+    BuildContext context,
+    AnnotationReminderController? controller,
+  ) {
+    if (controller == null || !controller.enabled) {
+      return 'Off • Get a daily Annotation of the Day highlight reminder';
+    }
+    final formattedTime = MaterialLocalizations.of(context).formatTimeOfDay(
+      controller.reminderTime,
+      alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+    );
+    final count = controller.eligibleAnnotationCount;
+    if (count > 0) {
+      return 'Daily at $formattedTime • $count ${count == 1 ? 'annotation' : 'annotations'}';
+    }
+    return 'On ($formattedTime) • Waiting for your first annotation';
   }
 
   Widget _buildSectionHeader(ThemeData theme, String title, {bool isEInk = false}) {

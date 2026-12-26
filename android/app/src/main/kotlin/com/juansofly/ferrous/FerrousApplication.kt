@@ -2,14 +2,18 @@ package com.juansofly.ferrous
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.util.Log
 import com.juansofly.ferrous.bubble.BubbleChannel
 import com.juansofly.ferrous.bubble.BubbleOverlayService
+import com.juansofly.ferrous.notifications.AnnotationReminderChannel
+import com.juansofly.ferrous.notifications.AnnotationReminderNotifier
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.embedding.engine.dart.DartExecutor
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
 /**
@@ -46,6 +50,9 @@ class FerrousApplication : Application() {
     lateinit var safHandler: SafHandler
         private set
 
+    lateinit var backupHandler: BackupHandler
+        private set
+
     /** The shared [FlutterEngine], created lazily on first UI/service access. */
     var flutterEngine: FlutterEngine? = null
         private set
@@ -53,6 +60,12 @@ class FerrousApplication : Application() {
     /** Bidirectional platform channel (`com.juansofly.ferrous/bubbles`). */
     var bubbleChannel: BubbleChannel? = null
         private set
+
+    /** Bidirectional platform channel (`com.juansofly.ferrous/annotation_reminders`). */
+    var annotationReminderChannel: AnnotationReminderChannel? = null
+        private set
+
+    private var pendingOpenAnnotation: Pair<String, String?>? = null
 
     /**
      * Hook notified when [MainActivity.onUserLeaveHint] fires, wired to
@@ -65,6 +78,10 @@ class FerrousApplication : Application() {
         engineHost = FerrousEngineHost(this)
         wireHostModeListener()
         safHandler = SafHandler(
+            appContext = applicationContext,
+            currentActivityProvider = { engineHost.currentActivity },
+        )
+        backupHandler = BackupHandler(
             appContext = applicationContext,
             currentActivityProvider = { engineHost.currentActivity },
         )
@@ -125,6 +142,14 @@ class FerrousApplication : Application() {
             safHandler.handleMethodCall(call, result)
         }
 
+        MethodChannel(messenger, BackupHandler.CHANNEL).setMethodCallHandler { call, result ->
+            backupHandler.handleMethodCall(call, result)
+        }
+
+        EventChannel(messenger, BackupHandler.PROGRESS_CHANNEL).setStreamHandler(
+            backupHandler.createProgressStreamHandler(),
+        )
+
         MethodChannel(messenger, APP_INFO_CHANNEL).setMethodCallHandler { call, result ->
             if (call.method == "getSupportedAbis") {
                 result.success(Build.SUPPORTED_ABIS.toList())
@@ -138,7 +163,45 @@ class FerrousApplication : Application() {
         onUserLeaveHintListener = {
             channel.notifyUserLeaveHint()
         }
+
+        val reminderChannel = AnnotationReminderChannel(this, messenger)
+        annotationReminderChannel = reminderChannel
+        pendingOpenAnnotation?.let { (annotationId, bookId) ->
+            pendingOpenAnnotation = null
+            reminderChannel.dispatchOrQueueOpenAnnotation(annotationId, bookId)
+        }
+
         wireHostModeListener()
+    }
+
+    /**
+     * Inspects an incoming [MainActivity] intent for a daily annotation
+     * reminder deep-link extra, strips the extra once consumed, and dispatches
+     * or queues it for Dart.
+     */
+    fun handleAnnotationReminderIntent(intent: Intent?) {
+        if (intent == null) return
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+            return
+        }
+
+        val annotationId = intent.getStringExtra(
+            AnnotationReminderNotifier.EXTRA_OPEN_ANNOTATION_ID,
+        )
+        if (annotationId.isNullOrBlank()) return
+
+        val bookId = intent.getStringExtra(
+            AnnotationReminderNotifier.EXTRA_OPEN_ANNOTATION_BOOK_ID,
+        )
+        intent.removeExtra(AnnotationReminderNotifier.EXTRA_OPEN_ANNOTATION_ID)
+        intent.removeExtra(AnnotationReminderNotifier.EXTRA_OPEN_ANNOTATION_BOOK_ID)
+
+        val channel = annotationReminderChannel
+        if (channel != null) {
+            channel.dispatchOrQueueOpenAnnotation(annotationId, bookId)
+        } else {
+            pendingOpenAnnotation = Pair(annotationId, bookId)
+        }
     }
 
     private fun wireHostModeListener() {
@@ -152,7 +215,7 @@ class FerrousApplication : Application() {
      * Forwards [MainActivity.onUserLeaveHint] to any registered listener (Phase 3+ BubbleChannel).
      */
     fun notifyMainActivityUserLeaveHint() {
-        if (safHandler.isPickerInFlight) return
+        if (safHandler.isPickerInFlight || backupHandler.isPickerInFlight) return
         onUserLeaveHintListener?.invoke()
     }
 }

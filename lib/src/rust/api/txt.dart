@@ -6,7 +6,36 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `base64_encode`, `escape_html`
+// These functions are ignored because they are not marked as `pub`: `base64_encode`, `decode_txt_bytes`, `ends_with_sentence_punct`, `escape_html`, `flush_active_chapter`, `is_ascii_grid_border`, `is_grid_content_row`, `is_unicode_box_bottom`, `is_unicode_box_sep`, `is_unicode_box_top`, `is_valid_chapter_identifier`, `looks_numeric_or_formatted_value`, `match_chapter_heading`, `parse_gfm_align`, `parse_txt_to_chapters`, `split_grid_row`, `split_pipe_row`, `try_parse_gfm_table`, `try_parse_grid_table`, `try_parse_tsv_table`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `fmt`
+
+Future<List<TxtChapter>> readTxt({required String path}) =>
+    RustLib.instance.api.crateApiTxtReadTxt(path: path);
 
 Future<String> readTxtToHtml({required String path}) =>
     RustLib.instance.api.crateApiTxtReadTxtToHtml(path: path);
+
+class TxtChapter {
+  final String title;
+  final String htmlContent;
+  final BigInt rawCharLength;
+
+  const TxtChapter({
+    required this.title,
+    required this.htmlContent,
+    required this.rawCharLength,
+  });
+
+  @override
+  int get hashCode =>
+      title.hashCode ^ htmlContent.hashCode ^ rawCharLength.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TxtChapter &&
+          runtimeType == other.runtimeType &&
+          title == other.title &&
+          htmlContent == other.htmlContent &&
+          rawCharLength == other.rawCharLength;
+}

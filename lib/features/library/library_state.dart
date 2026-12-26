@@ -430,6 +430,7 @@ class LibraryController extends StateNotifier<LibraryState> {
   bool _userChangedSortBy = false;
   bool _userChangedSortOrder = false;
   Timer? _searchDebounce;
+  StreamSubscription<BoxEvent>? _settingsSub;
 
   LibraryController(
     this._bookRepository, {
@@ -504,8 +505,57 @@ class LibraryController extends StateNotifier<LibraryState> {
           sortOrder: loadedSortOrder,
         );
       }
+
+      _settingsSub?.cancel();
+      _settingsSub = box.watch().listen(_onSettingsBoxChanged);
     } catch (_) {
       // Graceful fallback to defaults
+    }
+  }
+
+  void _onSettingsBoxChanged(BoxEvent event) {
+    if (!mounted) return;
+    final key = event.key;
+    if (key != _keyViewMode && key != _keySortBy && key != _keySortOrder) {
+      return;
+    }
+
+    if (key == _keyViewMode) {
+      final raw = event.deleted ? null : event.value as String?;
+      final nextMode = raw == null
+          ? BookViewMode.themeDefault
+          : _parseEnumByName(
+              BookViewMode.values,
+              raw,
+              fallback: BookViewMode.themeDefault,
+            );
+      if (nextMode != state.viewMode) {
+        state = state.copyWith(viewMode: nextMode);
+      }
+    } else if (key == _keySortBy) {
+      final raw = event.deleted ? null : event.value as String?;
+      final nextSortBy = raw == null
+          ? SortType.dateRead
+          : _parseEnumByName(
+              SortType.values,
+              raw,
+              fallback: SortType.dateRead,
+            );
+      if (nextSortBy != state.sortBy) {
+        state = state.copyWith(sortBy: nextSortBy);
+      }
+    } else if (key == _keySortOrder) {
+      final raw = event.deleted ? null : event.value as String?;
+      final nextSortOrder = raw == null
+          ? SortOrder.descending
+          : _parseEnumByName(
+              SortOrder.values,
+              raw,
+              fallback: SortOrder.descending,
+            );
+      if (nextSortOrder != state.sortOrder) {
+        state = state.copyWith(sortOrder: nextSortOrder);
+      }
     }
   }
 
@@ -543,6 +593,8 @@ class LibraryController extends StateNotifier<LibraryState> {
   @override
   void dispose() {
     _bookRepository.removeListener(_onBookRepositoryChanged);
+    _settingsSub?.cancel();
+    _settingsSub = null;
     _searchDebounce?.cancel();
     super.dispose();
   }

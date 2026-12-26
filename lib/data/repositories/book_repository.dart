@@ -47,6 +47,26 @@ class BookRepository extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Replaces all stored books in a single batched write and notifies listeners once.
+  Future<void> replaceAllBooks(List<Book> books) async {
+    await box.clear();
+    if (books.isNotEmpty) {
+      final Map<String, Book> bookMap = {for (final b in books) b.id: b};
+      await box.putAll(bookMap);
+    }
+    await box.flush();
+    notifyListeners();
+  }
+
+  /// Inserts or updates [books] in a single batched write and notifies listeners once.
+  Future<void> upsertBooks(List<Book> books) async {
+    if (books.isEmpty) return;
+    final Map<String, Book> bookMap = {for (final b in books) b.id: b};
+    await box.putAll(bookMap);
+    await box.flush();
+    notifyListeners();
+  }
+
   Future<void> updateBook(Book book) async {
     await box.put(book.id, book);
     notifyListeners();

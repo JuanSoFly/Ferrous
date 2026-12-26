@@ -191,6 +191,7 @@ class FerrousEngineHost(private val app: FerrousApplication) {
         engine.renderer.restoreSurfaceProducers()
         engine.lifecycleChannel.appIsResumed()
         app.safHandler.clearPickerInFlightIfIdle()
+        app.backupHandler.clearPickerInFlightIfIdle()
         emitHostModeIfChanged(host.hostMode)
     }
 

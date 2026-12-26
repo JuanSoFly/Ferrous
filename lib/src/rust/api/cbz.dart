@@ -6,10 +6,10 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `get_image_entries`, `is_image_file`
+// These functions are ignored because they are not marked as `pub`: `decode_and_process_image`, `find_rar_member_index`, `find_zip_entry_name`, `get_archive_image_entries`, `get_archive_lock`, `get_cached_or_read_entries`, `get_entries_cache`, `is_image_file`, `is_rar_file`, `read_image_bytes`, `read_rar_image_bytes`, `read_rar_image_entries`, `read_zip_image_bytes`, `read_zip_image_entries`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `fmt`
 
-/// Get total number of image pages in a CBZ archive
+/// Get total number of image pages in a CBZ/CBR archive
 Future<int> getCbzPageCount({required String path}) =>
     RustLib.instance.api.crateApiCbzGetCbzPageCount(path: path);
 

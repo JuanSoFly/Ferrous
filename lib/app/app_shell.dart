@@ -1,9 +1,11 @@
-﻿import 'package:flutter/material.dart';
+﻿import 'dart:async';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:ferrous/core/models/app_dimension.dart';
 import 'package:ferrous/core/constants/dimension_tokens.dart';
+import 'package:ferrous/features/annotations/controllers/annotation_reminder_controller.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 import 'package:ferrous/features/settings/dimension_controller.dart';
 import 'package:ferrous/features/bubbles/widgets/parked_bubbles_banner.dart';
@@ -14,14 +16,20 @@ import 'package:ferrous/core/services/update_service.dart';
 import 'package:ferrous/core/widgets/update_dialog.dart';
 
 class AppShell extends StatefulWidget {
-  const AppShell({super.key});
+  final bool suppressInitialUpdateCheck;
+
+  const AppShell({
+    super.key,
+    this.suppressInitialUpdateCheck = false,
+  });
 
   @override
-  State<AppShell> createState() => _AppShellState();
+  State<AppShell> createState() => AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   int _currentIndex = 0;
+  bool _deepLinkSuppressedUpdateCheck = false;
 
   final List<Widget> _screens = const [
     LibraryScreen(),
@@ -34,15 +42,64 @@ class _AppShellState extends State<AppShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // Check for updates after the first frame renders
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkForUpdates();
     });
   }
 
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _currentIndex == 1) {
+      _recordAnnotationsViewedToday();
+    }
+  }
+
+  /// Prevents the startup update prompt from stacking over a notification
+  /// deep-link detail sheet.
+  void suppressInitialUpdateDialog() {
+    _deepLinkSuppressedUpdateCheck = true;
+  }
+
+  /// Programmatically switches the active top-level tab (e.g., jumping to the
+  /// Annotations tab on a daily reminder tap).
+  void selectTab(int index) {
+    if (index < 0 || index >= _screens.length) return;
+    if (_currentIndex != index || !_activated[index]) {
+      setState(() {
+        _currentIndex = index;
+        _activated[index] = true;
+      });
+    }
+    if (index == 1) {
+      _recordAnnotationsViewedToday();
+    }
+  }
+
+  void _recordAnnotationsViewedToday() {
+    if (!mounted) return;
+    try {
+      final controller = context.read<AnnotationReminderController>();
+      unawaited(controller.markAnnotationsViewedToday());
+    } catch (_) {}
+  }
+
   Future<void> _checkForUpdates() async {
+    if (widget.suppressInitialUpdateCheck || _deepLinkSuppressedUpdateCheck) {
+      return;
+    }
     final updateInfo = await UpdateService.checkForUpdate();
-    if (updateInfo != null && updateInfo.isUpdateAvailable && mounted) {
+    if (!mounted || _deepLinkSuppressedUpdateCheck) return;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return;
+    if (updateInfo != null && updateInfo.isUpdateAvailable) {
       showUpdateDialog(context, updateInfo);
     }
   }
@@ -50,6 +107,9 @@ class _AppShellState extends State<AppShell> {
   void _onTabSelected(int index) {
     if (_currentIndex == index) {
       HapticFeedback.lightImpact();
+      if (index == 1) {
+        _recordAnnotationsViewedToday();
+      }
       return;
     }
     HapticFeedback.selectionClick();
@@ -57,6 +117,9 @@ class _AppShellState extends State<AppShell> {
       _currentIndex = index;
       _activated[index] = true;
     });
+    if (index == 1) {
+      _recordAnnotationsViewedToday();
+    }
   }
 
   @override

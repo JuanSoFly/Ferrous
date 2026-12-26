@@ -14,6 +14,9 @@ class ThemeController extends StateNotifier<AppTheme> {
     _loadTheme();
   }
 
+  /// Current active [AppTheme].
+  AppTheme get currentTheme => state;
+
   Future<void> _loadTheme() async {
     final box = await Hive.openBox(_boxName);
     final themeName = box.get(_keyTheme) as String?;
@@ -33,5 +36,14 @@ class ThemeController extends StateNotifier<AppTheme> {
     final box = await Hive.openBox(_boxName);
     await box.put(_keyTheme, theme.name);
     onThemeChanged?.call(theme, isUserInitiated: true);
+  }
+
+  /// Applies a restored [theme] from a backup without triggering user-initiated
+  /// dimension/layout sync resets.
+  Future<void> applyRestoredTheme(AppTheme theme) async {
+    state = theme;
+    final box = await Hive.openBox(_boxName);
+    await box.put(_keyTheme, theme.name);
+    onThemeChanged?.call(theme, isUserInitiated: false);
   }
 }

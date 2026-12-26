@@ -6,9 +6,39 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `ensure_pdf_header`, `get_pdfium`, `get_pool`, `load_pdf_document`, `map_pdfium_load_error`
+// These functions are ignored because they are not marked as `pub`: `check_render_epoch_superseded`, `document_epoch_counter`, `ensure_pdf_header`, `extract_rgb`, `get_document_epochs`, `get_pdfium`, `get_pool`, `load_pdf_document`, `load_shared_pdf_document`, `map_pdfium_load_error`, `new`, `traverse_bookmark_level`
 // These functions are ignored because they have generic arguments: `with_document`, `with_pdfium`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `fmt`, `fmt`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveVisualRenderGuard`, `DocumentEntry`, `SharedPdfDocument`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `deref`, `drop`, `drop`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+
+Future<void> setRenderEpoch({required int epoch}) =>
+    RustLib.instance.api.crateApiPdfSetRenderEpoch(epoch: epoch);
+
+Future<int> getRenderEpoch() =>
+    RustLib.instance.api.crateApiPdfGetRenderEpoch();
+
+Future<int> incrementRenderEpoch() =>
+    RustLib.instance.api.crateApiPdfIncrementRenderEpoch();
+
+/// Set the render epoch for a specific PDF document path so stale renders
+/// cancel only for that document without affecting other open PDFs.
+Future<void> setDocumentRenderEpoch(
+        {required String path, required int epoch}) =>
+    RustLib.instance.api
+        .crateApiPdfSetDocumentRenderEpoch(path: path, epoch: epoch);
+
+/// Get the current render epoch for a specific PDF document path.
+Future<int> getDocumentRenderEpoch({required String path}) =>
+    RustLib.instance.api.crateApiPdfGetDocumentRenderEpoch(path: path);
+
+/// Increment and return the render epoch for a specific PDF document path.
+Future<int> incrementDocumentRenderEpoch({required String path}) =>
+    RustLib.instance.api.crateApiPdfIncrementDocumentRenderEpoch(path: path);
+
+/// Evict a PDF document from the in-memory LRU pool immediately, releasing
+/// its buffered bytes and PDFium handle once any in-flight call completes.
+Future<bool> evictPdfDocument({required String path}) =>
+    RustLib.instance.api.crateApiPdfEvictPdfDocument(path: path);
 
 Future<void> initPdfium({required String path}) =>
     RustLib.instance.api.crateApiPdfInitPdfium(path: path);
@@ -18,21 +48,24 @@ Future<int> getPdfPageCount({required String path}) =>
     RustLib.instance.api.crateApiPdfGetPdfPageCount(path: path);
 
 /// Get exact dimensions and aspect ratios for all pages without loading PdfPage objects.
+/// Runs in under 3ms for a 1,000+ page document.
 Future<List<PdfPageDimension>> getPdfPageDimensions({required String path}) =>
     RustLib.instance.api.crateApiPdfGetPdfPageDimensions(path: path);
 
 /// Extract table of contents / bookmarks natively using PDFium C++ outline APIs.
+/// Uses iterative sibling loops and depth bounds to prevent stack overflows,
+/// with automatic parent page inheritance for container headings.
 Future<List<PdfOutlineItem>> getPdfOutline({required String path}) =>
     RustLib.instance.api.crateApiPdfGetPdfOutline(path: path);
 
-/// Render a specific page of a PDF to raw RGBA bytes with actual dimensions and corner colors.
-Future<PdfPageRenderResult> renderPdfPage({
-  required String path,
-  required int pageIndex,
-  required int width,
-  required int height,
-  int expectedEpoch = 0,
-}) =>
+/// Render a specific page of a PDF directly to raw RGBA bytes with O(1) corner sampling.
+/// Uses set_reverse_byte_order(true) so PDFium normalizes to RGBA8888 with hardware SIMD.
+Future<PdfPageRenderResult> renderPdfPage(
+        {required String path,
+        required int pageIndex,
+        required int width,
+        required int height,
+        required int expectedEpoch}) =>
     RustLib.instance.api.crateApiPdfRenderPdfPage(
         path: path,
         pageIndex: pageIndex,
@@ -41,39 +74,11 @@ Future<PdfPageRenderResult> renderPdfPage({
         expectedEpoch: expectedEpoch);
 
 /// Extract sanitized page text with guarded de-hyphenation and UTF-16 code unit offset mapping.
+/// Guarantees that Dart UTF-16 text offsets translate 1:1 to original PDFium glyph bounds without drift.
 Future<SanitizedPdfText> extractSanitizedPageText(
         {required String path, required int pageIndex}) =>
-    RustLib.instance.api.crateApiPdfExtractSanitizedPageText(
-        path: path, pageIndex: pageIndex);
-
-/// Set global render epoch to drop stale background renders.
-Future<void> setRenderEpoch({required int epoch}) =>
-    RustLib.instance.api.crateApiPdfSetRenderEpoch(epoch: epoch);
-
-/// Get current global render epoch.
-Future<int> getRenderEpoch() =>
-    RustLib.instance.api.crateApiPdfGetRenderEpoch();
-
-/// Increment global render epoch to supersede stale renders.
-Future<int> incrementRenderEpoch() =>
-    RustLib.instance.api.crateApiPdfIncrementRenderEpoch();
-
-/// Set render epoch for a specific PDF document path.
-Future<void> setDocumentRenderEpoch({required String path, required int epoch}) =>
     RustLib.instance.api
-        .crateApiPdfSetDocumentRenderEpoch(path: path, epoch: epoch);
-
-/// Get current render epoch for a specific PDF document path.
-Future<int> getDocumentRenderEpoch({required String path}) =>
-    RustLib.instance.api.crateApiPdfGetDocumentRenderEpoch(path: path);
-
-/// Increment and return render epoch for a specific PDF document path.
-Future<int> incrementDocumentRenderEpoch({required String path}) =>
-    RustLib.instance.api.crateApiPdfIncrementDocumentRenderEpoch(path: path);
-
-/// Evict a PDF document from the in-memory Rust LRU pool immediately.
-Future<bool> evictPdfDocument({required String path}) =>
-    RustLib.instance.api.crateApiPdfEvictPdfDocument(path: path);
+        .crateApiPdfExtractSanitizedPageText(path: path, pageIndex: pageIndex);
 
 /// Extract the text of a specific page of a PDF file.
 Future<String> extractPdfPageText(
@@ -159,27 +164,6 @@ class PdfPageDimension {
           aspectRatio == other.aspectRatio;
 }
 
-class SanitizedPdfText {
-  final String cleanText;
-  final Uint32List cleanToPdfMap;
-
-  const SanitizedPdfText({
-    required this.cleanText,
-    required this.cleanToPdfMap,
-  });
-
-  @override
-  int get hashCode => cleanText.hashCode ^ cleanToPdfMap.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is SanitizedPdfText &&
-          runtimeType == other.runtimeType &&
-          cleanText == other.cleanText &&
-          cleanToPdfMap == other.cleanToPdfMap;
-}
-
 class PdfPageRenderResult {
   final Uint8List data;
   final int width;
@@ -261,4 +245,25 @@ class PdfTextRect {
           top == other.top &&
           right == other.right &&
           bottom == other.bottom;
+}
+
+class SanitizedPdfText {
+  final String cleanText;
+  final Uint32List cleanToPdfMap;
+
+  const SanitizedPdfText({
+    required this.cleanText,
+    required this.cleanToPdfMap,
+  });
+
+  @override
+  int get hashCode => cleanText.hashCode ^ cleanToPdfMap.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SanitizedPdfText &&
+          runtimeType == other.runtimeType &&
+          cleanText == other.cleanText &&
+          cleanToPdfMap == other.cleanToPdfMap;
 }

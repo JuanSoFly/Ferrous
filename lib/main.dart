@@ -1,4 +1,5 @@
-﻿import 'dart:io';
+﻿import 'dart:async';
+import 'dart:io';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
@@ -14,10 +15,15 @@ import 'package:ferrous/data/repositories/book_repository.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/data/repositories/collection_repository.dart';
 import 'package:ferrous/data/repositories/library_location_repository.dart';
+import 'package:ferrous/data/services/annotation_reminder_platform_service.dart';
+import 'package:ferrous/data/services/backup_platform_service.dart';
 import 'package:ferrous/data/services/bubble_platform_service.dart';
 import 'package:ferrous/data/services/saf_service.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_state_notifier/flutter_state_notifier.dart';
+import 'package:ferrous/features/annotations/annotation_detail_sheet.dart';
+import 'package:ferrous/features/annotations/controllers/annotation_reminder_controller.dart';
+import 'package:ferrous/features/annotations/utils/annotation_navigation_helper.dart';
 import 'package:ferrous/features/settings/theme_controller.dart';
 import 'package:ferrous/features/settings/dimension_controller.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
@@ -60,6 +66,7 @@ Future<void> main() async {
   }
 
   await AppCacheService.enforceStartupBudget();
+  unawaited(BackupPlatformService().cleanupInterruptedRestoreArtifacts());
 
   // Initialize repositories
   final bookRepository = BookRepository();
@@ -105,6 +112,15 @@ Future<void> main() async {
   );
   await bubbleSessionController.init();
 
+  // Initialize opt-in daily annotation reminder controller
+  final annotationReminderPlatformService = AnnotationReminderPlatformService();
+  final annotationReminderController = AnnotationReminderController(
+    annotationRepository: annotationRepository,
+    bookRepository: bookRepository,
+    platform: annotationReminderPlatformService,
+  );
+  await annotationReminderController.init();
+
   // Initialize Rust library
   String? initError;
   try {
@@ -141,6 +157,7 @@ Future<void> main() async {
     memoryGovernor: memoryGovernor,
     bubbleSettingsController: bubbleSettingsController,
     bubbleSessionController: bubbleSessionController,
+    annotationReminderController: annotationReminderController,
   ));
 }
 
@@ -155,6 +172,7 @@ class ReaderApp extends StatefulWidget {
   final ReaderMemoryGovernor memoryGovernor;
   final BubbleSettingsController bubbleSettingsController;
   final BubbleSessionController bubbleSessionController;
+  final AnnotationReminderController annotationReminderController;
 
   const ReaderApp({
     super.key,
@@ -168,6 +186,7 @@ class ReaderApp extends StatefulWidget {
     required this.memoryGovernor,
     required this.bubbleSettingsController,
     required this.bubbleSessionController,
+    required this.annotationReminderController,
   });
 
   @override
@@ -176,6 +195,7 @@ class ReaderApp extends StatefulWidget {
 
 class _ReaderAppState extends State<ReaderApp> with WidgetsBindingObserver {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  final GlobalKey<AppShellState> _appShellKey = GlobalKey<AppShellState>();
   Route<void>? _activeBubbleRoute;
 
   @override
@@ -185,8 +205,13 @@ class _ReaderAppState extends State<ReaderApp> with WidgetsBindingObserver {
     widget.bubbleSessionController.onNavigateToFullScreenBook =
         _navigateToFullScreenBook;
     widget.bubbleSessionController.addListener(_syncBubbleSurfaceRoute);
+    widget.annotationReminderController.onOpenAnnotationRequested =
+        _handleOpenAnnotationFromNotification;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _syncBubbleSurfaceRoute();
+      unawaited(
+        widget.annotationReminderController.consumePendingLaunchIfAny(),
+      );
     });
   }
 
@@ -196,6 +221,10 @@ class _ReaderAppState extends State<ReaderApp> with WidgetsBindingObserver {
     if (widget.bubbleSessionController.onNavigateToFullScreenBook ==
         _navigateToFullScreenBook) {
       widget.bubbleSessionController.onNavigateToFullScreenBook = null;
+    }
+    if (widget.annotationReminderController.onOpenAnnotationRequested ==
+        _handleOpenAnnotationFromNotification) {
+      widget.annotationReminderController.onOpenAnnotationRequested = null;
     }
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -262,6 +291,63 @@ class _ReaderAppState extends State<ReaderApp> with WidgetsBindingObserver {
     );
   }
 
+  void _handleOpenAnnotationFromNotification(AnnotationLaunchRequest request) {
+    if (!mounted || widget.initError != null) return;
+    final navigator = _navigatorKey.currentState;
+    if (navigator == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _handleOpenAnnotationFromNotification(request);
+      });
+      return;
+    }
+
+    if (_activeBubbleRoute != null && _activeBubbleRoute!.isActive) {
+      navigator.removeRoute(_activeBubbleRoute!);
+      _activeBubbleRoute = null;
+    }
+    navigator.popUntil((route) => route.isFirst);
+
+    final appShellState = _appShellKey.currentState;
+    appShellState?.suppressInitialUpdateDialog();
+    appShellState?.selectTab(1);
+    unawaited(widget.annotationReminderController.markAnnotationsViewedToday());
+
+    final annotation =
+        widget.annotationRepository.getAnnotation(request.annotationId);
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final sheetContext =
+          _appShellKey.currentContext ?? _navigatorKey.currentContext;
+      if (sheetContext == null) return;
+
+      if (annotation == null) {
+        ScaffoldMessenger.maybeOf(sheetContext)?.showSnackBar(
+          const SnackBar(
+            content: Text('That annotation is no longer in your list.'),
+            duration: Duration(seconds: 3),
+          ),
+        );
+        return;
+      }
+
+      final book = widget.bookRepository.getBook(annotation.bookId);
+      showAnnotationDetailSheet(
+        sheetContext,
+        annotation,
+        book: book,
+        onPeekInBook: (book != null &&
+                AnnotationNavigationHelper.supportsSafeJump(book))
+            ? () => AnnotationNavigationHelper.openAnnotationSafeJump(
+                  sheetContext,
+                  book,
+                  annotation,
+                )
+            : null,
+      );
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return MultiProvider(
@@ -318,6 +404,9 @@ class _ReaderAppState extends State<ReaderApp> with WidgetsBindingObserver {
         ChangeNotifierProvider<BubbleSessionController>.value(
           value: widget.bubbleSessionController,
         ),
+        ChangeNotifierProvider<AnnotationReminderController>.value(
+          value: widget.annotationReminderController,
+        ),
       ],
       child: Builder(builder: (context) {
         final currentTheme = context.watch<AppTheme>();
@@ -349,7 +438,7 @@ class _ReaderAppState extends State<ReaderApp> with WidgetsBindingObserver {
                     ),
                   ),
                 )
-              : const AppShell(),
+              : AppShell(key: _appShellKey),
         );
       }),
     );

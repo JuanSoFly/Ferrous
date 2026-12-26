@@ -41,3 +41,28 @@ class ArchiveExtractionException extends FerrousException {
   String toString() => message;
 }
 
+/// Exception thrown when backup export, inspection, or restore fails.
+class BackupException extends FerrousException {
+  final String? code;
+
+  const BackupException(
+    super.message, {
+    this.code,
+    super.originalError,
+    super.stackTrace,
+  });
+
+  @override
+  String toString() => 'BackupException: $message';
+}
+
+/// Exception thrown when the user cancels an in-progress backup or restore.
+class BackupCancelledException extends BackupException {
+  const BackupCancelledException([
+    super.message = 'Backup operation cancelled.',
+  ]) : super(code: 'CANCELLED');
+
+  @override
+  String toString() => 'BackupCancelledException: $message';
+}
+

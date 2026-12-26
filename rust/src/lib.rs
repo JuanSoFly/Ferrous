@@ -15,6 +15,10 @@ mod docx_tests;
 #[path = "../tests/unit/txt_tests.rs"]
 mod txt_tests;
 
+#[cfg(test)]
+#[path = "../tests/unit/backup_tests.rs"]
+mod backup_tests;
+
 #[macro_export]
 macro_rules! timed {
     ($name:expr, $body:expr) => {{

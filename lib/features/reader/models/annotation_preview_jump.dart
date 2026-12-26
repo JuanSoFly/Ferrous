@@ -102,6 +102,13 @@ class ProgressLockedBookRepository implements BookRepository {
   Future<void> addBooks(List<Book> books) => _inner.addBooks(books);
 
   @override
+  Future<void> replaceAllBooks(List<Book> books) =>
+      _inner.replaceAllBooks(books);
+
+  @override
+  Future<void> upsertBooks(List<Book> books) => _inner.upsertBooks(books);
+
+  @override
   Future<void> updateBook(Book book) async {
     if (!isProgressLocked) {
       await _inner.updateBook(book);

@@ -96,4 +96,24 @@ class CollectionRepository extends ChangeNotifier {
   Collection? getCollection(String id) {
     return box.get(id);
   }
+
+  /// Replaces all collections in one batched write and notifies listeners once.
+  Future<void> replaceAllCollections(List<Collection> items) async {
+    await box.clear();
+    if (items.isNotEmpty) {
+      final Map<String, Collection> map = {for (final c in items) c.id: c};
+      await box.putAll(map);
+    }
+    await box.flush();
+    notifyListeners();
+  }
+
+  /// Inserts or updates [items] in one batched write and notifies listeners once.
+  Future<void> upsertCollections(List<Collection> items) async {
+    if (items.isEmpty) return;
+    final Map<String, Collection> map = {for (final c in items) c.id: c};
+    await box.putAll(map);
+    await box.flush();
+    notifyListeners();
+  }
 }

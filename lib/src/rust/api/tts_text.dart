@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `extract_text_from_html`, `get_whitespace_regex`, `normalize_text`
+// These functions are ignored because they are not marked as `pub`: `extract_text_from_html`, `is_stripped_invisible`, `normalize_text`, `utf16_offset_to_byte_index`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`
 
 Future<TextHighlightData> precomputeTextHighlights({required String text}) =>
@@ -28,11 +28,11 @@ Future<String> insertHtmlHighlight(
         highlightEnd: highlightEnd,
         tagName: tagName);
 
-/// Test function for TTS text module
+/// Test function for TTS text module.
 Future<String> testTtsTextModule() =>
     RustLib.instance.api.crateApiTtsTextTestTtsTextModule();
 
-/// A sentence span with character offsets
+/// A sentence span with UTF-16 code-unit offsets.
 class SentenceSpan {
   final int start;
   final int end;
@@ -54,7 +54,7 @@ class SentenceSpan {
           end == other.end;
 }
 
-/// Pre-computed text highlight data for fast TTS highlighting
+/// Pre-computed text highlight data for fast TTS highlighting.
 class TextHighlightData {
   final List<WordSpan> words;
   final List<SentenceSpan> sentences;
@@ -80,7 +80,7 @@ class TextHighlightData {
           normalizedText == other.normalizedText;
 }
 
-/// A word span with character offsets
+/// A word span with UTF-16 code-unit offsets.
 class WordSpan {
   final int start;
   final int end;

@@ -1,3 +1,18 @@
+## [1.5.0-alpha.1] - 2026-12-26
+
+### Added
+- **Offline single-file Backup & Restore (`.ferrous`).** Added a Backup & Restore screen under Settings to export and restore books, covers, reading progress, annotations, collections, reader typography, and portable app settings in a single `.ferrous` archive.
+- **Full and progress-only backups with Merge or Replace restore.** You can bundle book files or export a lightweight progress-only snapshot, then inspect any `.ferrous` archive before restoring. Restores support Merge and Replace modes with 50 MB free-storage headroom checks, live progress, cancellation, and automatic rollback on failure.
+- **Zero-temp streaming archive engine on Android and desktop.** Backups stream directly through a 256 KB buffer using Android SAF (`BackupHandler.kt`) or the Rust engine (`rust/src/api/backup.rs`). On launch, Ferrous cleans up leftover `.restore_tmp` files and recovers abandoned restore folders.
+- **Opt-in Daily Annotation Reminders (Android).** Added a Daily Annotation Reminder screen under Settings for opt-in "Annotation of the Day" expandable `BigTextStyle` notifications at your chosen time. Highlights rotate in a shuffled cycle without repeats until every annotation has been shown, and you can send a test notification anytime.
+- **Smart-skip and automatic rescheduling.** When enabled, reminders skip days when you already viewed the Annotations tab. Alarms reschedule automatically after device reboots, clock changes, timezone changes, and app updates.
+- **Notification deep-links to annotations.** Tapping a reminder opens the Annotations tab, suppresses the startup update prompt, and opens the annotation detail sheet. Books in EPUB, MOBI, AZW, AZW3, and TXT formats also support jumping straight to the highlight.
+
+### Changed
+- **Updated Settings layout for backups and reminders.** Added a Notifications & Reminders section and renamed Storage & Cache to Storage & Backup in `SettingsScreen`.
+- **Live preference sync after restore.** Repositories and controllers (`LibraryController`, `ThemeController`, `DimensionController`, `ReaderThemeRepository`, `BubbleSettingsController`, and `AnnotationReminderController`) now apply restored data in batches and watch settings changes so restored preferences appear immediately.
+- **Shared annotation jump navigation.** Extracted `AnnotationNavigationHelper` so jumping to a highlight in EPUB, MOBI, AZW, AZW3, and TXT books works the same way from `AnnotationsHubScreen` and reminder notifications.
+
 ## [1.4.9] - 2026-12-19
 
 ### Added
