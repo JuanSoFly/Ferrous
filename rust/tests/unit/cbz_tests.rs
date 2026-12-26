@@ -2,8 +2,9 @@ use std::fs::File;
 use std::io::{Cursor, Write};
 
 use crate::api::cbz::{
-    decode_and_process_image, get_archive_lock, get_cbz_page, get_cbz_page_names, is_image_file,
-    prune_archive_locks, ARCHIVE_LOCKS,
+    decode_and_process_image, evict_cbz_archive, get_archive_lock, get_cbz_page,
+    get_cbz_page_names, get_cbz_page_raw, inspect_image_dimensions, is_image_file,
+    prune_archive_locks, SolidRarByteCache, ARCHIVE_LOCKS,
 };
 
 fn make_test_image_bytes(w: u32, h: u32, format: image::ImageFormat) -> Vec<u8> {
@@ -164,8 +165,127 @@ fn decodes_gif_and_ignores_macos_metadata_entries_in_cbz() {
     let names = get_cbz_page_names(path_str.clone()).expect("list page names");
     assert_eq!(names, vec!["page01.gif".to_string()]);
 
-    let page = get_cbz_page(path_str, 0, None).expect("decode gif page from cbz");
+    let page = get_cbz_page(path_str.clone(), 0, None).expect("decode gif page from cbz");
     assert_eq!(page.width, 40);
     assert_eq!(page.height, 20);
+    assert!(evict_cbz_archive(path_str));
     let _ = std::fs::remove_file(&tmp_path);
+}
+
+#[test]
+fn pooled_cbz_stored_and_deflated_raw_extraction_and_eviction() {
+    let page0_jpeg = make_test_image_bytes(320, 480, image::ImageFormat::Jpeg);
+    let page1_png = make_test_image_bytes(640, 400, image::ImageFormat::Png);
+
+    let tmp_path = std::env::temp_dir().join(format!(
+        "ferrous_pooled_stored_deflated_{}.cbz",
+        std::process::id()
+    ));
+    {
+        let file = File::create(&tmp_path).expect("create temp cbz");
+        let mut zip = zip::ZipWriter::new(file);
+        let stored_opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        let deflated_opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+
+        // Write out of alphabetical order to verify sorted index mapping
+        zip.start_file("02_deflated.png", deflated_opts).unwrap();
+        zip.write_all(&page1_png).unwrap();
+        zip.start_file("01_stored.jpg", stored_opts).unwrap();
+        zip.write_all(&page0_jpeg).unwrap();
+        zip.finish().unwrap();
+    }
+
+    let path_str = tmp_path.to_string_lossy().into_owned();
+    let names = get_cbz_page_names(path_str.clone()).expect("list names");
+    assert_eq!(
+        names,
+        vec!["01_stored.jpg".to_string(), "02_deflated.png".to_string()]
+    );
+
+    // Repeated and random reads hit pooled archive cleanly
+    for _ in 0..3 {
+        let raw1 = get_cbz_page_raw(path_str.clone(), 1).expect("read deflated page");
+        assert_eq!(raw1.orig_width, 640);
+        assert_eq!(raw1.orig_height, 400);
+        assert_eq!(raw1.bytes, page1_png);
+
+        let raw0 = get_cbz_page_raw(path_str.clone(), 0).expect("read stored page");
+        assert_eq!(raw0.orig_width, 320);
+        assert_eq!(raw0.orig_height, 480);
+        assert_eq!(raw0.bytes, page0_jpeg);
+    }
+
+    // Eviction returns true once, then false, and releases file handles for removal
+    assert!(evict_cbz_archive(path_str.clone()));
+    assert!(!evict_cbz_archive(path_str));
+    std::fs::remove_file(&tmp_path).expect("remove file after eviction");
+}
+
+#[test]
+fn raw_header_inspection_rejects_jpeg_pixel_bomb_without_decoding() {
+    let mut bomb_jpeg = Vec::new();
+    bomb_jpeg.extend_from_slice(&[0xFF, 0xD8]);
+    bomb_jpeg.extend_from_slice(&[
+        0xFF, 0xC2, 0x00, 0x11, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0x03, 0x01, 0x11, 0x00, 0x02, 0x11,
+        0x00, 0x03, 0x11, 0x00,
+    ]);
+    bomb_jpeg.extend_from_slice(&[0xFF, 0xD9]);
+
+    let err = inspect_image_dimensions(&bomb_jpeg)
+        .expect_err("65535x65535 JPEG header must be rejected before returning raw bytes");
+    assert!(
+        err.to_string().contains("exceed maximum allowed"),
+        "got: {err}"
+    );
+
+    let tmp_path = std::env::temp_dir().join(format!(
+        "ferrous_raw_bomb_cbz_{}.cbz",
+        std::process::id()
+    ));
+    {
+        let file = File::create(&tmp_path).expect("create temp cbz");
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("bomb.jpg", options).unwrap();
+        zip.write_all(&bomb_jpeg).unwrap();
+        zip.finish().unwrap();
+    }
+
+    let path_str = tmp_path.to_string_lossy().into_owned();
+    let raw_err = get_cbz_page_raw(path_str.clone(), 0)
+        .expect_err("get_cbz_page_raw must reject pixel bomb");
+    assert!(
+        raw_err.to_string().contains("exceed maximum allowed"),
+        "got: {raw_err}"
+    );
+    let _ = evict_cbz_archive(path_str);
+    let _ = std::fs::remove_file(&tmp_path);
+}
+
+#[test]
+fn solid_rar_byte_cache_enforces_budget_and_protects_target_page() {
+    let mut cache = SolidRarByteCache::new(100);
+
+    // Insert 3 pages of 40 bytes each while advancing toward page 2
+    cache.insert(0, vec![0u8; 40], 2);
+    cache.insert(1, vec![1u8; 40], 2);
+    assert_eq!(cache.cached_bytes(), 80);
+    assert_eq!(cache.len(), 2);
+
+    // Inserting page 2 (40 bytes -> 120 > 100) must evict oldest page 0
+    cache.insert(2, vec![2u8; 40], 2);
+    assert!(cache.cached_bytes() <= 100);
+    assert!(cache.get(0).is_none());
+    assert!(cache.get(1).is_some());
+    assert!(cache.get(2).is_some());
+
+    // Touching page 1 makes page 1 MRU; inserting page 3 with protect_page=2 evicts page 1, keeping protected page 2
+    let _ = cache.get(1);
+    cache.insert(3, vec![3u8; 40], 2);
+    assert!(cache.cached_bytes() <= 100);
+    assert!(cache.get(2).is_some(), "protected target page must survive eviction");
+    assert!(cache.get(3).is_some());
 }

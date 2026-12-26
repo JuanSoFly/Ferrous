@@ -1,4 +1,6 @@
-﻿import 'package:flutter/material.dart';
+﻿import 'dart:async';
+import 'dart:math' as math;
+import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/constants/book_textures.dart';
@@ -36,6 +38,11 @@ class CbzPageViewer extends StatefulWidget {
 class _CbzPageViewerState extends State<CbzPageViewer> {
   late PageController _viewPageController;
   bool _syncing = false;
+  int _activePointers = 0;
+  bool _isMultiTouchZooming = false;
+  Timer? _zoomUpgradeDebounce;
+  int? _zoomUpgradedPage;
+  int? _zoomUpgradedWidth;
 
   @override
   void initState() {
@@ -62,6 +69,7 @@ class _CbzPageViewerState extends State<CbzPageViewer> {
 
   @override
   void dispose() {
+    _zoomUpgradeDebounce?.cancel();
     widget.pageController.removeListener(_onPageControllerChanged);
     widget.transformController.removeListener(_onTransformChanged);
     _viewPageController.dispose();
@@ -96,23 +104,102 @@ class _CbzPageViewerState extends State<CbzPageViewer> {
   }
 
   bool _canSwipePages() {
+    if (_isMultiTouchZooming) return false;
     final scale = widget.transformController.value.getMaxScaleOnAxis();
     return (scale - 1.0).abs() < 0.01;
+  }
+
+  void _handlePointerDown(PointerDownEvent event) {
+    _activePointers++;
+    if (_activePointers >= 2 && !_isMultiTouchZooming) {
+      _isMultiTouchZooming = true;
+      setState(() {});
+    }
+  }
+
+  void _handlePointerUp(PointerUpEvent event) {
+    _activePointers = (_activePointers - 1).clamp(0, 10);
+    if (_activePointers < 2 && _isMultiTouchZooming) {
+      _isMultiTouchZooming = false;
+      setState(() {});
+    }
+  }
+
+  void _handlePointerCancel(PointerCancelEvent event) {
+    _activePointers = 0;
+    if (_isMultiTouchZooming) {
+      _isMultiTouchZooming = false;
+      setState(() {});
+    }
   }
 
   void _onPageViewSettled(int index) {
     if (_syncing) return;
     if (widget.pageController.pageIndex == index) return;
+    _zoomUpgradeDebounce?.cancel();
+    _zoomUpgradeDebounce = null;
+    _zoomUpgradedPage = null;
+    _zoomUpgradedWidth = null;
     _syncing = true;
     widget.pageController.jumpToPage(index);
     widget.transformController.value = Matrix4.identity();
     _syncing = false;
   }
 
+  void _handleZoomInteractionStart(ScaleStartDetails details) {
+    _zoomUpgradeDebounce?.cancel();
+    _zoomUpgradeDebounce = null;
+  }
+
+  void _handleZoomInteractionEnd(
+    ScaleEndDetails details,
+    int pageIndex,
+    int baseMaxWidth,
+    bool thermallyThrottled,
+  ) {
+    _zoomUpgradeDebounce?.cancel();
+    _zoomUpgradeDebounce = null;
+
+    final scale = widget.transformController.value.getMaxScaleOnAxis();
+    if (scale <= 1.35 || thermallyThrottled) {
+      if (_zoomUpgradedPage != null || _zoomUpgradedWidth != null) {
+        setState(() {
+          _zoomUpgradedPage = null;
+          _zoomUpgradedWidth = null;
+        });
+      }
+      return;
+    }
+
+    _zoomUpgradeDebounce = Timer(const Duration(milliseconds: 180), () {
+      if (!mounted) return;
+      final currentScale = widget.transformController.value.getMaxScaleOnAxis();
+      if (currentScale <= 1.35 || widget.pageController.pageIndex != pageIndex) {
+        return;
+      }
+      final cache = widget.pageController.cacheController;
+      if (cache == null) return;
+      final orig = cache.getOriginalDimensions(pageIndex);
+      final cached = cache.getCachedImage(pageIndex);
+      if (orig == null || cached == null || orig.width <= cached.width) return;
+
+      final desiredWidth = math
+          .min(orig.width, (baseMaxWidth * currentScale).round())
+          .clamp(baseMaxWidth, 3200);
+      if (desiredWidth > (cached.width * 1.25).round()) {
+        setState(() {
+          _zoomUpgradedPage = pageIndex;
+          _zoomUpgradedWidth = desiredWidth;
+        });
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    final size = MediaQuery.of(context).size;
-    widget.pageController.updateViewportDimensions(size.width, size.height);
+    final size = MediaQuery.sizeOf(context);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    widget.pageController.updateViewportDimensions(size.width, size.height, dpr);
 
     return ListenableBuilder(
       listenable: widget.pageController,
@@ -135,12 +222,17 @@ class _CbzPageViewerState extends State<CbzPageViewer> {
           return const Center(child: Text("No images found in archive"));
         }
 
-        return GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onTapUp: _handleTapUp,
-          onDoubleTapDown: _handleDoubleTapDown,
-          onDoubleTap: _handleDoubleTap,
-          child: _buildGallery(),
+        return Listener(
+          onPointerDown: _handlePointerDown,
+          onPointerUp: _handlePointerUp,
+          onPointerCancel: _handlePointerCancel,
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTapUp: _handleTapUp,
+            onDoubleTapDown: _handleDoubleTapDown,
+            onDoubleTap: _handleDoubleTap,
+            child: _buildGallery(),
+          ),
         );
       },
     );
@@ -165,9 +257,7 @@ class _CbzPageViewerState extends State<CbzPageViewer> {
   }
 
   Widget _buildPagedView() {
-    final size = MediaQuery.of(context).size;
-    final devicePixelRatio = MediaQuery.of(context).devicePixelRatio;
-    final maxWidth = (size.width * devicePixelRatio).round();
+    final maxWidth = widget.pageController.targetDecodeWidth;
 
     final themeRepo = context.watch<ReaderThemeRepository>();
     final hostData = ReaderHostContext.of(context);
@@ -182,8 +272,7 @@ class _CbzPageViewerState extends State<CbzPageViewer> {
     final useRealisticCurl =
         !forceInstant &&
         !isVertical &&
-        themeRepo.config.pageFlip &&
-        _canSwipePages();
+        themeRepo.config.pageFlip;
 
     if (useRealisticCurl) {
       return RealisticPageTurn(
@@ -192,11 +281,16 @@ class _CbzPageViewerState extends State<CbzPageViewer> {
         currentPage: widget.pageController.pageIndex,
         textureId: BookTextures.none,
         showSpine: false,
+        canSwipe: _canSwipePages,
         onPageChanged: _onPageViewSettled,
         onToggleChrome: () => widget.chromeController.toggleChrome(),
         pageBuilder: (context, index) {
           final colors = widget.pageController.getCornerColorsForPage(index);
           final ar = widget.pageController.cacheController?.getEstimatedAspectRatio(index);
+          final effectiveWidth =
+              (_zoomUpgradedPage == index && _zoomUpgradedWidth != null)
+                  ? _zoomUpgradedWidth!
+                  : maxWidth;
           return CbzPageLetterboxContainer(
             colors: colors,
             readingMode: widget.pageController.readingMode,
@@ -205,7 +299,14 @@ class _CbzPageViewerState extends State<CbzPageViewer> {
               key: ValueKey('cbz-interactive-$index'),
               transformationController: widget.transformController,
               maxScale: 5.0,
-              child: _buildPageImage(index, maxWidth),
+              onInteractionStart: _handleZoomInteractionStart,
+              onInteractionEnd: (details) => _handleZoomInteractionEnd(
+                details,
+                index,
+                maxWidth,
+                thermallyThrottled,
+              ),
+              child: _buildPageImage(index, effectiveWidth),
             ),
           );
         },
@@ -242,6 +343,10 @@ class _CbzPageViewerState extends State<CbzPageViewer> {
         itemBuilder: (context, index) {
           final colors = widget.pageController.getCornerColorsForPage(index);
           final ar = widget.pageController.cacheController?.getEstimatedAspectRatio(index);
+          final effectiveWidth =
+              (_zoomUpgradedPage == index && _zoomUpgradedWidth != null)
+                  ? _zoomUpgradedWidth!
+                  : maxWidth;
           return CbzPageLetterboxContainer(
             colors: colors,
             readingMode: widget.pageController.readingMode,
@@ -250,7 +355,14 @@ class _CbzPageViewerState extends State<CbzPageViewer> {
               key: ValueKey('cbz-interactive-$index'),
               transformationController: widget.transformController,
               maxScale: 5.0,
-              child: _buildPageImage(index, maxWidth),
+              onInteractionStart: _handleZoomInteractionStart,
+              onInteractionEnd: (details) => _handleZoomInteractionEnd(
+                details,
+                index,
+                maxWidth,
+                thermallyThrottled,
+              ),
+              child: _buildPageImage(index, effectiveWidth),
             ),
           );
         },
@@ -275,9 +387,8 @@ class _CbzPageViewerState extends State<CbzPageViewer> {
 
   Widget _buildVerticalContinuousView() {
     final isWebtoon = widget.pageController.readingMode == ReadingMode.webtoon;
-    final size = MediaQuery.of(context).size;
-    final devicePixelRatio = MediaQuery.of(context).devicePixelRatio;
-    final maxWidth = (size.width * devicePixelRatio).round();
+    final size = MediaQuery.sizeOf(context);
+    final maxWidth = widget.pageController.targetDecodeWidth;
     final fallbackAr = isWebtoon ? 0.30 : 0.70;
 
     return NotificationListener<ScrollNotification>(
@@ -332,9 +443,8 @@ class _CbzPageViewerState extends State<CbzPageViewer> {
   }
 
   Widget _buildHorizontalContinuousView() {
-    final size = MediaQuery.of(context).size;
-    final devicePixelRatio = MediaQuery.of(context).devicePixelRatio;
-    final maxWidth = (size.width * devicePixelRatio).round();
+    final size = MediaQuery.sizeOf(context);
+    final maxWidth = widget.pageController.targetDecodeWidth;
 
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {

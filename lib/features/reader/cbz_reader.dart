@@ -34,6 +34,7 @@ class _CbzReaderScreenState extends State<CbzReaderScreen> with WidgetsBindingOb
   late ReaderModeController _modeController;
   final TransformationController _imageTransformController = TransformationController();
   bool _didRestoreInitialScroll = false;
+  bool _didStartDocumentLoad = false;
   ReaderMemoryGovernor? _memoryGovernor;
   late ReaderHostData _hostData;
 
@@ -72,8 +73,6 @@ class _CbzReaderScreenState extends State<CbzReaderScreen> with WidgetsBindingOb
     );
     _modeController = ReaderModeController(widget.book.readingMode);
 
-    _pageController.loadDocument();
-    
     _chromeController.addListener(_onChromeChanged);
     _pageController.addListener(_onPageControllerChanged);
     
@@ -97,6 +96,21 @@ class _CbzReaderScreenState extends State<CbzReaderScreen> with WidgetsBindingOb
       );
       _onMemoryGovernorChanged();
     }
+
+    final viewportSize = MediaQuery.sizeOf(context);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    if (!viewportSize.isEmpty) {
+      _pageController.updateViewportDimensions(
+        viewportSize.width,
+        viewportSize.height,
+        dpr,
+      );
+    }
+
+    if (!_didStartDocumentLoad) {
+      _didStartDocumentLoad = true;
+      _pageController.loadDocument();
+    }
   }
 
   void _onMemoryGovernorChanged() {
@@ -112,7 +126,7 @@ class _CbzReaderScreenState extends State<CbzReaderScreen> with WidgetsBindingOb
     _memoryGovernor?.removeListener(_onMemoryGovernorChanged);
     _memoryGovernor?.releaseImageCacheProfile(this);
     _pageController.removeListener(_onPageControllerChanged);
-    _pageController.cleanupTempFile();
+    // dispose() cancels queued preloads before evicting the Rust archive & cleaning up temp files.
     _pageController.dispose();
     _chromeController.removeListener(_onChromeChanged);
     _chromeController.exitToNormalMode();

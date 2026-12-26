@@ -588,6 +588,205 @@ pub fn render_pdf_page(
     })
 }
 
+/// Maximum single pixel dimension for zoomed PDF region tiles (2160 px).
+pub(crate) const MAX_ZOOM_TILE_DIMENSION: u32 = 2160;
+/// Maximum pixel count for a zoomed PDF region tile (4.5 MP -> <= 18 MiB RGBA).
+pub(crate) const MAX_ZOOM_TILE_PIXELS: u64 = 4_500_000;
+
+/// Validated geometry and PDFium transform parameters for rendering a zoomed sub-region.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PdfRegionRenderParams {
+    pub tile_width: i32,
+    pub tile_height: i32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub translate_x: f32,
+    pub translate_y: f32,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_region_render_params(
+    page_width_pt: f32,
+    page_height_pt: f32,
+    viewport_width: u32,
+    viewport_height: u32,
+    norm_left: f32,
+    norm_top: f32,
+    norm_right: f32,
+    norm_bottom: f32,
+) -> Result<PdfRegionRenderParams> {
+    if !page_width_pt.is_finite()
+        || !page_height_pt.is_finite()
+        || page_width_pt <= 0.0
+        || page_height_pt <= 0.0
+    {
+        return Err(anyhow!(
+            "Invalid PDF page dimensions: {page_width_pt}x{page_height_pt}"
+        ));
+    }
+
+    if !norm_left.is_finite()
+        || !norm_top.is_finite()
+        || !norm_right.is_finite()
+        || !norm_bottom.is_finite()
+    {
+        return Err(anyhow!("Normalized region coordinates must be finite"));
+    }
+
+    let left = norm_left.clamp(0.0, 1.0);
+    let top = norm_top.clamp(0.0, 1.0);
+    let right = norm_right.clamp(0.0, 1.0);
+    let bottom = norm_bottom.clamp(0.0, 1.0);
+
+    let region_w = right - left;
+    let region_h = bottom - top;
+    if region_w <= 1e-4 || region_h <= 1e-4 {
+        return Err(anyhow!(
+            "Invalid PDF region bounds: ({left}, {top})..({right}, {bottom})"
+        ));
+    }
+
+    let mut w = f64::from(viewport_width.max(1));
+    let mut h = f64::from(viewport_height.max(1));
+    let max_dim = f64::from(MAX_ZOOM_TILE_DIMENSION);
+
+    let mut dim_scale = 1.0_f64;
+    if w > max_dim {
+        dim_scale = dim_scale.min(max_dim / w);
+    }
+    if h > max_dim {
+        dim_scale = dim_scale.min(max_dim / h);
+    }
+    w *= dim_scale;
+    h *= dim_scale;
+
+    let total_pixels = w * h;
+    if total_pixels > MAX_ZOOM_TILE_PIXELS as f64 {
+        let px_scale = (MAX_ZOOM_TILE_PIXELS as f64 / total_pixels).sqrt();
+        w *= px_scale;
+        h *= px_scale;
+    }
+
+    let tile_w = (w.round() as u32).clamp(1, MAX_ZOOM_TILE_DIMENSION);
+    let tile_h = (h.round() as u32).clamp(1, MAX_ZOOM_TILE_DIMENSION);
+
+    let scale_x = (tile_w as f32) / (region_w * page_width_pt);
+    let scale_y = (tile_h as f32) / (region_h * page_height_pt);
+    if !scale_x.is_finite() || !scale_y.is_finite() || scale_x <= 0.0 || scale_y <= 0.0 {
+        return Err(anyhow!(
+            "Invalid PDF region scale factors: {scale_x}x{scale_y}"
+        ));
+    }
+
+    let translate_x = -left * page_width_pt;
+    let translate_y = -top * page_height_pt;
+
+    Ok(PdfRegionRenderParams {
+        tile_width: i32::try_from(tile_w).context("Zoom tile width exceeds i32")?,
+        tile_height: i32::try_from(tile_h).context("Zoom tile height exceeds i32")?,
+        scale_x,
+        scale_y,
+        translate_x,
+        translate_y,
+    })
+}
+
+/// Render a viewport-sized cropped region of a PDF page for crisp zoomed display.
+///
+/// Maps the normalized sub-rectangle `[norm_left, norm_right] x [norm_top, norm_bottom]`
+/// (in top-left `[0, 1]` page space) into a bounded bitmap of at most `2160px` per axis
+/// and `4.5 MP` total pixels using PDFium's matrix rendering path.
+#[allow(clippy::too_many_arguments)]
+pub fn render_pdf_page_region(
+    path: String,
+    page_index: u32,
+    viewport_width: u32,
+    viewport_height: u32,
+    norm_left: f32,
+    norm_top: f32,
+    norm_right: f32,
+    norm_bottom: f32,
+    expected_epoch: u32,
+) -> Result<PdfPageRenderResult> {
+    let _visual_guard = ActiveVisualRenderGuard::new();
+    let doc_epoch_counter = document_epoch_counter(&path);
+    timed!("render_pdf_page_region", {
+        with_document(&path, |document| {
+            if let Some(current_epoch) =
+                check_render_epoch_superseded(&doc_epoch_counter, expected_epoch)
+            {
+                return Err(anyhow!(
+                    "RENDER_CANCELLED::EPOCH_MISMATCH: Page {page_index} zoom epoch {expected_epoch} superseded by {current_epoch}"
+                ));
+            }
+
+            let page = document.pages().get(checked_page_index(page_index)?)?;
+            let page_rect = page.page_size();
+            let page_w = page_rect.width().value;
+            let page_h = page_rect.height().value;
+            let ar = if page_h > 0.0 {
+                (page_w / page_h).clamp(0.2, 5.0)
+            } else {
+                0.70
+            };
+
+            let params = compute_region_render_params(
+                page_w,
+                page_h,
+                viewport_width,
+                viewport_height,
+                norm_left,
+                norm_top,
+                norm_right,
+                norm_bottom,
+            )?;
+
+            if check_render_epoch_superseded(&doc_epoch_counter, expected_epoch).is_some() {
+                return Err(anyhow!("RENDER_CANCELLED::EPOCH_MISMATCH_PRE_RASTER"));
+            }
+
+            let config = PdfRenderConfig::new()
+                .set_fixed_size(params.tile_width, params.tile_height)
+                .scale_page_width_by_factor(params.scale_x)
+                .scale_page_height_by_factor(params.scale_y)
+                .translate(
+                    PdfPoints::new(params.translate_x),
+                    PdfPoints::new(params.translate_y),
+                )?
+                .set_reverse_byte_order(true);
+
+            let bitmap = page.render_with_config(&config)?;
+            let actual_width = bitmap.width() as u32;
+            let actual_height = bitmap.height() as u32;
+            let raw_bytes = bitmap.as_raw_bytes();
+
+            let tl = extract_rgb(&raw_bytes, 0);
+            let tr = extract_rgb(&raw_bytes, (actual_width.saturating_sub(1)) as usize * 4);
+            let bl = extract_rgb(
+                &raw_bytes,
+                (actual_height.saturating_sub(1)) as usize * actual_width as usize * 4,
+            );
+            let br = extract_rgb(
+                &raw_bytes,
+                (actual_height as usize * actual_width as usize).saturating_sub(1) * 4,
+            );
+
+            Ok(PdfPageRenderResult {
+                data: raw_bytes,
+                width: actual_width,
+                height: actual_height,
+                page_width_pt: page_w,
+                page_height_pt: page_h,
+                aspect_ratio: ar,
+                top_left_rgb: tl,
+                top_right_rgb: tr,
+                bottom_left_rgb: bl,
+                bottom_right_rgb: br,
+            })
+        })
+    })
+}
+
 /// Extract sanitized page text with guarded de-hyphenation and UTF-16 code unit offset mapping.
 /// Guarantees that Dart UTF-16 text offsets translate 1:1 to original PDFium glyph bounds without drift.
 pub fn extract_sanitized_page_text(path: String, page_index: u32) -> Result<SanitizedPdfText> {

@@ -54,9 +54,9 @@ class _CbzPageImageState extends State<CbzPageImage> {
   @override
   void didUpdateWidget(CbzPageImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.pageIndex != widget.pageIndex ||
-        oldWidget.pageName != widget.pageName ||
-        oldWidget.maxWidth != widget.maxWidth) {
+    final pageChanged = oldWidget.pageIndex != widget.pageIndex ||
+        oldWidget.pageName != widget.pageName;
+    if (pageChanged) {
       _loadGeneration++;
       _image?.dispose();
       _image = null;
@@ -71,10 +71,26 @@ class _CbzPageImageState extends State<CbzPageImage> {
       } else {
         _loadPage();
       }
+    } else if (oldWidget.maxWidth != widget.maxWidth) {
+      final cached = widget.cacheController.getCachedImage(widget.pageIndex, widget.maxWidth);
+      if (cached != null) {
+        final oldImg = _image;
+        setState(() {
+          _image = cached.clone();
+          _state = CbzPageState.loaded;
+          _error = null;
+        });
+        if (oldImg != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => oldImg.dispose());
+        }
+      } else {
+        // Keep current decoded image visible while upgrading resolution (zero spinner flash).
+        _loadPage(silentUpgrade: _image != null && _state == CbzPageState.loaded);
+      }
     }
   }
 
-  Future<void> _loadPage() async {
+  Future<void> _loadPage({bool silentUpgrade = false}) async {
     final currentGen = ++_loadGeneration;
     final pageIndex = widget.pageIndex;
     final maxWidth = widget.maxWidth;
@@ -82,17 +98,20 @@ class _CbzPageImageState extends State<CbzPageImage> {
     final cached = widget.cacheController.getCachedImage(pageIndex, maxWidth);
     if (cached != null) {
       if (mounted && _loadGeneration == currentGen) {
+        final oldImg = _image;
         setState(() {
-          _image?.dispose();
           _image = cached.clone();
           _state = CbzPageState.loaded;
           _error = null;
         });
+        if (oldImg != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => oldImg.dispose());
+        }
       }
       return;
     }
 
-    if (mounted && _loadGeneration == currentGen) {
+    if (!silentUpgrade && mounted && _loadGeneration == currentGen) {
       setState(() {
         _state = CbzPageState.loading;
         _error = null;
@@ -112,14 +131,17 @@ class _CbzPageImageState extends State<CbzPageImage> {
       }
 
       if (decodedImage != null) {
+        final oldImg = _image;
         setState(() {
-          _image?.dispose();
           _image = decodedImage;
           _state = CbzPageState.loaded;
           _error = null;
         });
+        if (oldImg != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => oldImg.dispose());
+        }
         widget.onPageLoaded?.call();
-      } else {
+      } else if (!silentUpgrade || _image == null) {
         final specificErr = widget.cacheController.getPageError(pageIndex);
         setState(() {
           _state = CbzPageState.error;
@@ -130,6 +152,7 @@ class _CbzPageImageState extends State<CbzPageImage> {
       }
     } catch (e) {
       if (!mounted || _loadGeneration != currentGen) return;
+      if (silentUpgrade && _image != null) return;
       final specificErr = (e is ArchiveExtractionException)
           ? e.message
           : widget.cacheController.getPageError(pageIndex) ?? e.toString();

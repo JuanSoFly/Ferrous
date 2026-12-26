@@ -6,10 +6,10 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `check_render_epoch_superseded`, `document_epoch_counter`, `ensure_pdf_header`, `extract_rgb`, `get_document_epochs`, `get_pdfium`, `get_pool`, `load_pdf_document`, `load_shared_pdf_document`, `lock_unpoisoned`, `map_pdfium_load_error`, `new`, `prune_document_epochs`, `traverse_bookmark_level`
+// These functions are ignored because they are not marked as `pub`: `check_render_epoch_superseded`, `checked_page_index`, `compute_region_render_params`, `document_epoch_counter`, `ensure_pdf_header`, `extract_rgb`, `get_document_epochs`, `get_pdfium`, `get_pool`, `load_pdf_document`, `load_pooled_pdf_document`, `map_pdfium_load_error`, `new`, `prune_idle_document_epochs`, `traverse_bookmark_level`
 // These functions are ignored because they have generic arguments: `with_document`, `with_pdfium`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveVisualRenderGuard`, `DocumentEntry`, `SharedPdfDocument`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `deref`, `drop`, `drop`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveVisualRenderGuard`, `DocumentEntry`, `PdfRegionRenderParams`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<void> setRenderEpoch({required int epoch}) =>
     RustLib.instance.api.crateApiPdfSetRenderEpoch(epoch: epoch);
@@ -71,6 +71,32 @@ Future<PdfPageRenderResult> renderPdfPage(
         pageIndex: pageIndex,
         width: width,
         height: height,
+        expectedEpoch: expectedEpoch);
+
+/// Render a viewport-sized cropped region of a PDF page for crisp zoomed display.
+///
+/// Maps the normalized sub-rectangle `[norm_left, norm_right] x [norm_top, norm_bottom]`
+/// (in top-left `[0, 1]` page space) into a bounded bitmap of at most `2160px` per axis
+/// and `4.5 MP` total pixels using PDFium's matrix rendering path.
+Future<PdfPageRenderResult> renderPdfPageRegion(
+        {required String path,
+        required int pageIndex,
+        required int viewportWidth,
+        required int viewportHeight,
+        required double normLeft,
+        required double normTop,
+        required double normRight,
+        required double normBottom,
+        required int expectedEpoch}) =>
+    RustLib.instance.api.crateApiPdfRenderPdfPageRegion(
+        path: path,
+        pageIndex: pageIndex,
+        viewportWidth: viewportWidth,
+        viewportHeight: viewportHeight,
+        normLeft: normLeft,
+        normTop: normTop,
+        normRight: normRight,
+        normBottom: normBottom,
         expectedEpoch: expectedEpoch);
 
 /// Extract sanitized page text with guarded de-hyphenation and UTF-16 code unit offset mapping.

@@ -158,6 +158,7 @@ class _PdfPageViewItemState extends State<PdfPageViewItem> {
           imageWidget = RawImage(
             image: pageUiImage,
             fit: BoxFit.contain,
+            filterQuality: FilterQuality.medium,
           );
         } else {
           imageWidget = const SizedBox.shrink();
@@ -175,13 +176,34 @@ class _PdfPageViewItemState extends State<PdfPageViewItem> {
             child: imageWidget,
           );
         } else {
+          final rawDpr = MediaQuery.devicePixelRatioOf(context);
+          final dpr = rawDpr > 0 ? rawDpr : 1.0;
+          final snappedWidth = (layoutSize.width * dpr).round() / dpr;
+          final snappedHeight = (layoutSize.height * dpr).round() / dpr;
+          final zoomTile = pageController.activeZoomTile;
+          final showZoomTile = zoomTile != null && zoomTile.pageIndex == index;
+
           layer = SizedBox(
             key: imageKey,
-            width: layoutSize.width,
-            height: layoutSize.height,
+            width: snappedWidth,
+            height: snappedHeight,
             child: Stack(
               children: [
                 Positioned.fill(child: imageWidget),
+                if (showZoomTile)
+                  Positioned.fromRect(
+                    rect: Rect.fromLTRB(
+                      zoomTile.normalizedRect.left * snappedWidth,
+                      zoomTile.normalizedRect.top * snappedHeight,
+                      zoomTile.normalizedRect.right * snappedWidth,
+                      zoomTile.normalizedRect.bottom * snappedHeight,
+                    ),
+                    child: RawImage(
+                      image: zoomTile.image,
+                      fit: BoxFit.fill,
+                      filterQuality: FilterQuality.medium,
+                    ),
+                  ),
                 Positioned.fill(
                   child: IgnorePointer(
                     child: RepaintBoundary(

@@ -89,6 +89,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CbzPageData dco_decode_cbz_page_data(dynamic raw);
 
   @protected
+  CbzRawPageData dco_decode_cbz_raw_page_data(dynamic raw);
+
+  @protected
   CropMargins dco_decode_crop_margins(dynamic raw);
 
   @protected
@@ -285,6 +288,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CbzPageData sse_decode_cbz_page_data(SseDeserializer deserializer);
+
+  @protected
+  CbzRawPageData sse_decode_cbz_raw_page_data(SseDeserializer deserializer);
 
   @protected
   CropMargins sse_decode_crop_margins(SseDeserializer deserializer);
@@ -497,6 +503,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_cbz_page_data(CbzPageData self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_cbz_raw_page_data(
+      CbzRawPageData self, SseSerializer serializer);
 
   @protected
   void sse_encode_crop_margins(CropMargins self, SseSerializer serializer);

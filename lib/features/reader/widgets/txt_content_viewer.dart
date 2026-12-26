@@ -5,6 +5,7 @@ import 'package:ferrous/features/reader/widgets/ferrous_table_extension.dart';
 import 'package:ferrous/features/reader/widgets/table_theme_tokens.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/constants/book_textures.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/models/annotation.dart';
 import 'package:ferrous/core/utils/annotation_color_palette.dart';
 import 'package:ferrous/core/utils/reader_font_helper.dart';
@@ -226,11 +227,18 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
 
     final isPaged = widget.pageSlice != null;
 
-    final effectiveTextColor = isEInk
-        ? const Color(0xFF1A1A18)
+    final useEInkPaperPalette =
+        isEInk && themeConfig.paperTexture == BookTextures.none;
+    final effectiveTextColor = themeConfig.paperTexture != BookTextures.none
+        ? textureInfo.textColor
+        : (useEInkPaperPalette
+            ? EInkTokens.carbonInk
+            : Theme.of(context).colorScheme.onSurface);
+    final linkColor = useEInkPaperPalette
+        ? EInkTokens.carbonInk
         : (themeConfig.paperTexture != BookTextures.none
             ? textureInfo.textColor
-            : Theme.of(context).colorScheme.onSurface);
+            : Theme.of(context).colorScheme.primary);
 
     final resolvedTextStyle = TextStyle(
       fontSize: themeConfig.fontSize,
@@ -269,9 +277,7 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
                   fontData: fontData,
                   boldFontData: boldFontData,
                   effectiveTextColor: effectiveTextColor,
-                  linkColor: isEInk
-                      ? const Color(0xFF1A1A18)
-                      : Theme.of(context).colorScheme.primary,
+                  linkColor: linkColor,
                   isEInk: isEInk,
                   isPaged: isPaged,
                   forcePlainParagraphMargin: true,
@@ -329,8 +335,14 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
       themeConfig,
       isEInk: isEInk,
     );
-    final linkColor =
-        isEInk ? const Color(0xFF1A1A18) : Theme.of(context).colorScheme.primary;
+    final textureInfo = BookTextures.getById(themeConfig.paperTexture);
+    final useEInkPaperPalette =
+        isEInk && themeConfig.paperTexture == BookTextures.none;
+    final linkColor = useEInkPaperPalette
+        ? EInkTokens.carbonInk
+        : (themeConfig.paperTexture != BookTextures.none
+            ? textureInfo.textColor
+            : Theme.of(context).colorScheme.primary);
 
     HtmlExtension buildTtsExtension({required bool forFullView}) {
       return TtsHighlightExtension.build(

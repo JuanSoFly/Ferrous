@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:ferrous/features/reader/models/reader_host_context.dart';
@@ -14,12 +15,17 @@ enum ReaderImageCacheProfile {
 /// Memory and prefetch caps for a mounted [PdfPageController].
 @immutable
 class PdfMemoryBudget {
+  static const int defaultMaxPixelsPerPage = 6000000;
+  static const int defaultMaxGpuBytes = 48 << 20; // 48 MiB
+
   final int maxResidentPages;
   final int maxTextureDimension;
   final double maxDpr;
   final int prefetchAhead;
   final int prefetchBehind;
   final bool forceInstantPageTurn;
+  final int maxPixelsPerPage;
+  final int maxGpuBytes;
 
   const PdfMemoryBudget({
     required this.maxResidentPages,
@@ -28,6 +34,8 @@ class PdfMemoryBudget {
     required this.prefetchAhead,
     required this.prefetchBehind,
     required this.forceInstantPageTurn,
+    this.maxPixelsPerPage = defaultMaxPixelsPerPage,
+    this.maxGpuBytes = defaultMaxGpuBytes,
   });
 
   /// Computes the capped PDF decode pixel width for logical [canvasWidth] and
@@ -42,6 +50,62 @@ class PdfMemoryBudget {
     return scaled.clamp(1, clampedMax);
   }
 
+  /// Shared aspect-preserving physical render pixel calculation bounded by
+  /// [maxDpr], [maxTextureDimension], and [maxPixelsPerPage].
+  static ({int width, int height}) computePagePixels({
+    required double logicalWidth,
+    required double logicalHeight,
+    required double devicePixelRatio,
+    required double maxDpr,
+    required int maxTextureDimension,
+    required int maxPixelsPerPage,
+  }) {
+    final safeW = logicalWidth > 0 ? logicalWidth : 600.0;
+    final safeH = logicalHeight > 0 ? logicalHeight : 800.0;
+    final minDpr = maxDpr < 1.5 ? maxDpr : 1.5;
+    final effectiveDpr = devicePixelRatio.clamp(minDpr, maxDpr);
+
+    final physW = safeW * effectiveDpr;
+    final physH = safeH * effectiveDpr;
+    final maxDimInt = maxTextureDimension < 1 ? 1 : maxTextureDimension;
+    final maxDim = maxDimInt.toDouble();
+
+    double scale = 1.0;
+    if (physW > maxDim) {
+      scale = math.min(scale, maxDim / physW);
+    }
+    if (physH > maxDim) {
+      scale = math.min(scale, maxDim / physH);
+    }
+
+    final scaledPixels = (physW * scale) * (physH * scale);
+    if (maxPixelsPerPage > 0 && scaledPixels > maxPixelsPerPage) {
+      scale *= math.sqrt(maxPixelsPerPage / scaledPixels);
+    }
+
+    return (
+      width: (physW * scale).round().clamp(1, maxDimInt),
+      height: (physH * scale).round().clamp(1, maxDimInt),
+    );
+  }
+
+  /// Computes exact aspect-preserving physical render dimensions for a page laid out
+  /// at [logicalWidth] x [logicalHeight], applying uniform scale-down only when the
+  /// native physical size exceeds [maxTextureDimension] or [maxPixelsPerPage].
+  ({int width, int height}) computeTargetPagePixels({
+    required double logicalWidth,
+    required double logicalHeight,
+    required double devicePixelRatio,
+  }) =>
+      computePagePixels(
+        logicalWidth: logicalWidth,
+        logicalHeight: logicalHeight,
+        devicePixelRatio: devicePixelRatio,
+        maxDpr: maxDpr,
+        maxTextureDimension: maxTextureDimension,
+        maxPixelsPerPage: maxPixelsPerPage,
+      );
+
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
@@ -51,7 +115,9 @@ class PdfMemoryBudget {
         other.maxDpr == maxDpr &&
         other.prefetchAhead == prefetchAhead &&
         other.prefetchBehind == prefetchBehind &&
-        other.forceInstantPageTurn == forceInstantPageTurn;
+        other.forceInstantPageTurn == forceInstantPageTurn &&
+        other.maxPixelsPerPage == maxPixelsPerPage &&
+        other.maxGpuBytes == maxGpuBytes;
   }
 
   @override
@@ -62,20 +128,29 @@ class PdfMemoryBudget {
         prefetchAhead,
         prefetchBehind,
         forceInstantPageTurn,
+        maxPixelsPerPage,
+        maxGpuBytes,
       );
 }
 
 /// Memory and prefetch caps for a mounted [CbzCacheController].
 @immutable
 class CbzMemoryBudget {
+  static const int defaultMaxCacheBytes = 80 << 20; // 80 MiB
+  static const int defaultMaxDecodeWidth = 2160;
+
   final int maxCacheSize;
   final int prefetchRadius;
   final bool forceInstantPageTurn;
+  final int maxCacheBytes;
+  final int maxDecodeWidth;
 
   const CbzMemoryBudget({
     required this.maxCacheSize,
     required this.prefetchRadius,
     required this.forceInstantPageTurn,
+    this.maxCacheBytes = defaultMaxCacheBytes,
+    this.maxDecodeWidth = defaultMaxDecodeWidth,
   });
 
   @override
@@ -84,7 +159,9 @@ class CbzMemoryBudget {
     return other is CbzMemoryBudget &&
         other.maxCacheSize == maxCacheSize &&
         other.prefetchRadius == prefetchRadius &&
-        other.forceInstantPageTurn == forceInstantPageTurn;
+        other.forceInstantPageTurn == forceInstantPageTurn &&
+        other.maxCacheBytes == maxCacheBytes &&
+        other.maxDecodeWidth == maxDecodeWidth;
   }
 
   @override
@@ -92,6 +169,8 @@ class CbzMemoryBudget {
         maxCacheSize,
         prefetchRadius,
         forceInstantPageTurn,
+        maxCacheBytes,
+        maxDecodeWidth,
       );
 }
 
@@ -236,9 +315,20 @@ class ReaderMemoryGovernor extends ChangeNotifier {
     }
 
     final int maxTextureDimension =
-        throttled ? 1280 : (host.pdfMaxTextureDimension ?? 1600);
+        throttled ? 1280 : (host.pdfMaxTextureDimension ?? 2880);
 
-    final double maxDpr = throttled ? 1.5 : (host.pdfMaxDpr ?? 2.0);
+    final double maxDpr = throttled ? 1.5 : (host.pdfMaxDpr ?? 4.0);
+
+    final int maxPixelsPerPage = throttled
+        ? 1600000
+        : ((host.isBubble || host.isSplit) ? 2560000 : PdfMemoryBudget.defaultMaxPixelsPerPage);
+
+    final int maxGpuBytes = throttled
+        ? (16 << 20)
+        : (host.pdfMaxGpuBytes ??
+            ((host.isBubble || host.isSplit)
+                ? (24 << 20)
+                : PdfMemoryBudget.defaultMaxGpuBytes));
 
     final int prefetchAhead;
     final int prefetchBehind;
@@ -257,6 +347,8 @@ class ReaderMemoryGovernor extends ChangeNotifier {
       prefetchAhead: prefetchAhead,
       prefetchBehind: prefetchBehind,
       forceInstantPageTurn: host.forceInstantPageTurn || throttled,
+      maxPixelsPerPage: maxPixelsPerPage,
+      maxGpuBytes: maxGpuBytes,
     );
   }
 
@@ -268,11 +360,23 @@ class ReaderMemoryGovernor extends ChangeNotifier {
         throttled ? 4 : (host.cbzMaxCacheSize ?? 16);
     final int prefetchRadius =
         throttled ? 0 : (host.cbzPrefetchRadius ?? 3);
+    final int maxCacheBytes = throttled
+        ? (24 << 20)
+        : (host.isBubble
+            ? (32 << 20)
+            : (host.isSplit ? (48 << 20) : CbzMemoryBudget.defaultMaxCacheBytes));
+    final int maxDecodeWidth = throttled
+        ? 1280
+        : ((host.isBubble || host.isSplit)
+            ? 1600
+            : CbzMemoryBudget.defaultMaxDecodeWidth);
 
     return CbzMemoryBudget(
       maxCacheSize: maxCacheSize,
       prefetchRadius: prefetchRadius,
       forceInstantPageTurn: host.forceInstantPageTurn || throttled,
+      maxCacheBytes: maxCacheBytes,
+      maxDecodeWidth: maxDecodeWidth,
     );
   }
 

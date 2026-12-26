@@ -50,10 +50,24 @@ class CbzPageController extends ChangeNotifier {
 
   double? _viewportWidth;
   double? _viewportHeight;
+  double _devicePixelRatio = 2.0;
 
-  void updateViewportDimensions(double width, double height) {
+  void updateViewportDimensions(double width, double height, [double? dpr]) {
     _viewportWidth = width;
     _viewportHeight = height;
+    if (dpr != null && dpr > 0) {
+      _devicePixelRatio = dpr.clamp(1.0, 4.0);
+    }
+  }
+
+  /// Target physical decode width computed from the active viewport and DPR,
+  /// bounded by the active memory/thermal budget.
+  int get targetDecodeWidth {
+    final width = _viewportWidth;
+    if (width != null && width > 0) {
+      return (width * _devicePixelRatio).round().clamp(320, _maxDecodeWidth);
+    }
+    return 1440.clamp(320, _maxDecodeWidth);
   }
 
   CbzCacheController? _cacheController;
@@ -82,6 +96,10 @@ class CbzPageController extends ChangeNotifier {
 
   int _maxCacheSize;
   int _prefetchRadius;
+  int _maxCacheBytes;
+  int _maxDecodeWidth;
+  bool _archiveEvicted = false;
+  bool _disposed = false;
 
   CbzPageController({
     required this.book,
@@ -91,7 +109,11 @@ class CbzPageController extends ChangeNotifier {
        _readingMode = book.readingMode,
        _lastScrollPosition = book.scrollPosition,
        _maxCacheSize = memoryBudget?.maxCacheSize ?? 16,
-       _prefetchRadius = memoryBudget?.prefetchRadius ?? 3 {
+       _prefetchRadius = memoryBudget?.prefetchRadius ?? 3,
+       _maxCacheBytes =
+           memoryBudget?.maxCacheBytes ?? CbzMemoryBudget.defaultMaxCacheBytes,
+       _maxDecodeWidth =
+           memoryBudget?.maxDecodeWidth ?? CbzMemoryBudget.defaultMaxDecodeWidth {
     _inPageScrollOffset = book.lastReadingSentenceStart >= 0
         ? book.lastReadingSentenceStart.toDouble()
         : 0.0;
@@ -103,9 +125,13 @@ class CbzPageController extends ChangeNotifier {
   void applyMemoryBudget(CbzMemoryBudget budget) {
     _maxCacheSize = budget.maxCacheSize;
     _prefetchRadius = budget.prefetchRadius;
+    _maxCacheBytes = budget.maxCacheBytes;
+    _maxDecodeWidth = budget.maxDecodeWidth;
     _cacheController?.applyBudget(
       maxCacheSize: _maxCacheSize,
       prefetchRadius: _prefetchRadius,
+      maxCacheBytes: _maxCacheBytes,
+      maxDecodeWidth: _maxDecodeWidth,
     );
   }
 
@@ -115,7 +141,14 @@ class CbzPageController extends ChangeNotifier {
   }
 
   @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  @override
   void dispose() {
+    _disposed = true;
     _progressSaveTimer?.cancel();
     _saveProgressOnDispose();
     _cacheController?.dispose();
@@ -125,6 +158,7 @@ class CbzPageController extends ChangeNotifier {
   }
 
   Future<void> loadDocument() async {
+    if (_disposed) return;
     _isLoading = true;
     _error = null;
     notifyListeners();
@@ -133,10 +167,16 @@ class CbzPageController extends ChangeNotifier {
       try {
         final resolver = BookFileResolver();
         final resolved = await resolver.resolve(book);
+        if (_disposed) {
+          unawaited(resolver.release(resolved));
+          return;
+        }
         _resolvedFile = resolved;
         _archivePath = resolved.path;
+        _archiveEvicted = false;
         
         final names = await cbz_api.getCbzPageNames(path: resolved.path);
+        if (_disposed) return;
         
         _pageNames = names;
         _pageCount = names.length;
@@ -147,6 +187,9 @@ class CbzPageController extends ChangeNotifier {
           pageNames: names,
           maxCacheSize: _maxCacheSize,
           prefetchRadius: _prefetchRadius,
+          maxCacheBytes: _maxCacheBytes,
+          maxDecodeWidth: _maxDecodeWidth,
+          onCornerColorsUpdated: notifyCornerColorsAvailable,
         );
 
         if (_currentPage >= names.length) {
@@ -154,40 +197,33 @@ class CbzPageController extends ChangeNotifier {
           _inPageScrollOffset = 0.0;
         }
 
-        // Pre-warm the target reading page and immediate neighbors before revealing content.
-        // Catch errors during pre-warming so an individual page extraction issue does not
-        // abort reader initialization; the page widget will display specific error details.
+        // Pre-warm ONLY the target reading page before revealing content so startup is instant,
+        // then immediately kick off forward-first background preloading for adjacent pages.
         final targetIndex = (_currentPage >= 0 && _currentPage < names.length) ? _currentPage : 0;
-        final futures = <Future<dynamic>>[
-          _cacheController!.loadPage(targetIndex, 1080).catchError((_) => null),
-        ];
-        if (_prefetchRadius > 0) {
-          if (targetIndex > 0) {
-            futures.add(
-              _cacheController!
-                  .loadPage(targetIndex - 1, 1080, isImmediate: false)
-                  .catchError((_) => null),
-            );
-          }
-          if (targetIndex + 1 < names.length) {
-            futures.add(
-              _cacheController!
-                  .loadPage(targetIndex + 1, 1080, isImmediate: false)
-                  .catchError((_) => null),
-            );
-          }
+        final decodeWidth = targetDecodeWidth;
+        if (names.isNotEmpty) {
+          await _cacheController!
+              .loadPage(targetIndex, decodeWidth)
+              .catchError((_) => null);
         }
-        await Future.wait(futures);
+        if (_disposed) return;
 
         _isLoading = false;
         notifyListeners();
 
+        if (names.isNotEmpty) {
+          _cacheController!.preloadAround(targetIndex, decodeWidth);
+        }
+
         if (isContinuousMode) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            restoreContinuousScroll();
+            if (!_disposed) {
+              restoreContinuousScroll();
+            }
           });
         }
       } catch (e, stack) {
+        if (_disposed) return;
         DiagnosticLogger.instance.logError('CBZ', e, stack);
         _error = e.toString();
         _isLoading = false;
@@ -292,6 +328,7 @@ class CbzPageController extends ChangeNotifier {
       if (bestIndex != _currentPage) {
         _currentPage = bestIndex;
         book.currentPage = bestIndex;
+        _cacheController?.preloadAround(bestIndex, targetDecodeWidth);
         notifyListeners();
       }
     }
@@ -602,7 +639,7 @@ class CbzPageController extends ChangeNotifier {
     _currentPage = page;
     book.currentPage = page;
 
-    _cacheController?.preloadAround(page, 1080);
+    _cacheController?.preloadAround(page, targetDecodeWidth);
 
     if (isContinuousMode) {
       scrollToPage(page);
@@ -687,8 +724,23 @@ class CbzPageController extends ChangeNotifier {
 
   void cleanupTempFile() {
     final resolved = _resolvedFile;
+    _resolvedFile = null;
+    final pathToEvict = !_archiveEvicted ? (_archivePath ?? resolved?.path) : null;
+    if (pathToEvict != null && pathToEvict.isNotEmpty) {
+      _archiveEvicted = true;
+      unawaited(
+        cbz_api
+            .evictCbzArchive(path: pathToEvict)
+            .catchError((_) => false)
+            .whenComplete(() {
+          if (resolved != null) {
+            unawaited(BookFileResolver().release(resolved));
+          }
+        }),
+      );
+      return;
+    }
     if (resolved != null) {
-      _resolvedFile = null;
       unawaited(BookFileResolver().release(resolved));
     }
   }

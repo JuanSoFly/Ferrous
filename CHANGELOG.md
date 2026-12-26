@@ -1,3 +1,19 @@
+## [1.5.0-alpha.3] - 2026-12-27
+
+### Added
+- **Pooled CBZ/CBR archives and raw FFI page extraction.** Added `CBZ_ARCHIVE_POOL` (3 open archives with `FileStamp` invalidation), `evict_cbz_archive`, direct seek-and-read paths for stored ZIP and non-solid RAR members, and `SolidRarByteCache` (24 MiB LRU) in `rust/src/api/cbz.rs`. Added `get_cbz_page_raw` with header-only dimension validation (`inspect_image_dimensions`, 50 MP cap) so `CbzCacheController` and `CbzThumbnailService` decode compressed bytes with `ui.instantiateImageCodec` and fall back to `get_cbz_page` on codec failure.
+- **On-demand zoomed PDF region tiles.** Added `render_pdf_page_region` and `compute_region_render_params` in `rust/src/api/pdf.rs` to rasterize cropped PDF viewports up to 2160 px per axis and 4.5 MP (18 MiB RGBA) under render-epoch cancellation. `PdfPageViewer`, `PdfPageController`, and `PdfPageViewItem` render a `PdfZoomTile` overlay after a 160 ms debounce above 1.25x zoom, then dispose it on zoom-out, page change, or mode change.
+- **Pinch-zoom resolution upgrades for CBZ/CBR pages.** `CbzPageViewer` upgrades downscaled comic pages up to 3200 px after a 180 ms debounce above 1.35x zoom. `CbzPageImage` swaps upgraded textures in place without flashing a loading spinner and disposes replaced images post-frame.
+- **Rust unit tests for archive pooling and PDF zoom regions.** Added tests in `rust/tests/unit/cbz_tests.rs` covering pooled stored and deflated extraction, archive eviction, JPEG pixel-bomb header rejection, and `SolidRarByteCache` eviction, plus region-clamping tests in `rust/tests/unit/pdf_tests.rs`.
+
+### Changed
+- **Higher-DPI PDF rendering with GPU byte budgets.** Raised default `PdfMemoryBudget` caps in `ReaderMemoryGovernor` from 1600 px and 2.0x DPR to 2880 px and 4.0x DPR. Added `maxPixelsPerPage` (6 MP full-screen, 2.56 MP bubble/split, 1.6 MP thermal) and `maxGpuBytes` (48 MiB full-screen, 24 MiB bubble/split, 16 MiB thermal) across `ReaderHostData` and `PdfGpuImageCache`. `PdfPageController` preloads page dimensions via `getPdfPageDimensions` on open and computes mode-specific target pixel sizes, while `PdfPageViewItem` snaps page bounds to physical pixels with `FilterQuality.medium`.
+- **Byte-budgeted CBZ decoding, forward-first preloading, and async corner colors.** Added `maxCacheBytes` (80 MiB full-screen, 48 MiB split, 32 MiB bubble, 24 MiB thermal) and `maxDecodeWidth` (2160 px default, 8192 px max texture height for tall Webtoon strips) to `CbzMemoryBudget` and `CbzCacheController`. `CbzPageController` opens on the active page first and evicts the pooled Rust archive on dispose, while `CbzCacheController` queues preloads forward-first (`+1, +2, +3, -1, -2`) and samples `PageCornerColors` on a 4-item background queue at 96 px width. Updated the Rust fallback resize filter in `cbz.rs` from `Triangle` to `CatmullRom`.
+
+### Fixed
+- **Pinch-to-zoom canceling page curl and fighting swipe gestures in PDF and CBZ viewers.** Unmounting `RealisticPageTurn` during zoom broke active pinch gestures, and two-finger drags could trigger page turns. `PdfPageViewer` and `CbzPageViewer` keep `RealisticPageTurn` mounted and block swipes via `_isMultiTouchZooming` and `canSwipe`.
+- **E-Ink theme overriding user-selected paper textures in text readers.** E-Ink checks forced the light E-Ink palette and `EInkPaperNoiseOverlay` even when another paper texture was active. `RealBookBackground`, `TableThemeTokens`, `HtmlReaderScreen`, `EpubContentViewer`, `MobiContentViewer`, and `TxtContentViewer` now apply the E-Ink paper palette and noise overlay only when `paperTexture` is `BookTextures.none`. Switching to E-Ink via `AppearanceScreen` or `main.dart` resets `paperTexture` to `BookTextures.none` on user-initiated theme changes.
+
 ## [1.5.0-alpha.2] - 2026-12-27
 
 ### Added

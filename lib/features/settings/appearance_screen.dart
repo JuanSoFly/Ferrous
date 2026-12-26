@@ -16,7 +16,6 @@ class AppearanceScreen extends StatelessWidget {
   const AppearanceScreen({super.key});
 
   void _syncPaperTextureForTheme(BuildContext context, AppTheme currentTheme) {
-    if (currentTheme == AppTheme.eInk) return;
     try {
       final readerRepo = context.read<ReaderThemeRepository>();
       final recommended =

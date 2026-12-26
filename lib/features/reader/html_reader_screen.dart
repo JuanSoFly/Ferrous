@@ -1300,10 +1300,12 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                   : contextAmbiance;
               final isEInk = ambiance.isEInk;
               final textureInfo = BookTextures.getById(themeConfig.paperTexture);
-              final effectiveTextColor = isEInk
-                  ? const Color(0xFF1A1A18)
-                  : (themeConfig.paperTexture != BookTextures.none
-                      ? textureInfo.textColor
+              final useEInkPaperPalette =
+                  isEInk && themeConfig.paperTexture == BookTextures.none;
+              final effectiveTextColor = themeConfig.paperTexture != BookTextures.none
+                  ? textureInfo.textColor
+                  : (useEInkPaperPalette
+                      ? EInkTokens.carbonInk
                       : Theme.of(context).colorScheme.onSurface);
 
               final fontData = ReaderFontHelper.resolveFont(
@@ -1319,9 +1321,11 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                 themeConfig,
                 isEInk: isEInk,
               );
-              final linkColor = isEInk
-                  ? const Color(0xFF1A1A18)
-                  : Theme.of(context).colorScheme.primary;
+              final linkColor = useEInkPaperPalette
+                  ? EInkTokens.carbonInk
+                  : (themeConfig.paperTexture != BookTextures.none
+                      ? textureInfo.textColor
+                      : Theme.of(context).colorScheme.primary);
 
               Future<void> handleLinkTap(
                 String? url,
@@ -1699,23 +1703,48 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                   margin: Margins.symmetric(horizontal: 16, vertical: 8),
                   padding: HtmlPaddings.all(12),
                   color: effectiveTextColor,
-                  backgroundColor: isEInk ? const Color(0xFFE0DCD3) : Theme.of(context).colorScheme.surfaceContainer,
-                  border: Border(left: BorderSide(color: isEInk ? const Color(0xFF1A1A18) : Theme.of(context).colorScheme.primary, width: isEInk ? 3 : 4)),
+                  backgroundColor: useEInkPaperPalette
+                      ? const Color(0xFFE0DCD3)
+                      : (themeConfig.paperTexture != BookTextures.none
+                          ? tableTokens.headerBackground
+                          : Theme.of(context).colorScheme.surfaceContainer),
+                  border: Border(
+                    left: BorderSide(
+                      color: useEInkPaperPalette
+                          ? const Color(0xFF1A1A18)
+                          : (themeConfig.paperTexture != BookTextures.none
+                              ? tableTokens.outerBorderColor
+                              : Theme.of(context).colorScheme.primary),
+                      width: useEInkPaperPalette ? 3 : 4,
+                    ),
+                  ),
                 ),
                 "hr": Style(
                   margin: Margins.symmetric(vertical: 24),
                   height: Height(1),
-                  backgroundColor: isEInk ? const Color(0xFF9E9A90) : Theme.of(context).colorScheme.outlineVariant,
+                  backgroundColor: useEInkPaperPalette
+                      ? const Color(0xFF9E9A90)
+                      : (themeConfig.paperTexture != BookTextures.none
+                          ? tableTokens.cellBorderColor
+                          : Theme.of(context).colorScheme.outlineVariant),
                 ),
                 "pre": Style(
                   fontFamily: 'JetBrains Mono',
-                  backgroundColor: isEInk ? const Color(0xFFE0DCD3) : Theme.of(context).colorScheme.surfaceContainer,
+                  backgroundColor: useEInkPaperPalette
+                      ? const Color(0xFFE0DCD3)
+                      : (themeConfig.paperTexture != BookTextures.none
+                          ? tableTokens.headerBackground
+                          : Theme.of(context).colorScheme.surfaceContainer),
                   color: effectiveTextColor,
                   padding: HtmlPaddings.all(8),
                 ),
                 "code": Style(
                   fontFamily: 'JetBrains Mono',
-                  backgroundColor: isEInk ? const Color(0xFFE0DCD3) : Theme.of(context).colorScheme.surfaceContainer,
+                  backgroundColor: useEInkPaperPalette
+                      ? const Color(0xFFE0DCD3)
+                      : (themeConfig.paperTexture != BookTextures.none
+                          ? tableTokens.headerBackground
+                          : Theme.of(context).colorScheme.surfaceContainer),
                   color: effectiveTextColor,
                   padding: HtmlPaddings.all(4),
                 ),

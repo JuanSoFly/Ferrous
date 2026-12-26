@@ -17,15 +17,38 @@ import '../models/pdf_chapter.dart';
 import '../models/page_corner_colors.dart';
 import '../services/pdf_outline_service.dart';
 
-/// Resident cache for decoded GPU ui.Image handles with pinned-page protection
-/// and frame-synced deferred disposal.
+/// Decoded viewport-sized zoom overlay tile for crisp high-magnification PDF reading.
+class PdfZoomTile {
+  final int pageIndex;
+  final Rect normalizedRect;
+  final ui.Image image;
+  final double scale;
+
+  const PdfZoomTile({
+    required this.pageIndex,
+    required this.normalizedRect,
+    required this.image,
+    required this.scale,
+  });
+}
+
+/// Resident cache for decoded GPU ui.Image handles with pinned-page protection,
+/// strict GPU byte budgeting, and frame-synced deferred disposal.
 class PdfGpuImageCache {
   int maxResident;
+  int maxGpuBytes;
   final LinkedHashMap<int, ui.Image> _cache = LinkedHashMap();
+  int _totalBytes = 0;
 
-  PdfGpuImageCache({this.maxResident = 8});
+  PdfGpuImageCache({
+    this.maxResident = 8,
+    this.maxGpuBytes = PdfMemoryBudget.defaultMaxGpuBytes,
+  });
 
   int get length => _cache.length;
+  int get totalBytes => _totalBytes;
+
+  static int _imageBytes(ui.Image image) => image.width * image.height * 4;
 
   /// Read-only lookup that does NOT mutate LRU order.
   ui.Image? peek(int pageIndex) => _cache[pageIndex];
@@ -44,7 +67,8 @@ class PdfGpuImageCache {
   /// eviction (`_cache.keys.first`) for backward compatibility.
   /// When [anchorPage] or [pinnedPages] is supplied, never evicts any page in
   /// [pinnedPages] and evicts the unpinned page farthest from [anchorPage]
-  /// (breaking ties by oldest insertion order).
+  /// (breaking ties by oldest insertion order) until both count and [maxGpuBytes]
+  /// limits are satisfied.
   List<int> put(
     int pageIndex,
     ui.Image image, {
@@ -55,26 +79,36 @@ class PdfGpuImageCache {
     ui.Image? replacedImage;
     if (_cache.containsKey(pageIndex)) {
       final old = _cache.remove(pageIndex);
-      if (old != null && old != image) {
-        replacedImage = old;
+      if (old != null) {
+        _totalBytes = math.max(0, _totalBytes - _imageBytes(old));
+        if (old != image) {
+          replacedImage = old;
+        }
       }
     }
 
+    final newBytes = _imageBytes(image);
     final evictedEntries = <(int, ui.Image)>[];
     final baseLimit = maxResident < 1 ? 1 : maxResident;
 
+    bool exceedsByteBudget() =>
+        maxGpuBytes > 0 && (_totalBytes + newBytes) > maxGpuBytes;
+
     if (anchorPage == null && pinnedPages.isEmpty) {
-      while (_cache.length >= baseLimit) {
+      while (_cache.isNotEmpty &&
+          (_cache.length >= baseLimit || exceedsByteBudget())) {
         final oldestKey = _cache.keys.first;
         final evicted = _cache.remove(oldestKey);
         if (evicted != null) {
+          _totalBytes = math.max(0, _totalBytes - _imageBytes(evicted));
           evictedEntries.add((oldestKey, evicted));
         }
       }
     } else {
       final anchor = anchorPage ?? pageIndex;
       final effectiveCap = math.max(baseLimit, pinnedPages.length);
-      while (_cache.length >= effectiveCap) {
+      while (_cache.isNotEmpty &&
+          (_cache.length >= effectiveCap || exceedsByteBudget())) {
         int? victimKey;
         int maxDist = -1;
         for (final key in _cache.keys) {
@@ -91,12 +125,14 @@ class PdfGpuImageCache {
         }
         final evicted = _cache.remove(victimKey);
         if (evicted != null) {
+          _totalBytes = math.max(0, _totalBytes - _imageBytes(evicted));
           evictedEntries.add((victimKey, evicted));
         }
       }
     }
 
     _cache[pageIndex] = image;
+    _totalBytes += newBytes;
 
     final evictedKeys = evictedEntries.map((e) => e.$1).toList(growable: false);
     if (evictedKeys.isNotEmpty) {
@@ -113,8 +149,8 @@ class PdfGpuImageCache {
 
   bool contains(int pageIndex) => _cache.containsKey(pageIndex);
 
-  /// Evicts unpinned resident textures until `length <= max(maxResident, pinned.length)`,
-  /// returning the list of evicted page indices.
+  /// Evicts unpinned resident textures until both count and [maxGpuBytes] limits
+  /// are satisfied, returning the list of evicted page indices.
   List<int> trimToMaxResident({
     int? preservePageIndex,
     int? anchorPage,
@@ -129,7 +165,9 @@ class PdfGpuImageCache {
     final effectiveCap = math.max(baseLimit, effectivePinned.length);
     final evictedEntries = <(int, ui.Image)>[];
 
-    while (_cache.length > effectiveCap) {
+    while (_cache.isNotEmpty &&
+        (_cache.length > effectiveCap ||
+            (maxGpuBytes > 0 && _totalBytes > maxGpuBytes))) {
       int? victimKey;
       if (anchorPage != null) {
         int maxDist = -1;
@@ -152,6 +190,7 @@ class PdfGpuImageCache {
       if (victimKey == null) break;
       final evicted = _cache.remove(victimKey);
       if (evicted != null) {
+        _totalBytes = math.max(0, _totalBytes - _imageBytes(evicted));
         evictedEntries.add((victimKey, evicted));
       }
     }
@@ -171,6 +210,7 @@ class PdfGpuImageCache {
       safeDispose(img);
     }
     _cache.clear();
+    _totalBytes = 0;
   }
 
   /// Disposes [image] after two post-frame callbacks when the scheduler is
@@ -213,12 +253,16 @@ class PdfPageController extends ChangeNotifier {
   int? _maxResidentOverride;
   int _maxTextureDimensionLimit;
   double _maxDprLimit;
+  int _maxPixelsPerPageLimit;
+  int _maxGpuBytesLimit;
   int? _prefetchAheadOverride;
   int? _prefetchBehindOverride;
   PdfMemoryBudget? _lastAppliedBudget;
 
   final Set<int> _visiblePages = {};
   final Map<int, ValueNotifier<int>> _pageNotifiers = {};
+  PdfZoomTile? _activeZoomTile;
+  int _zoomTileGeneration = 0;
 
   PdfPageController({
     required this.book,
@@ -233,7 +277,11 @@ class PdfPageController extends ChangeNotifier {
        _viewerSize = initialViewportSize ?? Size.zero,
        _maxResidentOverride = memoryBudget?.maxResidentPages,
        _maxTextureDimensionLimit = memoryBudget?.maxTextureDimension ?? _defaultMaxTextureDimension,
-       _maxDprLimit = memoryBudget?.maxDpr ?? 2.0,
+       _maxDprLimit = memoryBudget?.maxDpr ?? 4.0,
+       _maxPixelsPerPageLimit =
+           memoryBudget?.maxPixelsPerPage ?? PdfMemoryBudget.defaultMaxPixelsPerPage,
+       _maxGpuBytesLimit =
+           memoryBudget?.maxGpuBytes ?? PdfMemoryBudget.defaultMaxGpuBytes,
        _prefetchAheadOverride = memoryBudget?.prefetchAhead,
        _prefetchBehindOverride = memoryBudget?.prefetchBehind,
        _lastAppliedBudget = memoryBudget {
@@ -311,8 +359,8 @@ class PdfPageController extends ChangeNotifier {
   final Map<int, Size> _renderedPageSizes = {};
   double _defaultAspectRatio = 0.70;
 
-  // Maximum safe texture dimension (1600) to guarantee crispness without memory bloat
-  static const int _defaultMaxTextureDimension = 1600;
+  // Maximum safe texture dimension (2880) allowing 1:1 native sharpness on 1080p/1440p screens
+  static const int _defaultMaxTextureDimension = 2880;
 
   int get prefetchAhead => _prefetchAheadOverride ?? (isContinuousMode ? 3 : 2);
   int get prefetchBehind => _prefetchBehindOverride ?? (isContinuousMode ? 2 : 1);
@@ -324,9 +372,12 @@ class PdfPageController extends ChangeNotifier {
     _maxResidentOverride = budget.maxResidentPages;
     _maxTextureDimensionLimit = budget.maxTextureDimension;
     _maxDprLimit = budget.maxDpr;
+    _maxPixelsPerPageLimit = budget.maxPixelsPerPage;
+    _maxGpuBytesLimit = budget.maxGpuBytes;
     _prefetchAheadOverride = budget.prefetchAhead;
     _prefetchBehindOverride = budget.prefetchBehind;
     _gpuImageCache.maxResident = budget.maxResidentPages;
+    _gpuImageCache.maxGpuBytes = budget.maxGpuBytes;
     _gpuImageCache.trimToMaxResident(
       anchorPage: _pageIndex,
       pinnedPages: pinnedPages,
@@ -341,6 +392,7 @@ class PdfPageController extends ChangeNotifier {
     );
     if (budget.prefetchAhead == 0 && budget.prefetchBehind == 0) {
       cancelPendingPrefetches();
+      clearZoomTile();
     }
   }
 
@@ -431,9 +483,12 @@ class PdfPageController extends ChangeNotifier {
   // GPU texture cache & render generation tracking
   late final PdfGpuImageCache _gpuImageCache = PdfGpuImageCache(
     maxResident: _maxResidentOverride ?? (isContinuousMode ? 8 : 4),
+    maxGpuBytes: _maxGpuBytesLimit,
   );
   /// Read-only texture fetch (never mutates cache eviction order).
   ui.Image? getPageUiImage(int index) => _gpuImageCache.peek(index);
+  PdfZoomTile? get activeZoomTile => _activeZoomTile;
+  int get residentGpuBytes => _gpuImageCache.totalBytes;
   int _renderEpoch = 0;
   int get renderEpoch => _renderEpoch;
   final Map<int, List<Completer<void>>> _pageRenderCompleters = {};
@@ -731,6 +786,7 @@ class PdfPageController extends ChangeNotifier {
   void updateReadingMode(ReadingMode mode, {PdfMemoryBudget? budget}) {
     if (_readingMode == mode || _isTransitioningMode) return;
     _isTransitioningMode = true;
+    clearZoomTile(notify: false);
 
     final effectiveTotalPages = _pageCount > 0 ? _pageCount : (book.totalPages > 0 ? book.totalPages : 0);
 
@@ -751,6 +807,15 @@ class PdfPageController extends ChangeNotifier {
     _visiblePages
       ..clear()
       ..add(_pageIndex);
+    // Invalidate cached textures from the previous reading mode so pages re-render
+    // at the new mode's native physical target dimensions (e.g. Paged -> Horizontal).
+    if (_gpuImageCache.length > 0) {
+      final previouslyCached = List<int>.from(_pageNotifiers.keys);
+      _gpuImageCache.clear();
+      for (final idx in previouslyCached) {
+        _notifyPageChanged(idx);
+      }
+    }
     if (budget != null) {
       applyMemoryBudget(budget);
     } else {
@@ -760,6 +825,7 @@ class PdfPageController extends ChangeNotifier {
 
     if (isContinuousMode) {
       _isRestoringScroll = true;
+      requestPageRender(_pageIndex, isActivePage: true);
       SchedulerBinding.instance.addPostFrameCallback((_) {
         _anchorToContinuousPage(_pageIndex);
         SchedulerBinding.instance.addPostFrameCallback((_) {
@@ -771,8 +837,8 @@ class PdfPageController extends ChangeNotifier {
       SchedulerBinding.instance.addPostFrameCallback((_) {
         _isTransitioningMode = false;
       });
-      if (wasContinuous) {
-        // Switching from continuous to paged: ensure target page is fully rendered immediately
+      if (wasContinuous || !hasPageImage(_pageIndex)) {
+        // Ensure target page is rendered immediately at the new paged-mode dimensions
         renderPage(_pageIndex, userInitiated: true);
       }
     }
@@ -782,6 +848,9 @@ class PdfPageController extends ChangeNotifier {
 
   void jumpToPage(int targetPage) {
     if (targetPage < 0 || targetPage >= _pageCount) return;
+    if (targetPage != _pageIndex) {
+      clearZoomTile();
+    }
     if (isContinuousMode) {
       _pageIndex = targetPage;
       _isRestoringScroll = true;
@@ -832,17 +901,164 @@ class PdfPageController extends ChangeNotifier {
     }
   }
 
+  /// Computes exact aspect-preserving physical render pixel dimensions for [index]
+  /// based on the current reading mode's laid-out page geometry and device pixel ratio.
+  ({int width, int height}) computeTargetRenderDimensions(int index) {
+    final effW = _viewerSize.width > 0 ? _viewerSize.width : 600.0;
+    final effH = _viewerSize.height > 0 ? _viewerSize.height : 800.0;
+    final ar = (getPageAspectRatio(index) ?? 0.70).clamp(0.2, 5.0);
+
+    final double logicalW;
+    final double logicalH;
+    if (_readingMode == ReadingMode.verticalContinuous ||
+        _readingMode == ReadingMode.webtoon) {
+      logicalW = effW;
+      logicalH = effW / ar;
+    } else if (_readingMode == ReadingMode.horizontalContinuous) {
+      logicalH = effH;
+      logicalW = effH * ar;
+    } else {
+      final viewerAspect = effW / effH;
+      if (ar > viewerAspect) {
+        logicalW = effW;
+        logicalH = effW / ar;
+      } else {
+        logicalW = effH * ar;
+        logicalH = effH;
+      }
+    }
+
+    return PdfMemoryBudget.computePagePixels(
+      logicalWidth: logicalW,
+      logicalHeight: logicalH,
+      devicePixelRatio: _devicePixelRatio,
+      maxDpr: _maxDprLimit,
+      maxTextureDimension: _maxTextureDimensionLimit,
+      maxPixelsPerPage: _maxPixelsPerPageLimit,
+    );
+  }
+
+  /// Disposes the active zoomed overlay tile immediately (0 MiB idle overhead).
+  void clearZoomTile({bool notify = true}) {
+    _zoomTileGeneration++;
+    _currentZoomScale = 1.0;
+    final old = _activeZoomTile;
+    if (old == null) return;
+    _activeZoomTile = null;
+    if (notify && !_disposed) {
+      _notifyPageChanged(old.pageIndex);
+    }
+    _gpuImageCache.safeDispose(old.image);
+  }
+
+  /// Renders a single viewport-sized cropped tile for the visible region of a zoomed PDF page.
+  Future<void> requestZoomTile(
+    int pageIndex,
+    Rect normalizedRect,
+    double scale,
+  ) async {
+    if (_disposed || _resolvedFile == null) return;
+    if (pageIndex < 0 || (_pageCount > 0 && pageIndex >= _pageCount)) return;
+    if (scale <= 1.25) {
+      clearZoomTile();
+      return;
+    }
+
+    final left = normalizedRect.left.clamp(0.0, 1.0);
+    final top = normalizedRect.top.clamp(0.0, 1.0);
+    final right = normalizedRect.right.clamp(0.0, 1.0);
+    final bottom = normalizedRect.bottom.clamp(0.0, 1.0);
+    final normW = right - left;
+    final normH = bottom - top;
+    if (normW < 0.02 || normH < 0.02) return;
+
+    _currentZoomScale = scale;
+    final myZoomGen = ++_zoomTileGeneration;
+    final myEpoch = _renderEpoch;
+
+    final layout = getLogicalPageSize(pageIndex).isEmpty
+        ? (_logicalPageSize.isEmpty ? _viewerSize : _logicalPageSize)
+        : getLogicalPageSize(pageIndex);
+    if (layout.isEmpty) return;
+
+    final minDpr = _maxDprLimit < 1.5 ? _maxDprLimit : 1.5;
+    final dpr = _devicePixelRatio.clamp(minDpr, _maxDprLimit);
+    // Pass true proportional physical crop dimensions so Rust clamps both axes uniformly
+    // (avoiding anisotropic vertical compression on tall >2160px screens).
+    final rawW = (normW * layout.width * scale * dpr).round().clamp(1, 16384);
+    final rawH = (normH * layout.height * scale * dpr).round().clamp(1, 16384);
+
+    try {
+      final result = await measureAsync(
+        'render_pdf_page_region',
+        () => pdf_api.renderPdfPageRegion(
+          path: _resolvedFile!.path,
+          pageIndex: pageIndex,
+          viewportWidth: rawW,
+          viewportHeight: rawH,
+          normLeft: left,
+          normTop: top,
+          normRight: right,
+          normBottom: bottom,
+          expectedEpoch: myEpoch,
+        ),
+        metadata: {
+          'page': pageIndex,
+          'width': rawW,
+          'height': rawH,
+          'scale': scale,
+        },
+      );
+
+      if (_disposed ||
+          _zoomTileGeneration != myZoomGen ||
+          pageIndex != _pageIndex) {
+        return;
+      }
+
+      final uiImage = await _createUiImageFromRgba(
+        result.data,
+        result.width,
+        result.height,
+      );
+
+      if (_disposed ||
+          _zoomTileGeneration != myZoomGen ||
+          pageIndex != _pageIndex) {
+        _gpuImageCache.safeDispose(uiImage);
+        return;
+      }
+
+      final old = _activeZoomTile;
+      _activeZoomTile = PdfZoomTile(
+        pageIndex: pageIndex,
+        normalizedRect: Rect.fromLTRB(left, top, right, bottom),
+        image: uiImage,
+        scale: scale,
+      );
+      _notifyPageChanged(pageIndex);
+      if (old != null) {
+        _gpuImageCache.safeDispose(old.image);
+      }
+    } catch (e) {
+      if (!e.toString().contains('RENDER_CANCELLED')) {
+        debugPrint('PDF zoom tile render skipped for page $pageIndex: $e');
+      }
+    }
+  }
+
   void updateViewportSize(Size newSize, [double? dpr]) {
-    final effectiveDpr = (dpr ?? _devicePixelRatio).clamp(1.5, 3.0);
+    final effectiveDpr = (dpr ?? _devicePixelRatio).clamp(1.5, 4.0);
     if (_viewerSize.isEmpty) {
       _viewerSize = newSize;
       _devicePixelRatio = effectiveDpr;
       return;
     }
 
+    final dprChanged = dpr != null && (effectiveDpr - _devicePixelRatio).abs() > 0.05;
     final dw = (newSize.width - _viewerSize.width).abs();
     final dh = (newSize.height - _viewerSize.height).abs();
-    if (dw < _viewerSize.width * 0.10 && dh < _viewerSize.height * 0.10) {
+    if (!dprChanged && dw < _viewerSize.width * 0.10 && dh < _viewerSize.height * 0.10) {
       _viewerSize = newSize;
       _devicePixelRatio = effectiveDpr;
       return;
@@ -850,11 +1066,18 @@ class PdfPageController extends ChangeNotifier {
 
     _viewerSize = newSize;
     _devicePixelRatio = effectiveDpr;
+    if (dprChanged) {
+      clearZoomTile(notify: false);
+      _gpuImageCache.clear();
+    }
     SchedulerBinding.instance.addPostFrameCallback((_) {
       if (hasListeners && _resolvedFile != null && !_isLoading) {
         if (!isContinuousMode) {
           renderPage(_pageIndex);
         } else {
+          for (final idx in pinnedPages) {
+            requestPageRender(idx, isActivePage: true);
+          }
           notifyListeners();
         }
       }
@@ -873,8 +1096,10 @@ class PdfPageController extends ChangeNotifier {
     }
   }
 
+  double get devicePixelRatio => _devicePixelRatio;
+
   set devicePixelRatio(double ratio) {
-    _devicePixelRatio = ratio.clamp(2.0, 3.0);
+    _devicePixelRatio = ratio.clamp(1.5, 4.0);
   }
 
   void preloadPage(int index) {
@@ -996,12 +1221,9 @@ class PdfPageController extends ChangeNotifier {
         });
 
         try {
-          final effW = _viewerSize.width > 0 ? _viewerSize.width : 600.0;
-          final effH = _viewerSize.height > 0 ? _viewerSize.height : 800.0;
-          final minDpr = _maxDprLimit < 1.5 ? _maxDprLimit : 1.5;
-          final dpr = _devicePixelRatio.clamp(minDpr, _maxDprLimit);
-          final targetW = (effW * dpr).round().clamp(1, _maxTextureDimensionLimit);
-          final targetH = (effH * dpr).round().clamp(1, _maxTextureDimensionLimit);
+          final target = computeTargetRenderDimensions(nextIndex);
+          final targetW = target.width;
+          final targetH = target.height;
 
           final result = await measureAsync('render_pdf_page', () => pdf_api.renderPdfPage(
             path: _resolvedFile!.path,
@@ -1152,6 +1374,9 @@ class PdfPageController extends ChangeNotifier {
       return;
     }
 
+    if (index != _pageIndex) {
+      clearZoomTile();
+    }
     _pageIndex = index;
     if (!isContinuousMode) {
       _visiblePages
@@ -1216,6 +1441,25 @@ class PdfPageController extends ChangeNotifier {
     if (_disposed) return;
     _updatePageCount(count);
     _pageIndex = book.currentPage.clamp(0, count - 1);
+
+    // Preload intrinsic page dimensions (<3ms for 1,000+ pages) so aspect ratios
+    // are exact before first render and Continuous mode has zero layout jumps.
+    try {
+      final dims = await pdf_api.getPdfPageDimensions(path: resolved.path);
+      if (_disposed) return;
+      for (int i = 0; i < dims.length; i++) {
+        final d = dims[i];
+        if (d.width > 0 && d.height > 0) {
+          _renderedPageSizes[i] = Size(d.width, d.height);
+          if (i == 0) {
+            _defaultAspectRatio = d.aspectRatio;
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('PDF page dimensions preload skipped: $e');
+    }
+
     notifyListeners();
 
     // Render Saved Page IMMEDIATELY! (Intrinsic dimensions returned in PdfPageRenderResult)
@@ -1427,6 +1671,7 @@ class PdfPageController extends ChangeNotifier {
   }
 
   void cleanup() {
+    clearZoomTile(notify: false);
     _currentPageImage = null;
     _gpuImageCache.clear();
     _renderedPageSizes.clear();

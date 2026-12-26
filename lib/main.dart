@@ -28,6 +28,7 @@ import 'package:ferrous/features/settings/theme_controller.dart';
 import 'package:ferrous/features/settings/dimension_controller.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
 import 'package:ferrous/data/models/reader_theme_config.dart';
+import 'package:ferrous/core/constants/book_textures.dart';
 import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 import 'package:ferrous/core/services/app_cache_service.dart';
@@ -380,12 +381,19 @@ class _ReaderAppState extends State<ReaderApp> with WidgetsBindingObserver {
                   cornerStyle: ambiance.nativeCornerStyle,
                 );
                 if (theme == AppTheme.eInk) {
-                  if (!widget.readerThemeRepository.config.pageFlip ||
-                      !widget.readerThemeRepository.config.showBookSpine) {
+                  final currentConfig = widget.readerThemeRepository.config;
+                  final needsPageFlip = !currentConfig.pageFlip ||
+                      !currentConfig.showBookSpine;
+                  final needsResetTexture = isUserInitiated &&
+                      currentConfig.paperTexture != BookTextures.none;
+                  if (needsPageFlip || needsResetTexture) {
                     widget.readerThemeRepository.updateConfig(
-                      widget.readerThemeRepository.config.copyWith(
+                      currentConfig.copyWith(
                         pageFlip: true,
                         showBookSpine: true,
+                        paperTexture: needsResetTexture
+                            ? BookTextures.none
+                            : currentConfig.paperTexture,
                       ),
                     );
                   }

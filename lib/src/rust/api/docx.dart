@@ -6,8 +6,8 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `convert_paragraph_to_html_block`, `default_docx_media_dir`, `detect_borderless_table`, `escape_html`, `extract_cell_align`, `extract_cell_valign`, `extract_media_and_relationships`, `extract_table_header_rows`, `get_rid_regex`, `is_border_none`, `parse_paragraph_to_html`, `parse_run_json_to_html`, `parse_table_to_html`, `parse_vmerge_state`, `process_json_node_inner`, `process_json_node`, `resolve_docx_image_html`, `row_has_bold_text`, `row_has_shading`, `serialize_table_json_to_html`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ResolvedDocxCell`
+// These functions are ignored because they are not marked as `pub`: `account_entry`, `account_relationship`, `convert_paragraph_to_html_block`, `default_docx_media_dir`, `detect_borderless_table`, `escape_html`, `extract_cell_align`, `extract_cell_valign`, `extract_media_and_relationships`, `extract_table_header_rows`, `find_docx_rels_filename`, `get_rid_regex`, `hex_nibble`, `is_border_none`, `new`, `normalize_docx_media_rel_path`, `normalize_docx_rs_zip_lookup`, `parse_package_rels`, `parse_paragraph_to_html`, `parse_part_rels`, `parse_run_json_to_html`, `parse_table_to_html`, `parse_vmerge_state`, `percent_decode_strict`, `process_json_node_inner`, `process_json_node`, `read_bounded_zip_string`, `rels_bytes_to_str`, `resolve_docx_image_html_checked`, `resolve_docx_rs_rel_target`, `row_has_bold_text`, `row_has_shading`, `serialize_table_json_to_html_inner`, `validate_docx_archive`, `validate_docx_relationships`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `DocxEntrySummary`, `DocxExtractedAssets`, `DocxReadBudget`, `DocxRelEntry`, `ResolvedDocxCell`
 
 Future<String> readDocxToHtml({required String path, String? mediaDir}) =>
     RustLib.instance.api

@@ -38,7 +38,11 @@ class RealBookBackground extends StatelessWidget {
         ? theme.scaffoldBackgroundColor
         : textureInfo.baseColor;
 
+    final isDarkSurface = textureId == BookTextures.none
+        ? isDarkTheme
+        : textureInfo.isDark;
     final isEInk = currentTheme == AppTheme.eInk || effectiveColor.toARGB32() == 0xFFEAE6DF;
+    final showEInkPaperNoise = isEInk && textureId == BookTextures.none;
     final contextAmbiance = context.ambiance;
     final ambiance = (currentTheme != null && contextAmbiance.appTheme != currentTheme)
         ? AppAmbianceTheme.forTheme(currentTheme)
@@ -62,12 +66,12 @@ class RealBookBackground extends StatelessWidget {
               baseColor: effectiveColor,
               showSpine: showSpine,
               isLeftPage: isLeftPage,
-              isDarkTheme: isDarkTheme,
+              isDarkTheme: isDarkSurface,
               isEInk: isEInk,
             ),
           ),
         ),
-        if (isEInk)
+        if (showEInkPaperNoise)
           const IgnorePointer(
             child: EInkPaperNoiseOverlay(),
           )

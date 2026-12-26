@@ -57,6 +57,7 @@ class _PdfPageViewerState extends State<PdfPageViewer> {
 
   // Double-tap and tap arbitration
   Timer? _singleTapTimer;
+  Timer? _zoomRenderDebounce;
   Offset? _lastTapGlobalPos;
   DateTime? _lastTapTime;
 
@@ -92,6 +93,7 @@ class _PdfPageViewerState extends State<PdfPageViewer> {
   @override
   void dispose() {
     _singleTapTimer?.cancel();
+    _zoomRenderDebounce?.cancel();
     widget.pageController.removeListener(_onPageControllerChanged);
     widget.transformController.removeListener(_onTransformChanged);
     _viewPageController.dispose();
@@ -141,13 +143,111 @@ class _PdfPageViewerState extends State<PdfPageViewer> {
 
   void _onPageViewChanged(int index) {
     if (_syncing) return;
+    _zoomRenderDebounce?.cancel();
+    _zoomRenderDebounce = null;
+    widget.pageController.clearZoomTile();
     _syncing = true;
     widget.pageController.renderPage(index, userInitiated: true);
     widget.transformController.value = Matrix4.identity();
     _syncing = false;
   }
 
+  void _handleInteractionStart(ScaleStartDetails details) {
+    _zoomRenderDebounce?.cancel();
+    _zoomRenderDebounce = null;
+  }
+
+  void _handleInteractionEnd(ScaleEndDetails details, int pageIndex) {
+    _zoomRenderDebounce?.cancel();
+    _zoomRenderDebounce = null;
+
+    final scale = widget.transformController.value.getMaxScaleOnAxis();
+    bool throttled = false;
+    try {
+      throttled = context.read<ReaderMemoryGovernor>().isThermallyThrottled;
+    } catch (_) {}
+
+    if (scale <= 1.25 || throttled) {
+      widget.pageController.clearZoomTile();
+      return;
+    }
+
+    _zoomRenderDebounce = Timer(const Duration(milliseconds: 160), () {
+      if (!mounted) return;
+      final currentMatrix = widget.transformController.value;
+      final currentScale = currentMatrix.getMaxScaleOnAxis();
+      if (currentScale <= 1.25 || widget.pageController.pageIndex != pageIndex) {
+        widget.pageController.clearZoomTile();
+        return;
+      }
+
+      final visibleRect = _computeVisibleNormalizedRect(pageIndex, currentMatrix);
+      if (visibleRect != null) {
+        unawaited(
+          widget.pageController.requestZoomTile(
+            pageIndex,
+            visibleRect,
+            currentScale,
+          ),
+        );
+      }
+    });
+  }
+
+  Rect? _computeVisibleNormalizedRect(int pageIndex, Matrix4 matrix) {
+    final viewerBox = context.findRenderObject() as RenderBox?;
+    if (viewerBox != null && viewerBox.hasSize) {
+      final imageKeys = widget.pageController.pageImageKeys;
+      final imageCtx = (pageIndex >= 0 && pageIndex < imageKeys.length)
+          ? imageKeys[pageIndex].currentContext
+          : null;
+      final imageBox = imageCtx?.findRenderObject() as RenderBox?;
+      if (imageBox != null &&
+          imageBox.hasSize &&
+          imageBox.size.width > 0 &&
+          imageBox.size.height > 0) {
+        final vpTopLeft = viewerBox.localToGlobal(Offset.zero);
+        final vpBottomRight = viewerBox.localToGlobal(
+          Offset(viewerBox.size.width, viewerBox.size.height),
+        );
+        final localTL = imageBox.globalToLocal(vpTopLeft);
+        final localBR = imageBox.globalToLocal(vpBottomRight);
+
+        final left = (localTL.dx / imageBox.size.width).clamp(0.0, 1.0);
+        final top = (localTL.dy / imageBox.size.height).clamp(0.0, 1.0);
+        final right = (localBR.dx / imageBox.size.width).clamp(0.0, 1.0);
+        final bottom = (localBR.dy / imageBox.size.height).clamp(0.0, 1.0);
+        if (right - left >= 0.02 && bottom - top >= 0.02) {
+          return Rect.fromLTRB(left, top, right, bottom);
+        }
+      }
+    }
+
+    final viewerSize = widget.pageController.viewerSize;
+    final pageSize = widget.pageController.getLogicalPageSize(pageIndex);
+    if (viewerSize.isEmpty || pageSize.isEmpty) return null;
+
+    final inv = Matrix4.tryInvert(matrix);
+    if (inv == null) return null;
+
+    final sceneTL = MatrixUtils.transformPoint(inv, Offset.zero);
+    final sceneBR = MatrixUtils.transformPoint(
+      inv,
+      Offset(viewerSize.width, viewerSize.height),
+    );
+    final originX = (viewerSize.width - pageSize.width) / 2.0;
+    final originY = (viewerSize.height - pageSize.height) / 2.0;
+
+    final left = ((sceneTL.dx - originX) / pageSize.width).clamp(0.0, 1.0);
+    final top = ((sceneTL.dy - originY) / pageSize.height).clamp(0.0, 1.0);
+    final right = ((sceneBR.dx - originX) / pageSize.width).clamp(0.0, 1.0);
+    final bottom = ((sceneBR.dy - originY) / pageSize.height).clamp(0.0, 1.0);
+    if (right - left < 0.02 || bottom - top < 0.02) return null;
+    return Rect.fromLTRB(left, top, right, bottom);
+  }
+
   bool _canSwipe() {
+    if (_isMultiTouchZooming) return false;
     final scale = widget.transformController.value.getMaxScaleOnAxis();
     return (scale - 1.0).abs() < 0.01;
   }
@@ -415,6 +515,7 @@ class _PdfPageViewerState extends State<PdfPageViewer> {
         builder: (context, constraints) {
           widget.pageController.updateViewportSize(
             Size(constraints.maxWidth, constraints.maxHeight),
+            MediaQuery.devicePixelRatioOf(context),
           );
 
           return _buildGallery();
@@ -462,8 +563,7 @@ class _PdfPageViewerState extends State<PdfPageViewer> {
     final useRealisticCurl =
         !forceInstant &&
         !widget.modeController.useVerticalSwipe &&
-        themeRepo.config.pageFlip &&
-        _canSwipe();
+        themeRepo.config.pageFlip;
 
     if (useRealisticCurl) {
       return RealisticPageTurn(
@@ -483,6 +583,8 @@ class _PdfPageViewerState extends State<PdfPageViewer> {
             maxScale: 5.0,
             panEnabled: true,
             scaleEnabled: true,
+            onInteractionStart: _handleInteractionStart,
+            onInteractionEnd: (details) => _handleInteractionEnd(details, index),
             child: Center(
               child: _buildPageLayer(context, index),
             ),
@@ -508,6 +610,8 @@ class _PdfPageViewerState extends State<PdfPageViewer> {
           maxScale: 5.0,
           panEnabled: true,
           scaleEnabled: true,
+          onInteractionStart: _handleInteractionStart,
+          onInteractionEnd: (details) => _handleInteractionEnd(details, index),
           child: Center(
             child: _buildPageLayer(context, index),
           ),

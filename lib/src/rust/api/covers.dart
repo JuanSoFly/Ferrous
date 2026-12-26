@@ -7,8 +7,6 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `extract_cbz_cover`, `extract_epub_cover_from_opf`, `extract_epub_cover`, `extract_first_image_ref_from_html`, `extract_mobi_cover`, `extract_pdf_cover`, `extract_rar_cover`, `extract_zip_cover`, `find_zip_entry_case_insensitive`, `is_rar_file`, `is_supported_image_path`, `normalize_zip_path`, `percent_decode_to_string`, `read_bounded_zip_entry`, `read_zip_bytes`, `read_zip_string`, `resolve_epub_href`, `save_cover_thumbnail`, `strip_fragment_and_query`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BoundedWriter`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `flush`, `write`
 
 Future<String> extractCover(
         {required String bookPath, required String savePath}) =>

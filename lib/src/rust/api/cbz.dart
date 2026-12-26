@@ -6,29 +6,41 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `compute_scaled_height`, `decode_and_process_image`, `find_rar_member_index`, `find_zip_entry_name`, `get_archive_image_entries`, `get_archive_lock`, `get_cached_or_read_entries`, `get_entries_cache`, `is_image_file`, `is_rar_file`, `prune_archive_locks`, `read_image_bytes`, `read_rar_image_bytes`, `read_rar_image_entries`, `read_zip_image_bytes`, `read_zip_image_entries`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `flush`, `fmt`, `write`
+// These functions are ignored because they are not marked as `pub`: `build_name_lookup`, `compute_scaled_height`, `decode_and_process_image`, `extract_rar_member_bounded`, `from_path`, `get_archive_lock`, `get_archive_pool`, `get_or_open_archive`, `insert_cached_page`, `inspect_image_dimensions`, `is_image_file`, `is_rar_file`, `new`, `open_pooled_archive`, `open_rar_pooled`, `open_zip_pooled`, `page_index_by_name`, `prune_archive_locks`, `read_direct_slice`, `read_page_bytes`, `reset_stream`, `resolve_page_index_by_name`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ArchiveBackend`, `FileStamp`, `PooledCbzArchive`, `RarEntryMeta`, `SolidRarState`, `ZipEntryMeta`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
-/// Get total number of image pages in a CBZ/CBR archive
+/// Evict a CBZ/CBR archive from the in-memory pool immediately, closing file handles
+/// and freeing any solid RAR decoder state and compressed-entry cache.
+Future<bool> evictCbzArchive({required String path}) =>
+    RustLib.instance.api.crateApiCbzEvictCbzArchive(path: path);
+
+/// Get total number of image pages in a CBZ/CBR archive.
 Future<int> getCbzPageCount({required String path}) =>
     RustLib.instance.api.crateApiCbzGetCbzPageCount(path: path);
 
-/// Get list of page names (sorted) for chapter detection etc
+/// Get list of page names (sorted) for chapter detection and reader initialization.
 Future<List<String>> getCbzPageNames({required String path}) =>
     RustLib.instance.api.crateApiCbzGetCbzPageNames(path: path);
 
+/// Extract compressed raw bytes for a single page by index with header-only dimension validation.
+Future<CbzRawPageData> getCbzPageRaw(
+        {required String path, required int index}) =>
+    RustLib.instance.api.crateApiCbzGetCbzPageRaw(path: path, index: index);
+
+/// Extract and optionally resize a single page by entry name (fallback path).
 Future<CbzPageData> getCbzPageByName(
         {required String path, required String entryName, int? maxWidth}) =>
     RustLib.instance.api.crateApiCbzGetCbzPageByName(
         path: path, entryName: entryName, maxWidth: maxWidth);
 
-/// Extract and optionally resize a single page by index.
+/// Extract and optionally resize a single page by index (fallback path).
 Future<CbzPageData> getCbzPage(
         {required String path, required int index, int? maxWidth}) =>
     RustLib.instance.api
         .crateApiCbzGetCbzPage(path: path, index: index, maxWidth: maxWidth);
 
-/// Struct to hold extracted page data
+/// Decoded RGBA page data (fallback path for images SkCodec cannot decode).
 class CbzPageData {
   final int width;
   final int height;
@@ -51,4 +63,29 @@ class CbzPageData {
           width == other.width &&
           height == other.height &&
           rgbaBytes == other.rgbaBytes;
+}
+
+/// Compressed raw image bytes and header-inspected original dimensions for native Flutter decoding.
+class CbzRawPageData {
+  final Uint8List bytes;
+  final int origWidth;
+  final int origHeight;
+
+  const CbzRawPageData({
+    required this.bytes,
+    required this.origWidth,
+    required this.origHeight,
+  });
+
+  @override
+  int get hashCode => bytes.hashCode ^ origWidth.hashCode ^ origHeight.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CbzRawPageData &&
+          runtimeType == other.runtimeType &&
+          bytes == other.bytes &&
+          origWidth == other.origWidth &&
+          origHeight == other.origHeight;
 }

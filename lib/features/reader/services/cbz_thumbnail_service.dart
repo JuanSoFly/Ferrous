@@ -80,6 +80,35 @@ class CbzThumbnailService {
     }
   }
 
+  static Future<ui.Image?> _decodeFallback(
+    String archivePath,
+    int pageIndex,
+    int maxWidth,
+  ) async {
+    final data = await cbz_api.getCbzPage(
+      path: archivePath,
+      index: pageIndex,
+      maxWidth: maxWidth,
+    );
+
+    if (data.width <= 0 || data.height <= 0 || data.rgbaBytes.isEmpty) {
+      return null;
+    }
+
+    final completer = Completer<ui.Image>();
+    ui.decodeImageFromPixels(
+      data.rgbaBytes,
+      data.width,
+      data.height,
+      ui.PixelFormat.rgba8888,
+      (image) {
+        completer.complete(image);
+      },
+    );
+
+    return completer.future;
+  }
+
   static Future<ui.Image?> _load(
     String archivePath,
     int pageIndex,
@@ -88,28 +117,36 @@ class CbzThumbnailService {
   ) async {
     return _runWithLimit(() async {
       try {
-        final data = await cbz_api.getCbzPage(
-          path: archivePath,
-          index: pageIndex,
-          maxWidth: maxWidth,
-        );
-
-        if (data.width <= 0 || data.height <= 0 || data.rgbaBytes.isEmpty) {
-          return null;
+        ui.Image? image;
+        try {
+          final raw = await cbz_api.getCbzPageRaw(
+            path: archivePath,
+            index: pageIndex,
+          );
+          if (raw.origWidth > 0 && raw.origHeight > 0 && raw.bytes.isNotEmpty) {
+            final targetW =
+                (maxWidth > 0 && raw.origWidth > maxWidth) ? maxWidth : null;
+            final codec = await ui.instantiateImageCodec(
+              raw.bytes,
+              targetWidth: targetW,
+            );
+            try {
+              final frame = await codec.getNextFrame();
+              image = frame.image;
+            } finally {
+              codec.dispose();
+            }
+          }
+        } catch (codecErr) {
+          debugPrint(
+            'CbzThumbnailService: native codec fallback for page $pageIndex: $codecErr',
+          );
+          image = await _decodeFallback(archivePath, pageIndex, maxWidth);
         }
 
-        final completer = Completer<ui.Image>();
-        ui.decodeImageFromPixels(
-          data.rgbaBytes,
-          data.width,
-          data.height,
-          ui.PixelFormat.rgba8888,
-          (image) {
-            completer.complete(image);
-          },
-        );
-
-        final image = await completer.future;
+        if (image == null) {
+          return null;
+        }
 
         // Save in LRU cache
         if (_cache.containsKey(key)) {

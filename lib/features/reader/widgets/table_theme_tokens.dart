@@ -48,7 +48,8 @@ class TableThemeTokens {
     required bool isEInk,
   }) {
     final ambiance = context.ambiance;
-    if (isEInk || ambiance.isEInk) {
+    final effectiveIsEInk = isEInk || ambiance.isEInk;
+    if (effectiveIsEInk && themeConfig.paperTexture == BookTextures.none) {
       return const TableThemeTokens(
         cardBackground: EInkTokens.paperSurface,
         headerBackground: EInkTokens.paperSecondary,
@@ -68,10 +69,12 @@ class TableThemeTokens {
       );
     }
 
-    final resolvedMotion = ambiance.motion.effectiveDuration(
-      context,
-      ambiance.motion.microDuration,
-    );
+    final resolvedMotion = effectiveIsEInk
+        ? Duration.zero
+        : ambiance.motion.effectiveDuration(
+            context,
+            ambiance.motion.microDuration,
+          );
 
     if (themeConfig.paperTexture != BookTextures.none) {
       final texture = BookTextures.getById(themeConfig.paperTexture);

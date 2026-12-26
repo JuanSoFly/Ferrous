@@ -25,6 +25,7 @@ class ReaderHostData {
   final int? pdfMaxResidentPages;
   final int? pdfMaxTextureDimension;
   final double? pdfMaxDpr;
+  final int? pdfMaxGpuBytes;
   final int? pdfPrefetchAhead;
   final int? pdfPrefetchBehind;
   final int? cbzMaxCacheSize;
@@ -40,6 +41,7 @@ class ReaderHostData {
     this.pdfMaxResidentPages,
     this.pdfMaxTextureDimension,
     this.pdfMaxDpr,
+    this.pdfMaxGpuBytes,
     this.pdfPrefetchAhead,
     this.pdfPrefetchBehind,
     this.cbzMaxCacheSize,
@@ -57,6 +59,7 @@ class ReaderHostData {
         pdfMaxResidentPages = null,
         pdfMaxTextureDimension = null,
         pdfMaxDpr = null,
+        pdfMaxGpuBytes = null,
         pdfPrefetchAhead = null,
         pdfPrefetchBehind = null,
         cbzMaxCacheSize = null,
@@ -72,6 +75,7 @@ class ReaderHostData {
         pdfMaxResidentPages = 4,
         pdfMaxTextureDimension = 1600,
         pdfMaxDpr = 2.0,
+        pdfMaxGpuBytes = 24 << 20,
         pdfPrefetchAhead = 1,
         pdfPrefetchBehind = 1,
         cbzMaxCacheSize = 8,
@@ -83,6 +87,7 @@ class ReaderHostData {
     this.pdfMaxResidentPages = 4,
     this.pdfMaxTextureDimension = 1600,
     this.pdfMaxDpr = 2.25,
+    this.pdfMaxGpuBytes = 24 << 20,
     this.pdfPrefetchAhead = 1,
     this.pdfPrefetchBehind = 1,
     this.cbzMaxCacheSize = 6,
@@ -105,6 +110,7 @@ class ReaderHostData {
     int? pdfMaxResidentPages,
     int? pdfMaxTextureDimension,
     double? pdfMaxDpr,
+    int? pdfMaxGpuBytes,
     int? pdfPrefetchAhead,
     int? pdfPrefetchBehind,
     int? cbzMaxCacheSize,
@@ -120,6 +126,7 @@ class ReaderHostData {
       pdfMaxResidentPages: pdfMaxResidentPages ?? this.pdfMaxResidentPages,
       pdfMaxTextureDimension: pdfMaxTextureDimension ?? this.pdfMaxTextureDimension,
       pdfMaxDpr: pdfMaxDpr ?? this.pdfMaxDpr,
+      pdfMaxGpuBytes: pdfMaxGpuBytes ?? this.pdfMaxGpuBytes,
       pdfPrefetchAhead: pdfPrefetchAhead ?? this.pdfPrefetchAhead,
       pdfPrefetchBehind: pdfPrefetchBehind ?? this.pdfPrefetchBehind,
       cbzMaxCacheSize: cbzMaxCacheSize ?? this.cbzMaxCacheSize,
@@ -140,6 +147,7 @@ class ReaderHostData {
         other.pdfMaxResidentPages == pdfMaxResidentPages &&
         other.pdfMaxTextureDimension == pdfMaxTextureDimension &&
         other.pdfMaxDpr == pdfMaxDpr &&
+        other.pdfMaxGpuBytes == pdfMaxGpuBytes &&
         other.pdfPrefetchAhead == pdfPrefetchAhead &&
         other.pdfPrefetchBehind == pdfPrefetchBehind &&
         other.cbzMaxCacheSize == cbzMaxCacheSize &&
@@ -157,6 +165,7 @@ class ReaderHostData {
         pdfMaxResidentPages,
         pdfMaxTextureDimension,
         pdfMaxDpr,
+        pdfMaxGpuBytes,
         pdfPrefetchAhead,
         pdfPrefetchBehind,
         cbzMaxCacheSize,
