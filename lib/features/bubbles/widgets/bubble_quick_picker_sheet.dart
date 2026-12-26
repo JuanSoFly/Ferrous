@@ -3,6 +3,9 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
 import 'package:ferrous/features/bubbles/controllers/bubble_session_controller.dart';
 import 'package:ferrous/features/bubbles/widgets/bubble_action_helper.dart';
@@ -20,19 +23,11 @@ class BubbleQuickPickerSheet extends StatefulWidget {
 
   /// Opens the quick library picker inside the nearest (nested) [Navigator].
   static Future<void> show(BuildContext context) {
-    AppTheme? currentTheme;
-    try {
-      currentTheme = context.read<AppTheme?>();
-    } catch (_) {}
-    final isEInk = currentTheme == AppTheme.eInk;
-
-    return showModalBottomSheet<void>(
+    return showAmbianceModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: false,
-      backgroundColor: Colors.transparent,
-      barrierColor:
-          isEInk ? const Color(0x401A1A18) : const Color(0x66000000),
+      wrapInFrame: false,
       builder: (_) => const BubbleQuickPickerSheet(),
     );
   }
@@ -133,8 +128,9 @@ class _BubbleQuickPickerSheetState extends State<BubbleQuickPickerSheet> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final currentTheme = context.watch<AppTheme?>();
-    final isEInk = currentTheme == AppTheme.eInk;
+    final ambiance = context.ambiance;
+    final isEInk = ambiance.isEInk;
+    final isConsole = ambiance.appTheme == AppTheme.console;
     final bookRepo = context.watch<BookRepository>();
     final session = context.watch<BubbleSessionController>();
     final media = MediaQuery.of(context);
@@ -144,18 +140,16 @@ class _BubbleQuickPickerSheetState extends State<BubbleQuickPickerSheet> {
     final openBookIds = session.slots.map((s) => s.bookId).toSet();
     final activeBookId = session.activeBookId;
 
-    final Color sheetBg =
-        isEInk ? EInkTokens.paperSurface : theme.colorScheme.surface;
     final Color primaryText =
         isEInk ? EInkTokens.carbonInk : theme.colorScheme.onSurface;
     final Color secondaryText =
         isEInk ? EInkTokens.secondaryInk : theme.colorScheme.onSurfaceVariant;
     final Color dividerColor = isEInk
         ? EInkTokens.hairlineInk
-        : theme.colorScheme.outlineVariant.withValues(alpha: 0.45);
+        : ambiance.surface.dividerColor;
     final Color searchFill = isEInk
         ? EInkTokens.paperSecondary
-        : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.55);
+        : ambiance.surface.secondarySurface;
 
     final double maxHeight = (media.size.height * 0.80).clamp(220.0, 560.0);
 
@@ -163,34 +157,11 @@ class _BubbleQuickPickerSheetState extends State<BubbleQuickPickerSheet> {
       padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
       child: ConstrainedBox(
         constraints: BoxConstraints(maxHeight: maxHeight),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: sheetBg,
-            borderRadius: isEInk
-                ? const BorderRadius.vertical(top: Radius.circular(2))
-                : const BorderRadius.vertical(top: Radius.circular(20)),
-            border: isEInk
-                ? const Border(
-                    top: BorderSide(color: EInkTokens.carbonInk, width: 1.5),
-                    left: BorderSide(color: EInkTokens.carbonInk, width: 1.5),
-                    right: BorderSide(color: EInkTokens.carbonInk, width: 1.5),
-                  )
-                : null,
-          ),
+        child: AmbianceSheetFrame(
+          showDragHandle: !isEInk,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              const SizedBox(height: 8),
-              // Subtle grabber handle
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: isEInk
-                      ? EInkTokens.hairlineInk
-                      : secondaryText.withValues(alpha: 0.3),
-                  borderRadius: BorderRadius.circular(isEInk ? 0 : 2),
-                ),
-                child: const SizedBox(width: 34, height: 3.5),
-              ),
               // Compact header
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 8, 6),
@@ -201,7 +172,7 @@ class _BubbleQuickPickerSheetState extends State<BubbleQuickPickerSheet> {
                         children: <Widget>[
                           Flexible(
                             child: Text(
-                              'Add to Bubbles',
+                              isConsole ? '// ADD TO BUBBLES' : 'Add to Bubbles',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.titleMedium?.copyWith(
@@ -211,36 +182,10 @@ class _BubbleQuickPickerSheetState extends State<BubbleQuickPickerSheet> {
                             ),
                           ),
                           const SizedBox(width: 8),
-                          DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: isEInk
-                                  ? EInkTokens.paperSecondary
-                                  : theme.colorScheme.primaryContainer,
-                              borderRadius:
-                                  BorderRadius.circular(isEInk ? 2 : 10),
-                              border: isEInk
-                                  ? Border.all(
-                                      color: EInkTokens.carbonInk,
-                                      width: 1,
-                                    )
-                                  : null,
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 2,
-                              ),
-                              child: Text(
-                                '${session.slotCount}/${session.settings.maxCount}',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: isEInk
-                                      ? EInkTokens.carbonInk
-                                      : theme.colorScheme.onPrimaryContainer,
-                                ),
-                              ),
-                            ),
+                          AmbianceBadge(
+                            label: '${session.slotCount}/${session.settings.maxCount}',
+                            isHighlighted: true,
+                            compact: true,
                           ),
                         ],
                       ),
@@ -305,30 +250,30 @@ class _BubbleQuickPickerSheetState extends State<BubbleQuickPickerSheet> {
                       vertical: 10,
                     ),
                     border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(isEInk ? 2 : 12),
-                      borderSide: isEInk
-                          ? const BorderSide(
-                              color: EInkTokens.carbonInk,
-                              width: 1.25,
-                            )
-                          : BorderSide.none,
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(isEInk ? 2 : 12),
-                      borderSide: isEInk
-                          ? const BorderSide(
-                              color: EInkTokens.carbonInk,
-                              width: 1.25,
-                            )
-                          : BorderSide.none,
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(isEInk ? 2 : 12),
+                      borderRadius: BorderRadius.circular(ambiance.radius.control),
                       borderSide: BorderSide(
                         color: isEInk
                             ? EInkTokens.carbonInk
-                            : theme.colorScheme.primary,
-                        width: 1.5,
+                            : ambiance.surface.borderColor,
+                        width: ambiance.surface.hairlineBorderWidth,
+                      ),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(ambiance.radius.control),
+                      borderSide: BorderSide(
+                        color: isEInk
+                            ? EInkTokens.carbonInk
+                            : ambiance.surface.borderColor,
+                        width: ambiance.surface.hairlineBorderWidth,
+                      ),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(ambiance.radius.control),
+                      borderSide: BorderSide(
+                        color: isEInk
+                            ? EInkTokens.carbonInk
+                            : ambiance.surface.activeBorderColor,
+                        width: ambiance.surface.structuralBorderWidth,
                       ),
                     ),
                   ),
@@ -479,38 +424,10 @@ class _QuickPickerBookTile extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             if (isOpen)
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: isEInk
-                      ? (isActive ? EInkTokens.carbonInk : EInkTokens.paperSecondary)
-                      : (isActive
-                          ? theme.colorScheme.primary
-                          : theme.colorScheme.secondaryContainer),
-                  borderRadius: BorderRadius.circular(isEInk ? 2 : 12),
-                  border: isEInk
-                      ? Border.all(color: EInkTokens.carbonInk, width: 1)
-                      : null,
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  child: Text(
-                    isActive ? 'Active' : 'Open',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: isEInk
-                          ? (isActive
-                              ? EInkTokens.paperSurface
-                              : EInkTokens.carbonInk)
-                          : (isActive
-                              ? theme.colorScheme.onPrimary
-                              : theme.colorScheme.onSecondaryContainer),
-                    ),
-                  ),
-                ),
+              AmbianceBadge(
+                label: isActive ? 'Active' : 'Open',
+                isHighlighted: isActive,
+                compact: true,
               )
             else
               Icon(

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/features/reader/controllers/chapter_search_controller.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 
@@ -51,21 +53,31 @@ class _ReaderFindBarState extends State<ReaderFindBar> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    bool isEInk = false;
+    AppTheme? currentTheme;
     try {
-      isEInk = context.select<AppTheme?, bool>((t) => t == AppTheme.eInk);
+      currentTheme = context.watch<AppTheme?>();
     } catch (_) {}
+    final contextAmbiance = context.ambiance;
+    final ambiance = (currentTheme != null && contextAmbiance.appTheme != currentTheme)
+        ? AppAmbianceTheme.forTheme(currentTheme)
+        : contextAmbiance;
+    final bool isEInk = ambiance.isEInk;
 
     final bgColor = isEInk
         ? EInkTokens.paperSurface
-        : theme.colorScheme.surface.withValues(alpha: 0.96);
+        : ambiance.preserveTrueBlackOled
+            ? Colors.black
+            : ambiance.surface.primarySurface.withValues(alpha: 0.97);
     final fgColor = isEInk ? EInkTokens.carbonInk : theme.colorScheme.onSurface;
     final mutedColor = isEInk
         ? EInkTokens.secondaryInk
         : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.72);
     final borderColor = isEInk
         ? EInkTokens.carbonInk
-        : theme.colorScheme.outlineVariant.withValues(alpha: 0.4);
+        : (ambiance.appTheme == AppTheme.console
+            ? ambiance.surface.activeBorderColor
+            : ambiance.surface.borderColor);
+    final double barRadius = ambiance.radius.control;
 
     return Positioned(
       top: 0,
@@ -75,18 +87,16 @@ class _ReaderFindBarState extends State<ReaderFindBar> {
         bottom: false,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          child: Material(
-            color: bgColor,
-            elevation: isEInk ? 0 : 4,
-            shadowColor: isEInk ? Colors.transparent : Colors.black26,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(isEInk ? 2 : 14),
-              side: BorderSide(
-                color: borderColor,
-                width: isEInk ? 2.0 : 1.0,
-              ),
-            ),
-            child: ListenableBuilder(
+          child: AmbianceSurfaceCard(
+            ambianceOverride: ambiance,
+            backgroundColor: bgColor,
+            borderColor: borderColor,
+            borderWidth: isEInk ? 2.0 : ambiance.surface.structuralBorderWidth,
+            dimensionRadius: barRadius,
+            showShadow: !isEInk,
+            child: Material(
+              type: MaterialType.transparency,
+              child: ListenableBuilder(
               listenable: widget.searchController,
               builder: (context, _) {
                 final sc = widget.searchController;
@@ -233,6 +243,7 @@ class _ReaderFindBarState extends State<ReaderFindBar> {
                   ),
                 );
               },
+            ),
             ),
           ),
         ),

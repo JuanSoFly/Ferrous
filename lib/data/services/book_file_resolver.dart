@@ -26,18 +26,25 @@ class BookFileResolver {
 
   // Static reference counting for active temporary files across all resolver instances
   static final Map<String, int> _activeRefs = {};
-  // Static reference counting for active media directories
+  // Static reference counting for active media directory keys (e.g. 'docx_<safeId>')
   static final Map<String, int> _activeMediaRefs = {};
+  // Static reference counting for normalized active media directory paths
+  static final Map<String, int> _activeMediaDirRefs = {};
 
   static String _normalize(String path) {
-    return path.replaceAll('\\', '/');
+    final slashNorm = path.replaceAll('\\', '/');
+    if (slashNorm.length > 1) {
+      return slashNorm.replaceFirst(RegExp(r'/+$'), '');
+    }
+    return slashNorm;
   }
 
-  /// Checks if a file path is currently in use by an active reader or task.
+  /// Checks if a file or media directory path is currently in use by an active reader or task.
   static bool isPathInUse(String path) {
     final key = _normalize(path);
-    final count = _activeRefs[key] ?? 0;
-    return count > 0;
+    if ((_activeRefs[key] ?? 0) > 0) return true;
+    if ((_activeMediaDirRefs[key] ?? 0) > 0) return true;
+    return false;
   }
 
   /// Checks if a media directory key is currently in use.
@@ -46,37 +53,68 @@ class BookFileResolver {
     return count > 0;
   }
 
-  /// Increments reference count for an active media directory key.
-  static void retainMedia(String key) {
+  /// Increments reference count for an active media directory key and optional [dir] path.
+  static void retainMedia(String key, {Directory? dir}) {
     _activeMediaRefs[key] = (_activeMediaRefs[key] ?? 0) + 1;
+    if (dir != null) {
+      final normDir = _normalize(dir.path);
+      _activeMediaDirRefs[normDir] = (_activeMediaDirRefs[normDir] ?? 0) + 1;
+    }
   }
 
   /// Decrements reference count for a media key, and deletes [dir] recursively
-  /// ONLY if the count drops to 0 and the directory is safe to delete.
+  /// ONLY if both the key and path reference counts drop to 0 and the directory is safe to delete.
   static Future<void> releaseMedia({
     required String key,
     required Directory dir,
   }) async {
-    final current = _activeMediaRefs[key] ?? 1;
-    final next = current - 1;
-    if (next <= 0) {
-      _activeMediaRefs.remove(key);
-      try {
-        if (await dir.exists()) {
-          final normDir = _normalize(dir.path);
-          // Strict safety guard: never delete user books directory or documents
-          if (normDir.contains('/files/books/') && !normDir.endsWith('_media')) {
-            debugPrint('Safety guard prevented deletion of non-media dir: $normDir');
-            return;
-          }
-          await dir.delete(recursive: true);
-        }
-      } catch (e) {
-        debugPrint('Failed to delete media dir ${dir.path}: $e');
+    final normDir = _normalize(dir.path);
+
+    final currentKeyCount = _activeMediaRefs[key];
+    int nextKeyCount = 0;
+    if (currentKeyCount != null) {
+      nextKeyCount = currentKeyCount - 1;
+      if (nextKeyCount <= 0) {
+        _activeMediaRefs.remove(key);
+      } else {
+        _activeMediaRefs[key] = nextKeyCount;
       }
-    } else {
-      _activeMediaRefs[key] = next;
     }
+
+    final currentDirCount = _activeMediaDirRefs[normDir];
+    int nextDirCount = 0;
+    if (currentDirCount != null) {
+      nextDirCount = currentDirCount - 1;
+      if (nextDirCount <= 0) {
+        _activeMediaDirRefs.remove(normDir);
+      } else {
+        _activeMediaDirRefs[normDir] = nextDirCount;
+      }
+    }
+
+    if (nextKeyCount > 0 || nextDirCount > 0) {
+      return;
+    }
+
+    try {
+      if (await dir.exists()) {
+        // Strict safety guard: never delete user books directory or documents
+        if (normDir.contains('/files/books/') && !normDir.endsWith('_media')) {
+          debugPrint('Safety guard prevented deletion of non-media dir: $normDir');
+          return;
+        }
+        await dir.delete(recursive: true);
+      }
+    } catch (e) {
+      debugPrint('Failed to delete media dir ${dir.path}: $e');
+    }
+  }
+
+  @visibleForTesting
+  static void clearActiveRefsForTesting() {
+    _activeRefs.clear();
+    _activeMediaRefs.clear();
+    _activeMediaDirRefs.clear();
   }
 
   /// Resolves the given book to a filesystem path.

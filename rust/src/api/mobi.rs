@@ -1,3 +1,4 @@
+use crate::archive_utils::path_to_file_uri;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -203,8 +204,18 @@ fn decode_mobi_text(bytes: &[u8], encoding: u32) -> String {
     }
 }
 
-// App-private media directory resolver to avoid Android Scoped Storage violations
-fn get_app_media_dir(book_path: &str) -> PathBuf {
+fn escape_html_attr(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#x27;")
+}
+
+// App-private media directory resolver using the caller-provided cache directory
+// (e.g. Dart's `getTemporaryDirectory()`, which works across Android multi-user
+// and work profiles) with an OS temp directory fallback.
+pub(crate) fn get_app_media_dir(book_path: &str, cache_dir: Option<&str>) -> PathBuf {
     let hash = format!(
         "{:x}",
         book_path
@@ -212,18 +223,14 @@ fn get_app_media_dir(book_path: &str) -> PathBuf {
             .fold(5381u64, |h, b| (h << 5).wrapping_add(h).wrapping_add(b as u64))
     );
 
-    // On Android, resolve /data/data/<pkg>/cache/mobi_media
-    if let Ok(cmdline) = fs::read_to_string("/proc/self/cmdline") {
-        let pkg = cmdline.trim_matches('\0').trim();
-        if !pkg.is_empty() && pkg.contains('.') {
-            let android_cache = PathBuf::from(format!("/data/data/{}/cache/mobi_media/{}", pkg, hash));
-            if fs::create_dir_all(&android_cache).is_ok() {
-                return android_cache;
-            }
+    if let Some(base_cache) = cache_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        let dir = PathBuf::from(base_cache).join("mobi_media").join(&hash);
+        if fs::create_dir_all(&dir).is_ok() {
+            return dir;
         }
     }
 
-    // Fallback on Desktop / other OS
+    // Fallback when no cache_dir is supplied (e.g. desktop or unit tests)
     let temp = std::env::temp_dir().join("ferrous_mobi_media").join(&hash);
     let _ = fs::create_dir_all(&temp);
     temp
@@ -361,7 +368,7 @@ pub fn get_mobi_author(path: String) -> Result<String> {
 }
 
 #[flutter_rust_bridge::frb]
-pub fn get_mobi_chapters(path: String) -> Result<Vec<MobiChapter>> {
+pub fn get_mobi_chapters(path: String, cache_dir: Option<String>) -> Result<Vec<MobiChapter>> {
     let data = fs::read(&path).context("Failed to read MOBI file")?;
     let pdb = PdbReader::new(&data).context("Invalid MOBI file")?;
     let (raw_bytes, encoding, first_image_index) = decompress_mobi_book(&data)?;
@@ -467,8 +474,10 @@ pub fn get_mobi_chapters(path: String) -> Result<Vec<MobiChapter>> {
     }
 
     // Extract embedded images to app-private cache directory and record extensions in-memory
-    let media_dir = get_app_media_dir(&path);
-    let media_dir_str = media_dir.to_string_lossy().replace('\\', "/");
+    let media_dir = get_app_media_dir(&path, cache_dir.as_deref());
+    let media_dir_uri = escape_html_attr(
+        path_to_file_uri(&media_dir.to_string_lossy()).trim_end_matches('/'),
+    );
     let mut extracted_image_exts: HashMap<usize, &'static str> = HashMap::new();
 
     let total_records = pdb.record_count();
@@ -506,7 +515,7 @@ pub fn get_mobi_chapters(path: String) -> Result<Vec<MobiChapter>> {
         }
     }
 
-    // Regex to normalize recindex="XXX" -> src="file://media_dir/image_X.ext" with closing quote
+    // Regex to normalize recindex="XXX" -> src="file:///.../image_X.ext" with closing quote
     let img_replace_re = IMG_REPLACE_RE.get_or_init(|| {
         Regex::new(r#"(?i)\brecindex\s*=\s*["']?([0-9]+)["']?"#)
             .expect("valid img_replace regex")
@@ -522,7 +531,7 @@ pub fn get_mobi_chapters(path: String) -> Result<Vec<MobiChapter>> {
                             .copied()
                             .unwrap_or("jpg");
                         let img_filename = format!("image_{}.{}", rec_idx, ext);
-                        return format!(r#"src="file://{}/{}""#, media_dir_str, img_filename);
+                        return format!(r#"src="{}/{}""#, media_dir_uri, img_filename);
                     }
                 }
                 caps.get(0).unwrap().as_str().to_string()

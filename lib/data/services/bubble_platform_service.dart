@@ -14,6 +14,10 @@ class BubbleHeadPayload {
   final bool isEInk;
   final int accentColor;
   final bool autoTuckEnabled;
+  final String? themeName;
+  final int? surfaceColor;
+  final int? borderColor;
+  final String? cornerStyle;
 
   const BubbleHeadPayload({
     required this.activeBookId,
@@ -24,6 +28,10 @@ class BubbleHeadPayload {
     this.isEInk = false,
     this.accentColor = 0xFFE0623A,
     this.autoTuckEnabled = true,
+    this.themeName,
+    this.surfaceColor,
+    this.borderColor,
+    this.cornerStyle,
   });
 
   Map<String, dynamic> toMap({bool? startExpanded}) {
@@ -36,6 +44,10 @@ class BubbleHeadPayload {
       'isEInk': isEInk,
       'accentColor': accentColor,
       'autoTuckEnabled': autoTuckEnabled,
+      if (themeName != null) 'themeName': themeName,
+      if (surfaceColor != null) 'surfaceColor': surfaceColor,
+      if (borderColor != null) 'borderColor': borderColor,
+      if (cornerStyle != null) 'cornerStyle': cornerStyle,
       if (startExpanded != null) 'startExpanded': startExpanded,
     };
   }
@@ -51,7 +63,11 @@ class BubbleHeadPayload {
         other.isTtsPlaying == isTtsPlaying &&
         other.isEInk == isEInk &&
         other.accentColor == accentColor &&
-        other.autoTuckEnabled == autoTuckEnabled;
+        other.autoTuckEnabled == autoTuckEnabled &&
+        other.themeName == themeName &&
+        other.surfaceColor == surfaceColor &&
+        other.borderColor == borderColor &&
+        other.cornerStyle == cornerStyle;
   }
 
   @override
@@ -64,6 +80,10 @@ class BubbleHeadPayload {
         isEInk,
         accentColor,
         autoTuckEnabled,
+        themeName,
+        surfaceColor,
+        borderColor,
+        cornerStyle,
       );
 }
 

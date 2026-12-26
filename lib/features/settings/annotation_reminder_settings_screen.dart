@@ -4,6 +4,9 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/constants/app_constants.dart';
 import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/data/services/annotation_reminder_platform_service.dart';
 import 'package:ferrous/data/services/bubble_platform_service.dart';
 import 'package:ferrous/features/annotations/controllers/annotation_reminder_controller.dart';
@@ -39,7 +42,6 @@ class _AnnotationReminderSettingsScreenState
 
   bool _permissionBlockedAfterAttempt = false;
   bool _pendingEnableAfterSettingsReturn = false;
-  bool _sendingTest = false;
 
   BubblePlatformService? _resolveBubblePlatform() {
     if (widget.bubblePlatform != null) return widget.bubblePlatform;
@@ -186,42 +188,6 @@ class _AnnotationReminderSettingsScreenState
     await controller.setReminderTimeOfDay(picked);
   }
 
-  Future<void> _handleSendTestNotification() async {
-    if (_sendingTest) return;
-    HapticFeedback.lightImpact();
-    final controller = context.read<AnnotationReminderController>();
-    setState(() {
-      _sendingTest = true;
-    });
-
-    try {
-      final result = await controller.sendTestNotification();
-      if (!mounted) return;
-      final message = result.sent
-          ? 'Test notification sent. Pull down the notification shade to read the full highlight.'
-          : switch (result.reason) {
-              'permission_denied' =>
-                'Notifications are currently blocked. Open Notification Settings to enable them.',
-              'no_annotations' =>
-                'Add at least one annotation to a book before sending a preview.',
-              _ => 'Unable to send test notification right now.',
-            };
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(message),
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-        ),
-      );
-    } finally {
-      if (mounted) {
-        setState(() {
-          _sendingTest = false;
-        });
-      }
-    }
-  }
-
   Future<void> _handleOpenAppInfo() async {
     HapticFeedback.lightImpact();
     await _resolveBubblePlatform()?.openAppDetailsSettings();
@@ -267,12 +233,6 @@ class _AnnotationReminderSettingsScreenState
             controller.enabled ||
             !_status.channelEnabled);
 
-    final canSendTest = isAndroid &&
-        !_sendingTest &&
-        !_loadingStatus &&
-        _status.isFullyAllowed &&
-        eligibleCount > 0;
-
     final showOemOrBatteryHint = isAndroid &&
         (_batteryInfo.hasStrictOemPopupRestrictions ||
             !_batteryInfo.isIgnoringBatteryOptimizations);
@@ -289,8 +249,9 @@ class _AnnotationReminderSettingsScreenState
       appBar: AppBar(
         title: const Text('Daily Annotation Reminder'),
       ),
-      body: SafeArea(
-        child: ListView(
+      body: AmbianceViewportBackdrop(
+        child: SafeArea(
+          child: ListView(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
           children: [
             _buildIntroAndStatusBanner(
@@ -362,19 +323,7 @@ class _AnnotationReminderSettingsScreenState
               ),
             ),
 
-            // 3. Preview / Test
-            const SizedBox(height: 24),
-            _buildSectionHeader(theme, 'Preview', isEInk: isEInk),
-            const SizedBox(height: 8),
-            _buildPreviewGroup(
-              theme: theme,
-              isEInk: isEInk,
-              isAndroid: isAndroid,
-              eligibleCount: eligibleCount,
-              canSendTest: canSendTest,
-            ),
-
-            // 4. OEM Battery Hint Card
+            // 3. OEM Battery Hint Card
             if (showOemOrBatteryHint) ...[
               const SizedBox(height: 16),
               _buildOemBatteryHintCard(theme, isEInk: isEInk),
@@ -382,6 +331,7 @@ class _AnnotationReminderSettingsScreenState
             const SizedBox(height: 24),
           ],
         ),
+      ),
       ),
     );
   }
@@ -654,133 +604,6 @@ class _AnnotationReminderSettingsScreenState
     );
   }
 
-  Widget _buildPreviewGroup({
-    required ThemeData theme,
-    required bool isEInk,
-    required bool isAndroid,
-    required int eligibleCount,
-    required bool canSendTest,
-  }) {
-    final helperText = !isAndroid
-        ? 'Notification previews are available on Android devices.'
-        : eligibleCount == 0
-            ? 'Add at least one annotation to preview a daily highlight notification.'
-            : !_status.isFullyAllowed
-                ? 'Allow notifications to preview an Annotation of the Day.'
-                : 'Posts an expandable highlight right now without changing your daily rotation or schedule.';
-
-    return _buildInsetGroup(
-      theme: theme,
-      isEInk: isEInk,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  _buildLeadingIcon(
-                    theme,
-                    Icons.send_outlined,
-                    isEInk: isEInk,
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Test Notification',
-                          style: TextStyle(
-                            fontWeight:
-                                isEInk ? FontWeight.w700 : FontWeight.w600,
-                            fontSize: 15,
-                            letterSpacing: -0.2,
-                            color: isEInk ? EInkTokens.carbonInk : null,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          helperText,
-                          style: TextStyle(
-                            color: isEInk
-                                ? EInkTokens.inactiveNavInk
-                                : theme.colorScheme.onSurfaceVariant
-                                    .withValues(alpha: 0.72),
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: _buildTestButton(
-                  theme: theme,
-                  isEInk: isEInk,
-                  enabled: canSendTest,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildTestButton({
-    required ThemeData theme,
-    required bool isEInk,
-    required bool enabled,
-  }) {
-    final onPressed = enabled ? _handleSendTestNotification : null;
-    final labelText = _sendingTest ? 'Sending…' : 'Send Test Notification';
-
-    if (isEInk) {
-      return OutlinedButton.icon(
-        onPressed: onPressed,
-        icon: Icon(
-          Icons.notifications_outlined,
-          size: 17,
-          color: enabled ? EInkTokens.paperSurface : EInkTokens.inactiveNavInk,
-        ),
-        label: Text(
-          labelText,
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w700,
-            color:
-                enabled ? EInkTokens.paperSurface : EInkTokens.inactiveNavInk,
-          ),
-        ),
-        style: OutlinedButton.styleFrom(
-          backgroundColor:
-              enabled ? EInkTokens.carbonInk : EInkTokens.paperSurface,
-          disabledBackgroundColor: EInkTokens.paperSurface,
-          side: BorderSide(
-            color: enabled ? EInkTokens.carbonInk : EInkTokens.hairlineInk,
-            width: 1.5,
-          ),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(2)),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        ),
-      );
-    }
-
-    return FilledButton.tonalIcon(
-      onPressed: onPressed,
-      icon: const Icon(Icons.notifications_outlined, size: 17),
-      label: Text(labelText),
-      style: FilledButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      ),
-    );
-  }
-
   Widget _buildOemBatteryHintCard(ThemeData theme, {required bool isEInk}) {
     final manufacturer = _batteryInfo.manufacturer.trim();
     final hasStrictOem = _batteryInfo.hasStrictOemPopupRestrictions;
@@ -951,30 +774,14 @@ class _AnnotationReminderSettingsScreenState
     required List<Widget> children,
     required bool isEInk,
   }) {
-    if (isEInk) {
-      return Material(
-        color: EInkTokens.paperSecondary,
-        clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(2),
-          side: const BorderSide(color: EInkTokens.carbonInk, width: 1),
-        ),
-        child: Column(children: children),
-      );
-    }
-
-    final borderColor = theme.brightness == Brightness.dark
-        ? Colors.white.withValues(alpha: 0.06)
-        : Colors.black.withValues(alpha: 0.04);
-
-    return Card(
-      elevation: 0,
-      margin: EdgeInsets.zero,
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        side: BorderSide(color: borderColor, width: 1),
-      ),
+    final ambiance = isEInk ? AppAmbianceTheme.eInk : context.ambiance;
+    return AmbianceSurfaceCard(
+      backgroundColor: isEInk
+          ? EInkTokens.paperSecondary
+          : ambiance.surface.primarySurface,
+      borderColor: isEInk ? EInkTokens.carbonInk : ambiance.surface.borderColor,
+      borderWidth: isEInk ? 1.0 : ambiance.surface.hairlineBorderWidth,
+      ambianceOverride: ambiance,
       child: Column(children: children),
     );
   }
@@ -1064,28 +871,10 @@ class _AnnotationReminderSettingsScreenState
           fontSize: 12,
         ),
       ),
-      trailing: Switch(
+      trailing: AmbianceSwitch(
         value: value,
         onChanged: enabled ? onChanged : null,
-        trackColor: isEInk
-            ? WidgetStateProperty.resolveWith((states) {
-                if (states.contains(WidgetState.selected)) {
-                  return EInkTokens.carbonInk;
-                }
-                return EInkTokens.paperSurface;
-              })
-            : null,
-        thumbColor: isEInk
-            ? WidgetStateProperty.resolveWith((states) {
-                if (states.contains(WidgetState.selected)) {
-                  return EInkTokens.paperSurface;
-                }
-                return EInkTokens.carbonInk;
-              })
-            : null,
-        trackOutlineColor: isEInk
-            ? const WidgetStatePropertyAll(EInkTokens.carbonInk)
-            : null,
+        semanticsLabel: title,
       ),
       onTap: enabled ? () => onChanged(!value) : null,
     );

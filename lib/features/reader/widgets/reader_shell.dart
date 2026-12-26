@@ -1,4 +1,5 @@
 ﻿import 'package:flutter/material.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 import 'package:ferrous/features/reader/controllers/reader_chrome_controller.dart';
 
 /// A shared shell widget that wraps reader content with chrome (UI overlays).
@@ -45,9 +46,18 @@ class ReaderShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ambiance = context.ambiance;
     return ListenableBuilder(
       listenable: chromeController,
       builder: (context, _) {
+        final show = chromeController.showChrome;
+        final effectiveDuration = ambiance.motion.effectiveDuration(
+          context,
+          show ? ambiance.motion.enterDuration : ambiance.motion.exitDuration,
+        );
+        final effectiveCurve =
+            show ? ambiance.motion.enterCurve : ambiance.motion.exitCurve;
+
         return GestureDetector(
           behavior: HitTestBehavior.translucent,
           onTapUp: (details) => _handleTapUp(context, details),
@@ -66,15 +76,15 @@ class ReaderShell extends StatelessWidget {
                 left: 0,
                 right: 0,
                 child: AnimatedSlide(
-                  offset: chromeController.showChrome
-                      ? Offset.zero
-                      : const Offset(0, -1),
-                  duration: animationDuration,
+                  offset: show ? Offset.zero : const Offset(0, -1),
+                  duration: effectiveDuration,
+                  curve: effectiveCurve,
                   child: AnimatedOpacity(
-                    opacity: chromeController.showChrome ? 1.0 : 0.0,
-                    duration: animationDuration,
+                    opacity: show ? 1.0 : 0.0,
+                    duration: effectiveDuration,
+                    curve: effectiveCurve,
                     child: IgnorePointer(
-                      ignoring: !chromeController.showChrome,
+                      ignoring: !show,
                       child: topBar,
                     ),
                   ),
@@ -88,15 +98,15 @@ class ReaderShell extends StatelessWidget {
                   left: 0,
                   right: 0,
                   child: AnimatedSlide(
-                    offset: chromeController.showChrome
-                        ? Offset.zero
-                        : const Offset(0, 1),
-                    duration: animationDuration,
+                    offset: show ? Offset.zero : const Offset(0, 1),
+                    duration: effectiveDuration,
+                    curve: effectiveCurve,
                     child: AnimatedOpacity(
-                      opacity: chromeController.showChrome ? 1.0 : 0.0,
-                      duration: animationDuration,
+                      opacity: show ? 1.0 : 0.0,
+                      duration: effectiveDuration,
+                      curve: effectiveCurve,
                       child: IgnorePointer(
-                        ignoring: !chromeController.showChrome,
+                        ignoring: !show,
                         child: bottomControls,
                       ),
                     ),

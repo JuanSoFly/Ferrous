@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/features/settings/app_themes.dart';
 
-/// Shared palette and contrast helpers for standard and E-Ink annotation colors.
+/// Shared palette and contrast helpers for standard, themed, and E-Ink annotation colors.
 class AnnotationColorPalette {
   static const List<int> standardColors = [
     0xFFFFF176, // Yellow
@@ -22,20 +24,70 @@ class AnnotationColorPalette {
   static const Color eInkLightInk = Color(0xFFEAE6DF);
   static const Color eInkBorderMuted = Color(0xFF9E9A90);
 
+  /// Returns the 5 curated highlight swatch ARGB ints for [theme].
+  static List<int> swatchesForTheme(AppTheme theme) {
+    return AppAmbianceTheme.forTheme(theme).highlights.annotationSwatches;
+  }
+
+  /// Resolves the canonical 0..4 swatch slot index for any [storedColor]
+  /// across `standardColors`, `eInkColors`, and all 8 theme palettes.
+  static int resolveSlotIndex(int storedColor) {
+    final stdIdx = standardColors.indexOf(storedColor);
+    if (stdIdx != -1) return stdIdx;
+    final eInkIdx = eInkColors.indexOf(storedColor);
+    if (eInkIdx != -1) return eInkIdx;
+    for (final appTheme in AppTheme.values) {
+      final idx = swatchesForTheme(appTheme).indexOf(storedColor);
+      if (idx != -1) return idx;
+    }
+    return 0;
+  }
+
+  /// Maps any stored annotation color cleanly into [theme]'s 5-swatch palette
+  /// so switching themes preserves highlight grouping without losing contrast.
+  static int resolveColorForTheme(AppTheme theme, int storedColor) {
+    final swatches = swatchesForTheme(theme);
+    if (swatches.contains(storedColor)) return storedColor;
+    final idx = resolveSlotIndex(storedColor).clamp(0, swatches.length - 1);
+    return swatches[idx];
+  }
+
+  /// High-contrast foreground ink color for text/icons rendered over [color]
+  /// under [theme].
+  static Color foregroundFor(AppTheme theme, int color) {
+    if (theme == AppTheme.eInk) {
+      return eInkForegroundFor(color);
+    }
+    return Color(color).computeLuminance() < 0.36
+        ? Colors.white
+        : const Color(0xFF141414);
+  }
+
+  /// Left accent bar color for an annotation card under [theme].
+  static Color leftBarFor(AppTheme theme, int color) {
+    if (theme == AppTheme.eInk) {
+      return eInkLeftBarFor(color);
+    }
+    return Color(resolveColorForTheme(theme, color));
+  }
+
+  /// Inline reader highlight background alpha tuned for [theme].
+  static double highlightFillAlphaFor(AppTheme theme) {
+    return AppAmbianceTheme.forTheme(theme).highlights.highlightFillAlpha;
+  }
+
   /// Maps any stored annotation color to its corresponding E-Ink swatch.
   static int resolveEInkColor(int storedColor) {
     if (eInkColors.contains(storedColor)) return storedColor;
-    final stdIdx = standardColors.indexOf(storedColor);
-    if (stdIdx != -1) return eInkColors[stdIdx];
-    return eInkColors.first;
+    final idx = resolveSlotIndex(storedColor);
+    return eInkColors[idx.clamp(0, eInkColors.length - 1)];
   }
 
   /// Maps any stored annotation color to its corresponding standard swatch.
   static int resolveStandardColor(int storedColor) {
     if (standardColors.contains(storedColor)) return storedColor;
-    final eInkIdx = eInkColors.indexOf(storedColor);
-    if (eInkIdx != -1) return standardColors[eInkIdx];
-    return standardColors.first;
+    final idx = resolveSlotIndex(storedColor);
+    return standardColors[idx.clamp(0, standardColors.length - 1)];
   }
 
   /// High-contrast text/icon color for a given E-Ink highlight background.

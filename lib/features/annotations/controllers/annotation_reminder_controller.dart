@@ -290,20 +290,6 @@ class AnnotationReminderController extends ChangeNotifier {
     }
   }
 
-  Future<AnnotationTestNotificationResult> sendTestNotification() async {
-    if (_disposed) {
-      return const AnnotationTestNotificationResult(
-        sent: false,
-        reason: 'disposed',
-      );
-    }
-    // Flush any pending debounced snapshot update so native has the latest list.
-    if (_debounceTimer != null) {
-      await syncNow();
-    }
-    return _platform.sendTestNotification();
-  }
-
   Future<void> consumePendingLaunchIfAny() async {
     if (_disposed) return;
     final request = await _platform.consumePendingAnnotationLaunch();

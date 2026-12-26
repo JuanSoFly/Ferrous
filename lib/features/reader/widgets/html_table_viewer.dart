@@ -357,7 +357,14 @@ class _HtmlTableViewerState extends State<HtmlTableViewer> {
   }
 }
 
-/// Opens [TableFullScreenViewer] respecting E-Ink instant motion and surface tokens.
+final Animatable<double> _tableFadeCurve = CurveTween(curve: Curves.easeOut);
+final Animatable<double> _tableScaleCurve = Tween<double>(
+  begin: 0.96,
+  end: 1.0,
+).chain(CurveTween(curve: Curves.easeOutCubic));
+
+/// Opens [TableFullScreenViewer] respecting E-Ink instant motion, OS reduced
+/// motion, and surface tokens without allocating undisposed [CurvedAnimation]s.
 Future<void> openTableFullScreenViewer({
   required BuildContext context,
   required TableThemeTokens tokens,
@@ -365,6 +372,8 @@ Future<void> openTableFullScreenViewer({
   String? title,
   double? naturalTableWidth,
 }) {
+  final disableMotion =
+      tokens.isEInk || MediaQuery.disableAnimationsOf(context);
   return showGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
@@ -372,7 +381,7 @@ Future<void> openTableFullScreenViewer({
     barrierColor: tokens.isEInk
         ? tokens.cardBackground.withValues(alpha: 0.96)
         : Colors.black.withValues(alpha: 0.72),
-    transitionDuration: tokens.isEInk ? Duration.zero : tokens.motionDuration,
+    transitionDuration: disableMotion ? Duration.zero : tokens.motionDuration,
     pageBuilder: (dialogContext, animation, secondaryAnimation) {
       return TableFullScreenViewer(
         tokens: tokens,
@@ -382,13 +391,11 @@ Future<void> openTableFullScreenViewer({
       );
     },
     transitionBuilder: (context, animation, secondaryAnimation, child) {
-      if (tokens.isEInk) return child;
+      if (disableMotion) return child;
       return FadeTransition(
-        opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
+        opacity: animation.drive(_tableFadeCurve),
         child: ScaleTransition(
-          scale: Tween<double>(begin: 0.96, end: 1.0).animate(
-            CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
-          ),
+          scale: animation.drive(_tableScaleCurve),
           child: child,
         ),
       );

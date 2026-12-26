@@ -56,10 +56,15 @@ class BubbleDismissView(context: Context) : View(context) {
 
     private var bookCount: Int = 1
     private var isEInk: Boolean = false
+    private var themeName: String? = null
+    private var themeSurfaceColor: Int? = null
+    private var themeBorderColor: Int? = null
+    private var cornerStyle: String? = null
     private var isHovered: Boolean = false
     private var currentCircleScale: Float = 1f
     private var scaleAnimator: ValueAnimator? = null
     private var visibilityAnimator: ValueAnimator? = null
+    private val targetRect = RectF()
 
     private val circleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -118,11 +123,28 @@ class BubbleDismissView(context: Context) : View(context) {
         }
     }
 
-    fun updateState(bookCount: Int, isEInk: Boolean) {
+    fun updateState(
+        bookCount: Int,
+        isEInk: Boolean,
+        themeName: String? = null,
+        surfaceColor: Int? = null,
+        borderColor: Int? = null,
+        cornerStyle: String? = null,
+    ) {
         val normalizedCount = bookCount.coerceAtLeast(1)
-        if (this.bookCount != normalizedCount || this.isEInk != isEInk) {
+        if (this.bookCount != normalizedCount ||
+            this.isEInk != isEInk ||
+            this.themeName != themeName ||
+            this.themeSurfaceColor != surfaceColor ||
+            this.themeBorderColor != borderColor ||
+            this.cornerStyle != cornerStyle
+        ) {
             this.bookCount = normalizedCount
             this.isEInk = isEInk
+            this.themeName = themeName
+            this.themeSurfaceColor = surfaceColor
+            this.themeBorderColor = borderColor
+            this.cornerStyle = cornerStyle
             invalidate()
         }
     }
@@ -251,20 +273,41 @@ class BubbleDismissView(context: Context) : View(context) {
         val cx = width / 2f
         val cy = getCircleCenterY()
         val radius = circleRadiusPx * currentCircleScale
+        val isConsole = themeName == "console"
+        val isSharp = isEInk || isConsole || cornerStyle == "sharp"
+        val customSurface = themeSurfaceColor
+        val customBorder = themeBorderColor
 
         if (isEInk) {
             circleFillPaint.color = if (isHovered) COLOR_EINK_INK else COLOR_EINK_PAPER
             circleStrokePaint.color = COLOR_EINK_INK
             crossPaint.color = if (isHovered) COLOR_EINK_PAPER else COLOR_EINK_INK
+        } else if (isConsole) {
+            circleFillPaint.color = if (isHovered) COLOR_HOVER_BG else Color.BLACK
+            circleStrokePaint.color = if (isHovered) Color.WHITE else (customBorder ?: 0xFF00FF41.toInt())
+            crossPaint.color = if (isHovered) Color.WHITE else 0xFF00FF41.toInt()
         } else {
-            circleFillPaint.color = if (isHovered) COLOR_HOVER_BG else COLOR_NORMAL_BG
-            circleStrokePaint.color = if (isHovered) Color.WHITE else COLOR_NORMAL_RING
-            crossPaint.color = Color.WHITE
+            val baseBg = customSurface?.let { (it and 0x00FFFFFF) or 0xE6000000.toInt() }
+                ?: COLOR_NORMAL_BG
+            val isLightSurface = customSurface != null &&
+                (Color.red(customSurface) * 299 + Color.green(customSurface) * 587 + Color.blue(customSurface) * 114) / 1000 > 150
+            circleFillPaint.color = if (isHovered) COLOR_HOVER_BG else baseBg
+            circleStrokePaint.color = if (isHovered) Color.WHITE else (customBorder ?: COLOR_NORMAL_RING)
+            crossPaint.color = if (isHovered) Color.WHITE else (if (isLightSurface) 0xFF1A1A18.toInt() else Color.WHITE)
         }
 
-        // Draw circular X target
-        canvas.drawCircle(cx, cy, radius, circleFillPaint)
-        canvas.drawCircle(cx, cy, radius - circleStrokePaint.strokeWidth / 2f, circleStrokePaint)
+        // Draw circular or sharp-square X target
+        if (isConsole) {
+            val corner = 4f * density
+            targetRect.set(cx - radius, cy - radius, cx + radius, cy + radius)
+            canvas.drawRoundRect(targetRect, corner, corner, circleFillPaint)
+            val strokeInset = circleStrokePaint.strokeWidth / 2f
+            targetRect.inset(strokeInset, strokeInset)
+            canvas.drawRoundRect(targetRect, corner, corner, circleStrokePaint)
+        } else {
+            canvas.drawCircle(cx, cy, radius, circleFillPaint)
+            canvas.drawCircle(cx, cy, radius - circleStrokePaint.strokeWidth / 2f, circleStrokePaint)
+        }
 
         val arm = 9.5f * density * currentCircleScale
         canvas.drawLine(cx - arm, cy - arm, cx + arm, cy + arm, crossPaint)
@@ -280,7 +323,7 @@ class BubbleDismissView(context: Context) : View(context) {
         val pillTop = cy + circleRadiusPx * HOVER_SCALE + labelTopGapPx
         val pillBottom = pillTop + textHeight + pillPadV * 2f
         val pillHalfW = textWidth / 2f + pillPadH
-        val pillCorner = if (isEInk) 2f * density else (pillBottom - pillTop) / 2f
+        val pillCorner = if (isSharp) 2f * density else (pillBottom - pillTop) / 2f
 
         labelPillRect.set(cx - pillHalfW, pillTop, cx + pillHalfW, pillBottom)
 
@@ -291,9 +334,13 @@ class BubbleDismissView(context: Context) : View(context) {
             canvas.drawRoundRect(labelPillRect, pillCorner, pillCorner, labelBgPaint)
             canvas.drawRoundRect(labelPillRect, pillCorner, pillCorner, labelStrokePaint)
         } else {
-            labelBgPaint.color = if (isHovered) COLOR_HOVER_BG else COLOR_LABEL_BG
-            labelTextPaint.color = Color.WHITE
+            labelBgPaint.color = if (isHovered) COLOR_HOVER_BG else circleFillPaint.color
+            labelStrokePaint.color = circleStrokePaint.color
+            labelTextPaint.color = crossPaint.color
             canvas.drawRoundRect(labelPillRect, pillCorner, pillCorner, labelBgPaint)
+            if (isConsole || customBorder != null) {
+                canvas.drawRoundRect(labelPillRect, pillCorner, pillCorner, labelStrokePaint)
+            }
         }
 
         val textBaseline = labelPillRect.centerY() - (fm.ascent + fm.descent) / 2f

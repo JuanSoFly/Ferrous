@@ -1,7 +1,7 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:provider/provider.dart';
-import 'package:ferrous/features/settings/app_themes.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 
 class MobiReaderBottomControls extends StatelessWidget {
   final int currentChapterIndex;
@@ -21,24 +21,28 @@ class MobiReaderBottomControls extends StatelessWidget {
   Widget build(BuildContext context) {
     if (totalChapters <= 1) return const SizedBox.shrink();
 
-    final currentTheme = context.watch<AppTheme>();
-    final isEInk = currentTheme == AppTheme.eInk;
+    final ambiance = context.ambiance;
+    final isEInk = ambiance.isEInk;
+    final Color barBg = isEInk
+        ? EInkTokens.paperSurface
+        : ambiance.preserveTrueBlackOled
+            ? Colors.black.withValues(alpha: 0.96)
+            : ambiance.surface.primarySurface.withValues(alpha: 0.96);
 
     return SafeArea(
       top: false,
       child: Material(
-        color: isEInk
-            ? const Color(0xFFEAE6DF)
-            : Theme.of(context).colorScheme.surface.withValues(alpha: 0.92),
+        color: barBg,
         elevation: 0,
         child: Container(
-          decoration: isEInk
-              ? const BoxDecoration(
-                  border: Border(
-                    top: BorderSide(color: Color(0xFF9E9A90), width: 1.0),
-                  ),
-                )
-              : null,
+          decoration: BoxDecoration(
+            border: Border(
+              top: BorderSide(
+                color: isEInk ? EInkTokens.hairlineInk : ambiance.surface.dividerColor,
+                width: isEInk ? 1.0 : ambiance.surface.hairlineBorderWidth,
+              ),
+            ),
+          ),
           padding: const EdgeInsets.symmetric(vertical: 6.0),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -46,7 +50,7 @@ class MobiReaderBottomControls extends StatelessWidget {
               IconButton(
                 icon: Icon(
                   Icons.chevron_left,
-                  color: isEInk ? const Color(0xFF1A1A18) : null,
+                  color: isEInk ? EInkTokens.carbonInk : null,
                 ),
                 onPressed: currentChapterIndex > 0
                     ? () => onLoadChapter(currentChapterIndex - 1)
@@ -54,7 +58,7 @@ class MobiReaderBottomControls extends StatelessWidget {
               ),
               InkWell(
                 onTap: onShowChapters,
-                borderRadius: BorderRadius.circular(isEInk ? 2 : 8),
+                borderRadius: BorderRadius.circular(ambiance.radius.control),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
                   child: Text(
@@ -63,7 +67,7 @@ class MobiReaderBottomControls extends StatelessWidget {
                         ? GoogleFonts.robotoSlab(
                             fontWeight: FontWeight.w700,
                             fontSize: 14,
-                            color: const Color(0xFF1A1A18),
+                            color: EInkTokens.carbonInk,
                           )
                         : Theme.of(context).textTheme.bodyMedium?.copyWith(
                             fontWeight: FontWeight.w600,
@@ -74,7 +78,7 @@ class MobiReaderBottomControls extends StatelessWidget {
               IconButton(
                 icon: Icon(
                   Icons.chevron_right,
-                  color: isEInk ? const Color(0xFF1A1A18) : null,
+                  color: isEInk ? EInkTokens.carbonInk : null,
                 ),
                 onPressed: currentChapterIndex < totalChapters - 1
                     ? () => onLoadChapter(currentChapterIndex + 1)

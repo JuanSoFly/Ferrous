@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_html/flutter_html.dart';
 import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 import 'package:ferrous/data/models/tts_highlight_style.dart';
 
 /// Centralized inline TagExtension builder for TTS word highlighting across
@@ -22,8 +23,10 @@ class TtsHighlightExtension {
     required TtsHighlightStyle highlightStyle,
     required Color primaryColor,
     required bool isEInk,
+    AppAmbianceTheme? ambiance,
   }) {
-    if (isEInk) {
+    final bool effectiveEInk = isEInk || (ambiance?.isEInk ?? false);
+    if (effectiveEInk) {
       switch (highlightStyle) {
         case TtsHighlightStyle.softPill:
           return baseStyle.copyWith(
@@ -46,29 +49,55 @@ class TtsHighlightExtension {
             decorationThickness: 2.0,
           );
       }
-    } else {
+    }
+
+    if (ambiance != null) {
+      final hl = ambiance.highlights;
       switch (highlightStyle) {
         case TtsHighlightStyle.softPill:
           return baseStyle.copyWith(
-            backgroundColor: primaryColor.withValues(alpha: 0.24),
-            color: primaryColor,
+            backgroundColor: hl.ttsSoftPillBg,
+            color: hl.ttsFg,
           );
         case TtsHighlightStyle.underline:
           return baseStyle.copyWith(
-            color: primaryColor,
+            color: hl.ttsFg,
             decoration: TextDecoration.underline,
             decorationColor: primaryColor,
             decorationThickness: 2.5,
           );
         case TtsHighlightStyle.classicClean:
           return baseStyle.copyWith(
-            backgroundColor: primaryColor.withValues(alpha: 0.16),
-            color: primaryColor,
+            backgroundColor: hl.ttsSoftPillBg.withValues(alpha: 0.65),
+            color: hl.ttsFg,
             decoration: TextDecoration.underline,
-            decorationColor: primaryColor.withValues(alpha: 0.6),
+            decorationColor: primaryColor.withValues(alpha: 0.72),
             decorationThickness: 1.5,
           );
       }
+    }
+
+    switch (highlightStyle) {
+      case TtsHighlightStyle.softPill:
+        return baseStyle.copyWith(
+          backgroundColor: primaryColor.withValues(alpha: 0.24),
+          color: primaryColor,
+        );
+      case TtsHighlightStyle.underline:
+        return baseStyle.copyWith(
+          color: primaryColor,
+          decoration: TextDecoration.underline,
+          decorationColor: primaryColor,
+          decorationThickness: 2.5,
+        );
+      case TtsHighlightStyle.classicClean:
+        return baseStyle.copyWith(
+          backgroundColor: primaryColor.withValues(alpha: 0.16),
+          color: primaryColor,
+          decoration: TextDecoration.underline,
+          decorationColor: primaryColor.withValues(alpha: 0.6),
+          decorationThickness: 1.5,
+        );
     }
   }
 
@@ -79,6 +108,7 @@ class TtsHighlightExtension {
     required TtsHighlightStyle highlightStyle,
     required Color primaryColor,
     required bool isEInk,
+    AppAmbianceTheme? ambiance,
   }) {
     bool keyAttached = false;
 
@@ -93,6 +123,7 @@ class TtsHighlightExtension {
           highlightStyle: highlightStyle,
           primaryColor: primaryColor,
           isEInk: isEInk,
+          ambiance: ambiance,
         );
 
         InlineSpan applyHighlightStyles(InlineSpan span) {

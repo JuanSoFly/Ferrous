@@ -27,7 +27,9 @@ import 'package:ferrous/features/reader/tts_highlight_extension.dart';
 import 'package:ferrous/data/models/tts_highlight_mode.dart';
 import 'package:ferrous/data/models/tts_highlight_style.dart';
 import 'package:ferrous/core/utils/css_rule_resolver.dart';
+import 'package:ferrous/core/utils/local_file_uri_resolver.dart';
 import 'package:ferrous/core/utils/paged_layout_contract.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 
 class MobiContentViewer extends StatefulWidget {
@@ -451,7 +453,10 @@ class _MobiContentViewerState extends State<MobiContentViewer> {
       return const SizedBox.shrink();
     }
 
-    final imageProvider = _resolveImageProvider(src);
+    final imageProvider = _resolveImageProvider(
+      src,
+      allowedMediaDir: widget.chapterController.mediaCacheDirectory,
+    );
     if (imageProvider == null) {
       if (alt != null && alt.isNotEmpty) {
         return Text(alt, style: const TextStyle(fontStyle: FontStyle.italic));
@@ -493,7 +498,10 @@ class _MobiContentViewerState extends State<MobiContentViewer> {
     );
   }
 
-  static ImageProvider? _resolveImageProvider(String source) {
+  static ImageProvider? _resolveImageProvider(
+    String source, {
+    Directory? allowedMediaDir,
+  }) {
     final trimmed = source.trim();
     if (trimmed.isEmpty) return null;
 
@@ -512,27 +520,28 @@ class _MobiContentViewerState extends State<MobiContentViewer> {
     }
 
     if (trimmed.startsWith('file://')) {
-      try {
-        final uri = Uri.parse(trimmed);
-        final file = File(uri.toFilePath());
-        if (file.existsSync()) {
-          return FileImage(file);
-        }
-        final fallback = File(trimmed.substring(7));
-        if (fallback.existsSync()) {
-          return FileImage(fallback);
-        }
-      } catch (_) {
-        final fallback = File(trimmed.replaceFirst('file://', ''));
-        if (fallback.existsSync()) {
-          return FileImage(fallback);
-        }
+      if (allowedMediaDir == null) return null;
+      final file = LocalFileUriResolver.resolveExistingFile(
+        trimmed,
+        allowedRootDir: allowedMediaDir,
+      );
+      if (file != null) {
+        return FileImage(file);
       }
+      return null;
     }
 
-    final directFile = File(trimmed);
-    if (directFile.isAbsolute && directFile.existsSync()) {
-      return FileImage(directFile);
+    if (allowedMediaDir != null) {
+      final directFile = File(trimmed);
+      if (directFile.isAbsolute) {
+        final confined = LocalFileUriResolver.resolveExistingFile(
+          directFile.uri.toString(),
+          allowedRootDir: allowedMediaDir,
+        );
+        if (confined != null) {
+          return FileImage(confined);
+        }
+      }
     }
 
     if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
@@ -556,7 +565,11 @@ class _MobiContentViewerState extends State<MobiContentViewer> {
     try {
       currentTheme = context.watch<AppTheme?>();
     } catch (_) {}
-    final isEInk = currentTheme == AppTheme.eInk;
+    final contextAmbiance = context.ambiance;
+    final ambiance = (currentTheme != null && contextAmbiance.appTheme != currentTheme)
+        ? AppAmbianceTheme.forTheme(currentTheme)
+        : contextAmbiance;
+    final isEInk = ambiance.isEInk;
     final fontData = ReaderFontHelper.resolveFont(
       themeConfig.fontFamily,
       themeConfig.fontWeight,
@@ -589,6 +602,7 @@ class _MobiContentViewerState extends State<MobiContentViewer> {
         highlightStyle: highlightStyle,
         primaryColor: Theme.of(context).colorScheme.primary,
         isEInk: isEInk,
+        ambiance: ambiance,
       );
     }
 
@@ -599,13 +613,17 @@ class _MobiContentViewerState extends State<MobiContentViewer> {
         final id = ctx.attributes['data-id'] ?? '';
         final colorVal =
             int.tryParse(ctx.attributes['data-color'] ?? '') ?? 0xFFFFF176;
-        final resolvedVal = isEInk
-            ? AnnotationColorPalette.resolveEInkColor(colorVal)
-            : AnnotationColorPalette.resolveStandardColor(colorVal);
+        final resolvedVal = AnnotationColorPalette.resolveColorForTheme(
+          ambiance.appTheme,
+          colorVal,
+        );
         final color = Color(resolvedVal);
+        final fillAlpha = AnnotationColorPalette.highlightFillAlphaFor(
+          ambiance.appTheme,
+        );
         final style = ctx.style?.generateTextStyle() ?? const TextStyle();
         final hStyle = style.copyWith(
-          backgroundColor: isEInk ? color : color.withValues(alpha: 0.35),
+          backgroundColor: isEInk ? color : color.withValues(alpha: fillAlpha),
           color: isEInk
               ? AnnotationColorPalette.eInkForegroundFor(resolvedVal)
               : null,
@@ -652,12 +670,14 @@ class _MobiContentViewerState extends State<MobiContentViewer> {
       isPaged: widget.pageSlice != null,
       primaryColor: primaryColor,
       isEInk: isEInk,
+      ambiance: ambiance,
     );
     final fullViewSearchExtension = SearchHighlightExtension.build(
       searchController: widget.searchController,
       isPaged: true,
       primaryColor: primaryColor,
       isEInk: isEInk,
+      ambiance: ambiance,
     );
 
     return [
@@ -710,6 +730,7 @@ class _MobiContentViewerState extends State<MobiContentViewer> {
               highlightStyle: highlightStyle,
               primaryColor: primaryColor,
               isEInk: isEInk,
+              ambiance: ambiance,
             ),
             resolveSearchHighlightStyle: (baseStyle, {required isActive}) =>
                 SearchHighlightExtension.resolveStyle(
@@ -717,6 +738,7 @@ class _MobiContentViewerState extends State<MobiContentViewer> {
               isActive: isActive,
               primaryColor: primaryColor,
               isEInk: isEInk,
+              ambiance: ambiance,
             ),
           );
         },

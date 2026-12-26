@@ -15,6 +15,8 @@ import 'package:ferrous/features/reader/cbz_reader.dart';
 import 'package:ferrous/features/reader/docx_reader.dart';
 import 'package:ferrous/features/reader/mobi_reader.dart';
 import 'package:ferrous/features/reader/txt_reader.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 
 /// Reader builder function type.
@@ -288,7 +290,12 @@ class _DraggablePeekingOverlayState extends State<_DraggablePeekingOverlay> {
     try {
       currentTheme = context.watch<AppTheme?>();
     } catch (_) {}
-    final isEInk = currentTheme == AppTheme.eInk;
+    final contextAmbiance = context.ambiance;
+    final ambiance = (currentTheme != null && contextAmbiance.appTheme != currentTheme)
+        ? AppAmbianceTheme.forTheme(currentTheme)
+        : contextAmbiance;
+    final isEInk = ambiance.isEInk;
+    final isSharp = isEInk || ambiance.appTheme == AppTheme.console;
     final padding = MediaQuery.paddingOf(context);
 
     return LayoutBuilder(
@@ -298,14 +305,17 @@ class _DraggablePeekingOverlayState extends State<_DraggablePeekingOverlay> {
             : null;
 
         final bgColor = isEInk
-            ? const Color(0xFFEAE6DF)
-            : theme.colorScheme.inverseSurface.withValues(alpha: 0.94);
+            ? EInkTokens.paperSurface
+            : ambiance.surface.primarySurface.withValues(alpha: 0.96);
         final fgColor = isEInk
-            ? const Color(0xFF1A1A18)
-            : theme.colorScheme.onInverseSurface;
+            ? EInkTokens.carbonInk
+            : theme.colorScheme.onSurface;
         final actionColor = isEInk
-            ? const Color(0xFF1A1A18)
-            : theme.colorScheme.inversePrimary;
+            ? EInkTokens.carbonInk
+            : theme.colorScheme.primary;
+        final borderColor = isEInk
+            ? EInkTokens.carbonInk
+            : ambiance.surface.activeBorderColor;
 
         final label = widget.jump.savedSectionIndex == widget.jump.targetChapterIndex
             ? 'Peeking'
@@ -333,21 +343,26 @@ class _DraggablePeekingOverlayState extends State<_DraggablePeekingOverlay> {
           },
           child: _isCollapsed
               ? Material(
-                  elevation: isEInk ? 0 : 4,
+                  elevation: isEInk || ambiance.shadows.popupShadow == null ? 0 : 4,
                   color: bgColor,
-                  shape: isEInk
+                  shape: isSharp
                       ? RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(4),
-                          side: const BorderSide(
-                            color: Color(0xFF1A1A18),
-                            width: 1.5,
+                          borderRadius: BorderRadius.circular(ambiance.radius.control),
+                          side: BorderSide(
+                            color: borderColor,
+                            width: ambiance.surface.structuralBorderWidth,
                           ),
                         )
-                      : const CircleBorder(),
+                      : CircleBorder(
+                          side: BorderSide(
+                            color: borderColor,
+                            width: ambiance.surface.structuralBorderWidth,
+                          ),
+                        ),
                   child: InkWell(
-                    customBorder: isEInk
+                    customBorder: isSharp
                         ? RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(4),
+                            borderRadius: BorderRadius.circular(ambiance.radius.control),
                           )
                         : const CircleBorder(),
                     onTap: () => _toggleCollapsed(constraints, padding),
@@ -366,16 +381,14 @@ class _DraggablePeekingOverlayState extends State<_DraggablePeekingOverlay> {
                   ),
                 )
               : Material(
-                  elevation: isEInk ? 0 : 4,
+                  elevation: isEInk || ambiance.shadows.popupShadow == null ? 0 : 4,
                   color: bgColor,
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(isEInk ? 4 : 20),
-                    side: isEInk
-                        ? const BorderSide(
-                            color: Color(0xFF1A1A18),
-                            width: 1.5,
-                          )
-                        : BorderSide.none,
+                    borderRadius: BorderRadius.circular(ambiance.radius.pill),
+                    side: BorderSide(
+                      color: borderColor,
+                      width: ambiance.surface.structuralBorderWidth,
+                    ),
                   ),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(

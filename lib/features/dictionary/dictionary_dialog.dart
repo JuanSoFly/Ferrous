@@ -1,5 +1,8 @@
 ﻿import 'package:flutter/material.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/models/word_definition.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/data/repositories/dictionary_repository.dart';
 
 class DictionaryDialog extends StatefulWidget {
@@ -44,9 +47,14 @@ class _DictionaryDialogState extends State<DictionaryDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return Dialog(
+    final theme = Theme.of(context);
+    final ambiance = context.ambiance;
+    final isEInk = ambiance.isEInk;
+
+    return AmbianceDialogFrame(
+      maxWidth: 400,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 400, maxHeight: 500),
+        constraints: const BoxConstraints(maxHeight: 500),
         child: Padding(
           padding: const EdgeInsets.all(16.0),
           child: Column(
@@ -58,19 +66,27 @@ class _DictionaryDialogState extends State<DictionaryDialog> {
                   Expanded(
                     child: Text(
                       widget.word,
-                      style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
+                      style: (theme.textTheme.headlineSmall ?? const TextStyle())
+                          .copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: isEInk
+                            ? EInkTokens.carbonInk
+                            : theme.colorScheme.onSurface,
+                      ),
                     ),
                   ),
                   IconButton(
                     icon: const Icon(Icons.close),
+                    color: isEInk
+                        ? EInkTokens.carbonInk
+                        : theme.colorScheme.onSurface,
                     onPressed: () => Navigator.pop(context),
                   ),
                 ],
               ),
-              const Divider(),
-              Expanded(child: _buildContent()),
+              const AmbianceDivider(),
+              const SizedBox(height: 8),
+              Flexible(child: _buildContent()),
             ],
           ),
         ),
@@ -165,7 +181,7 @@ class _DictionaryDialogState extends State<DictionaryDialog> {
 }
 
 Future<void> showDictionaryDialog(BuildContext context, String word) async {
-  await showDialog(
+  await showAmbianceDialog<void>(
     context: context,
     builder: (context) => DictionaryDialog(word: word),
   );

@@ -148,7 +148,8 @@ abstract class RustLibApi extends BaseApi {
 
   Future<String> crateApiMobiGetMobiAuthor({required String path});
 
-  Future<List<MobiChapter>> crateApiMobiGetMobiChapters({required String path});
+  Future<List<MobiChapter>> crateApiMobiGetMobiChapters(
+      {required String path, String? cacheDir});
 
   Future<String> crateApiMobiGetMobiContent({required String path});
 
@@ -183,7 +184,8 @@ abstract class RustLibApi extends BaseApi {
   Future<TextHighlightData> crateApiTtsTextPrecomputeTextHighlights(
       {required String text});
 
-  Future<String> crateApiDocxReadDocxToHtml({required String path});
+  Future<String> crateApiDocxReadDocxToHtml(
+      {required String path, String? mediaDir});
 
   Future<List<TxtChapter>> crateApiTxtReadTxt({required String path});
 
@@ -745,11 +747,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   @override
   Future<List<MobiChapter>> crateApiMobiGetMobiChapters(
-      {required String path}) {
+      {required String path, String? cacheDir}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_String(path, serializer);
+        sse_encode_opt_String(cacheDir, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
             funcId: 20, port: port_);
       },
@@ -758,7 +761,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeErrorData: sse_decode_AnyhowException,
       ),
       constMeta: kCrateApiMobiGetMobiChaptersConstMeta,
-      argValues: [path],
+      argValues: [path, cacheDir],
       apiImpl: this,
     ));
   }
@@ -766,7 +769,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiMobiGetMobiChaptersConstMeta =>
       const TaskConstMeta(
         debugName: "get_mobi_chapters",
-        argNames: ["path"],
+        argNames: ["path", "cacheDir"],
       );
 
   @override
@@ -1096,11 +1099,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<String> crateApiDocxReadDocxToHtml({required String path}) {
+  Future<String> crateApiDocxReadDocxToHtml(
+      {required String path, String? mediaDir}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_String(path, serializer);
+        sse_encode_opt_String(mediaDir, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
             funcId: 34, port: port_);
       },
@@ -1109,14 +1114,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeErrorData: sse_decode_AnyhowException,
       ),
       constMeta: kCrateApiDocxReadDocxToHtmlConstMeta,
-      argValues: [path],
+      argValues: [path, mediaDir],
       apiImpl: this,
     ));
   }
 
   TaskConstMeta get kCrateApiDocxReadDocxToHtmlConstMeta => const TaskConstMeta(
         debugName: "read_docx_to_html",
-        argNames: ["path"],
+        argNames: ["path", "mediaDir"],
       );
 
   @override

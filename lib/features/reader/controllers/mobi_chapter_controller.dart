@@ -128,6 +128,11 @@ class MobiChapterController extends ChangeNotifier {
   List<bool> _parsedChapterFlags = const [];
   final Set<int> _inFlightChapterParses = {};
   int _backgroundParseEpoch = 0;
+  Directory? _retainedMediaDir;
+  String? _retainedMediaKey;
+  bool _isExtractingMedia = false;
+  bool _pendingCleanupAfterExtraction = false;
+  bool _isDisposed = false;
 
   List<String> _allChapterContents = const [];
   List<String> _allChapterPlainTexts = const [];
@@ -196,6 +201,7 @@ class MobiChapterController extends ChangeNotifier {
   double _lastScrollPosition;
 
   // Getters
+  Directory? get mediaCacheDirectory => _retainedMediaDir;
   List<MobiChapterInfo>? get chapters => _chapters;
   List<String> get allChapterContents => _allChapterContents;
   List<String> get allChapterPlainTexts => _allChapterPlainTexts;
@@ -359,17 +365,67 @@ class MobiChapterController extends ChangeNotifier {
     unawaited(loadMobi());
   }
 
+  /// Resolves the MOBI media cache directory mirroring Rust `get_app_media_dir`,
+  /// ensuring `mediaCacheDirectory` matches the extracted path even when a legacy
+  /// `<systemTemp>/ferrous_mobi_media/<hash>` folder exists.
+  @visibleForTesting
+  static Future<Directory?> resolveMobiMediaDirectory(
+    String bookPath, {
+    String? cacheDir,
+  }) async {
+    final trimmedCacheDir = cacheDir?.trim();
+    if (trimmedCacheDir != null && trimmedCacheDir.isNotEmpty) {
+      final mobiMediaHash = AppCacheService.mobiHash(bookPath);
+      return Directory('$trimmedCacheDir/mobi_media/$mobiMediaHash');
+    }
+    return AppCacheService.getMobiMediaDirForPath(bookPath);
+  }
+
   Future<void> loadMobi() async {
     await measureAsync('mobi_load_document', () async {
       try {
         final resolver = BookFileResolver();
         final resolved = await resolver.resolve(book);
         _resolvedFile = resolved;
+        if (_isDisposed) {
+          _releaseResolvedAndMedia();
+          return;
+        }
         final mobiMediaHash = AppCacheService.mobiHash(resolved.path);
-        BookFileResolver.retainMedia('mobi_$mobiMediaHash');
-        
-        // Fetch chapters from Rust backend
-        final rustChapters = await rust_mobi.getMobiChapters(path: resolved.path);
+        String? cacheDir;
+        try {
+          final tempDir = await getTemporaryDirectory();
+          cacheDir = tempDir.path;
+        } catch (_) {}
+        final mediaDir = await resolveMobiMediaDirectory(
+          resolved.path,
+          cacheDir: cacheDir,
+        );
+        _retainedMediaKey = 'mobi_$mobiMediaHash';
+        _retainedMediaDir = mediaDir;
+        BookFileResolver.retainMedia(_retainedMediaKey!, dir: mediaDir);
+
+        if (_isDisposed) {
+          _releaseResolvedAndMedia();
+          return;
+        }
+
+        // Fetch chapters from Rust backend using platform temp cache directory
+        _isExtractingMedia = true;
+        final List<rust_mobi.MobiChapter> rustChapters;
+        try {
+          rustChapters = await rust_mobi.getMobiChapters(
+            path: resolved.path,
+            cacheDir: cacheDir,
+          );
+        } finally {
+          _isExtractingMedia = false;
+          if (_pendingCleanupAfterExtraction || _isDisposed) {
+            _pendingCleanupAfterExtraction = false;
+            _releaseResolvedAndMedia();
+          }
+        }
+        if (_isDisposed) return;
 
         // Defer metadata healing to post-frame background (avoids 2 blocking full-file reads before Frame 1)
         if (book.author == 'Unknown Author' || book.title.isEmpty) {
@@ -400,7 +456,9 @@ class MobiChapterController extends ChangeNotifier {
               await covers_api.extractCover(bookPath: resolved.path, savePath: coverPath);
               if (await File(coverPath).exists()) {
                 await repository.updateCoverPath(book.id, coverPath);
-                notifyListeners();
+                if (!_isDisposed) {
+                  notifyListeners();
+                }
               }
             } catch (_) {}
           }());
@@ -480,6 +538,10 @@ class MobiChapterController extends ChangeNotifier {
         _scheduleBackgroundMobiParsing(safeIndex);
       } catch (e, stack) {
         DiagnosticLogger.instance.logError('MOBI', e, stack);
+        if (_isDisposed) {
+          _releaseResolvedAndMedia();
+          return;
+        }
         _error = e.toString();
         _isLoading = false;
         notifyListeners();
@@ -531,6 +593,7 @@ class MobiChapterController extends ChangeNotifier {
   }
 
   Future<void> ensureChapterParsed(int index) async {
+    if (_isDisposed) return;
     final total = _rawChapterHtmls.length;
     if (index < 0 || index >= total) return;
     if (isChapterParsed(index) || _inFlightChapterParses.contains(index)) return;
@@ -551,6 +614,7 @@ class MobiChapterController extends ChangeNotifier {
           computeSentences: index == _currentChapterIndex,
         ),
       );
+      if (_isDisposed) return;
       final artifact = parsedMap[index];
       if (artifact != null) {
         _applyParsedMobiChapter(index, artifact);
@@ -1940,25 +2004,33 @@ class MobiChapterController extends ChangeNotifier {
     });
   }
 
-  void cleanup() {
-    _backgroundParseEpoch++;
-    final resolved = _resolvedFile;
-    if (resolved != null) {
-      _resolvedFile = null;
-      unawaited(BookFileResolver().release(resolved));
-      unawaited(() async {
-        try {
-          final mobiMediaHash = AppCacheService.mobiHash(resolved.path);
-          final mediaDir = await AppCacheService.getMobiMediaDirForPath(resolved.path);
-          if (mediaDir != null) {
-            await BookFileResolver.releaseMedia(
-              key: 'mobi_$mobiMediaHash',
-              dir: mediaDir,
-            );
-          }
-        } catch (_) {}
-      }());
+  void _releaseResolvedAndMedia() {
+    if (_isExtractingMedia) {
+      _pendingCleanupAfterExtraction = true;
+      return;
     }
+    final resolved = _resolvedFile;
+    final mediaDir = _retainedMediaDir;
+    final mediaKey = _retainedMediaKey;
+    _resolvedFile = null;
+    _retainedMediaDir = null;
+    _retainedMediaKey = null;
+
+    if (resolved != null) {
+      unawaited(BookFileResolver().release(resolved));
+    }
+    if (mediaDir != null && mediaKey != null) {
+      unawaited(BookFileResolver.releaseMedia(
+        key: mediaKey,
+        dir: mediaDir,
+      ));
+    }
+  }
+
+  void cleanup() {
+    _isDisposed = true;
+    _backgroundParseEpoch++;
+    _releaseResolvedAndMedia();
     if (!_scrollController.hasClients) {
       _scrollController.dispose();
     }

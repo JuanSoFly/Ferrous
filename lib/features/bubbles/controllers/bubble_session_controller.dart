@@ -116,6 +116,10 @@ class BubbleSessionController extends ChangeNotifier {
   bool _wasLaunchedFromMainApp = false;
   bool _isEInk = false;
   int _accentColorArgb = _defaultAccentArgb;
+  String? _themeName;
+  int? _surfaceColorArgb;
+  int? _borderColorArgb;
+  String? _cornerStyle;
   bool _lastSyncedTtsForegroundActive = false;
   bool _lastSyncedTtsPlaying = false;
   String _lastSyncedTtsTitle = '';
@@ -352,14 +356,34 @@ class BubbleSessionController extends ChangeNotifier {
     _syncTtsForegroundToNative(force: true);
   }
 
-  /// Updates the current [AppTheme] and accent color so the native collapsed
-  /// bubble head matches E-Ink and theme accents immediately.
-  void updateAppTheme(AppTheme appTheme, Color accentColor) {
+  /// Updates the current [AppTheme], accent color, and optional theme ambiance
+  /// tokens so the native collapsed bubble head matches every theme immediately.
+  void updateAppTheme(
+    AppTheme appTheme,
+    Color accentColor, {
+    Color? surfaceColor,
+    Color? borderColor,
+    String? cornerStyle,
+  }) {
     final nextEInk = appTheme == AppTheme.eInk;
     final nextAccent = accentColor.toARGB32();
-    if (_isEInk == nextEInk && _accentColorArgb == nextAccent) return;
+    final nextThemeName = appTheme.name;
+    final nextSurface = surfaceColor?.toARGB32();
+    final nextBorder = borderColor?.toARGB32();
+    if (_isEInk == nextEInk &&
+        _accentColorArgb == nextAccent &&
+        _themeName == nextThemeName &&
+        _surfaceColorArgb == nextSurface &&
+        _borderColorArgb == nextBorder &&
+        _cornerStyle == cornerStyle) {
+      return;
+    }
     _isEInk = nextEInk;
     _accentColorArgb = nextAccent;
+    _themeName = nextThemeName;
+    _surfaceColorArgb = nextSurface;
+    _borderColorArgb = nextBorder;
+    _cornerStyle = cornerStyle;
     if (hasActiveOrSuspendedSession) {
       unawaited(_pushHeadUpdateToNative());
     }
@@ -1265,6 +1289,10 @@ class BubbleSessionController extends ChangeNotifier {
       isEInk: _isEInk,
       accentColor: _accentColorArgb,
       autoTuckEnabled: _settings.autoTuck,
+      themeName: _themeName,
+      surfaceColor: _surfaceColorArgb,
+      borderColor: _borderColorArgb,
+      cornerStyle: _cornerStyle,
     );
   }
 

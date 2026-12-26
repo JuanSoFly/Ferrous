@@ -1,6 +1,7 @@
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:ferrous/core/theme/ambiance_page_transitions.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 
 enum AppTheme {
   ferrous,
@@ -13,40 +14,38 @@ enum AppTheme {
   eInk,
 }
 
-class _InstantPageTransitionsBuilder extends PageTransitionsBuilder {
-  const _InstantPageTransitionsBuilder();
-
-  @override
-  Widget buildTransitions<T>(
-    PageRoute<T> route,
-    BuildContext context,
-    Animation<double> animation,
-    Animation<double> secondaryAnimation,
-    Widget child,
-  ) {
-    return child;
-  }
-}
-
 class AppThemes {
-  static const PageTransitionsTheme _eInkPageTransitionsTheme = PageTransitionsTheme(
-    builders: {
-      TargetPlatform.android: _InstantPageTransitionsBuilder(),
-      TargetPlatform.iOS: _InstantPageTransitionsBuilder(),
-      TargetPlatform.macOS: _InstantPageTransitionsBuilder(),
-      TargetPlatform.windows: _InstantPageTransitionsBuilder(),
-      TargetPlatform.linux: _InstantPageTransitionsBuilder(),
-    },
+  static final PageTransitionsTheme _ferrousTransitions =
+      buildPlatformPageTransitionsTheme(
+    const FerrousForgePageTransitionsBuilder(),
   );
-
-  static const PageTransitionsTheme _pageTransitionsTheme = PageTransitionsTheme(
-    builders: {
-      TargetPlatform.android: CupertinoPageTransitionsBuilder(),
-      TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-      TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
-      TargetPlatform.windows: CupertinoPageTransitionsBuilder(),
-      TargetPlatform.linux: CupertinoPageTransitionsBuilder(),
-    },
+  static final PageTransitionsTheme _consoleTransitions =
+      buildPlatformPageTransitionsTheme(
+    const ConsoleTerminalPageTransitionsBuilder(),
+  );
+  static final PageTransitionsTheme _sepiaTransitions =
+      buildPlatformPageTransitionsTheme(
+    const SepiaFolioPageTransitionsBuilder(),
+  );
+  static final PageTransitionsTheme _lightTransitions =
+      buildPlatformPageTransitionsTheme(
+    const LightSwissPageTransitionsBuilder(),
+  );
+  static final PageTransitionsTheme _oledTransitions =
+      buildPlatformPageTransitionsTheme(
+    const OledDriftPageTransitionsBuilder(),
+  );
+  static final PageTransitionsTheme _matchaTransitions =
+      buildPlatformPageTransitionsTheme(
+    const MatchaBloomPageTransitionsBuilder(),
+  );
+  static final PageTransitionsTheme _nordTransitions =
+      buildPlatformPageTransitionsTheme(
+    const NordGlidePageTransitionsBuilder(),
+  );
+  static final PageTransitionsTheme _eInkPageTransitionsTheme =
+      buildPlatformPageTransitionsTheme(
+    const InstantEInkPageTransitionsBuilder(),
   );
 
   static final Map<AppTheme, ThemeData> themeData = {
@@ -99,8 +98,8 @@ class AppThemes {
       elevation: 0,
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
-        side: const BorderSide(color: Color(0xFF2B2824), width: 1),
-        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: Color(0xFF3A3530), width: 1.25),
+        borderRadius: BorderRadius.circular(12),
       ),
     ),
     navigationBarTheme: NavigationBarThemeData(
@@ -151,7 +150,8 @@ class AppThemes {
         borderSide: const BorderSide(color: Color(0xFFE0623A), width: 1.5),
       ),
     ),
-    pageTransitionsTheme: _pageTransitionsTheme,
+    extensions: const <ThemeExtension<dynamic>>[AppAmbianceTheme.ferrous],
+    pageTransitionsTheme: _ferrousTransitions,
   );
 
   // 2. Console - Cyberpunk/Hacker theme, Neon Green, Tech details
@@ -185,8 +185,8 @@ class AppThemes {
       elevation: 0,
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
-        side: const BorderSide(color: Color(0xFF00FF41), width: 1),
-        borderRadius: BorderRadius.circular(8),
+        side: const BorderSide(color: Color(0xFF008F11), width: 1.25),
+        borderRadius: BorderRadius.circular(2),
       ),
     ),
     navigationBarTheme: NavigationBarThemeData(
@@ -201,11 +201,11 @@ class AppThemes {
       }),
     ),
     bottomSheetTheme: const BottomSheetThemeData(
-      backgroundColor: Color(0xFF0D0208),
+      backgroundColor: Color(0xFF060606),
       elevation: 0,
       shape: RoundedRectangleBorder(
-        side: BorderSide(color: Color(0xFF00FF41), width: 1),
-        borderRadius: BorderRadius.vertical(top: Radius.circular(12)),
+        side: BorderSide(color: Color(0xFF00FF41), width: 1.25),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(2)),
       ),
     ),
     tabBarTheme: const TabBarThemeData(
@@ -226,11 +226,12 @@ class AppThemes {
         borderSide: const BorderSide(color: Color(0xFF008F11), width: 1),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(2),
         borderSide: const BorderSide(color: Color(0xFF00FF41), width: 1.5),
       ),
     ),
-    pageTransitionsTheme: _pageTransitionsTheme,
+    extensions: const <ThemeExtension<dynamic>>[AppAmbianceTheme.console],
+    pageTransitionsTheme: _consoleTransitions,
   );
 
   // 3. Sepia - Soft Warm Paper, Comfortable Serif
@@ -268,8 +269,8 @@ class AppThemes {
       elevation: 0,
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
-        side: const BorderSide(color: Color(0xFFDFD4B7), width: 1),
-        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: Color(0xFFC9B996), width: 1.0),
+        borderRadius: BorderRadius.circular(8),
       ),
     ),
     navigationBarTheme: NavigationBarThemeData(
@@ -316,11 +317,12 @@ class AppThemes {
         borderSide: const BorderSide(color: Color(0xFFDFD4B7), width: 1),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(8),
         borderSide: const BorderSide(color: Color(0xFF5D4037), width: 1.5),
       ),
     ),
-    pageTransitionsTheme: _pageTransitionsTheme,
+    extensions: const <ThemeExtension<dynamic>>[AppAmbianceTheme.sepia],
+    pageTransitionsTheme: _sepiaTransitions,
   );
 
   // 4. Light - Crisp Minimalist Light, Cool Blue accents
@@ -360,8 +362,8 @@ class AppThemes {
       elevation: 0,
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
-        side: const BorderSide(color: Color(0xFFE2E7ED), width: 1),
-        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: Color(0xFFD8E0E8), width: 1),
+        borderRadius: BorderRadius.circular(12),
       ),
     ),
     navigationBarTheme: NavigationBarThemeData(
@@ -408,11 +410,12 @@ class AppThemes {
         borderSide: const BorderSide(color: Color(0xFFE2E7ED), width: 1),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(10),
         borderSide: const BorderSide(color: Color(0xFF2B5C8F), width: 1.5),
       ),
     ),
-    pageTransitionsTheme: _pageTransitionsTheme,
+    extensions: const <ThemeExtension<dynamic>>[AppAmbianceTheme.light],
+    pageTransitionsTheme: _lightTransitions,
   );
 
   // 5. OLED Midnight - Pure 0-nit black, Starlight Silver, Celestial Blue
@@ -453,12 +456,12 @@ class AppThemes {
       titleTextStyle: TextStyle(color: Color(0xFFD8DCE3), fontSize: 20, fontWeight: FontWeight.bold),
     ),
     cardTheme: CardThemeData(
-      color: const Color(0xFF121214),
+      color: const Color(0xFF08080A),
       elevation: 0,
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
-        side: const BorderSide(color: Color(0xFF24242A), width: 1),
-        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: Color(0xFF2A2D38), width: 0.85),
+        borderRadius: BorderRadius.circular(18),
       ),
     ),
     navigationBarTheme: NavigationBarThemeData(
@@ -505,11 +508,12 @@ class AppThemes {
         borderSide: const BorderSide(color: Color(0xFF24242A), width: 1),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: Color(0xFF4C9AFF), width: 1.5),
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: Color(0xFF4C9AFF), width: 1.25),
       ),
     ),
-    pageTransitionsTheme: _pageTransitionsTheme,
+    extensions: const <ThemeExtension<dynamic>>[AppAmbianceTheme.oledMidnight],
+    pageTransitionsTheme: _oledTransitions,
   );
 
   // 6. Matcha - Botanical Sage Paper, Deep Forest Moss, Restorative Daytime Reading
@@ -554,8 +558,8 @@ class AppThemes {
       elevation: 0,
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
-        side: const BorderSide(color: Color(0xFFCBD8C5), width: 1),
-        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: Color(0xFFC4D3BD), width: 1),
+        borderRadius: BorderRadius.circular(18),
       ),
     ),
     navigationBarTheme: NavigationBarThemeData(
@@ -602,11 +606,12 @@ class AppThemes {
         borderSide: const BorderSide(color: Color(0xFFCBD8C5), width: 1),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(14),
         borderSide: const BorderSide(color: Color(0xFF2D5A43), width: 1.5),
       ),
     ),
-    pageTransitionsTheme: _pageTransitionsTheme,
+    extensions: const <ThemeExtension<dynamic>>[AppAmbianceTheme.matcha],
+    pageTransitionsTheme: _matchaTransitions,
   );
 
   // 7. Nord Arctic - Polar Night Slates, Snow Storm White, Frostbite Cyan
@@ -652,7 +657,7 @@ class AppThemes {
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
         side: const BorderSide(color: Color(0xFF434C5E), width: 1),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(12),
       ),
     ),
     navigationBarTheme: NavigationBarThemeData(
@@ -699,11 +704,12 @@ class AppThemes {
         borderSide: const BorderSide(color: Color(0xFF434C5E), width: 1),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(10),
         borderSide: const BorderSide(color: Color(0xFF88C0D0), width: 1.5),
       ),
     ),
-    pageTransitionsTheme: _pageTransitionsTheme,
+    extensions: const <ThemeExtension<dynamic>>[AppAmbianceTheme.nord],
+    pageTransitionsTheme: _nordTransitions,
   );
 
   // 8. E-Ink Paper - Distraction-free Physical Paper Greyscale, Carbon Typography (Kindle Carta 1300)
@@ -801,6 +807,7 @@ class AppThemes {
         borderSide: BorderSide(color: Color(0xFF1A1A18), width: 1.5),
       ),
     ),
+    extensions: const <ThemeExtension<dynamic>>[AppAmbianceTheme.eInk],
     pageTransitionsTheme: _eInkPageTransitionsTheme,
   );
 }

@@ -1,13 +1,13 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:provider/provider.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/features/reader/models/reader_host_context.dart';
-import 'package:ferrous/features/settings/app_themes.dart';
 import '../controllers/pdf_page_controller.dart';
 import '../controllers/pdf_tts_controller.dart';
 import '../controllers/reader_chrome_controller.dart';
-import 'kindle_popup_menu.dart';
 
 class PdfReaderTopBar extends StatelessWidget {
   final Book book;
@@ -30,8 +30,8 @@ class PdfReaderTopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final currentTheme = context.watch<AppTheme>();
-    final isEInk = currentTheme == AppTheme.eInk;
+    final ambiance = context.ambiance;
+    final isEInk = ambiance.isEInk;
     final hostData = ReaderHostContext.of(context);
     final isBubble = hostData.isBubble;
     final onMinimizeToBubble = hostData.isFullScreen ? hostData.onMinimizeToBubble : null;
@@ -46,14 +46,18 @@ class PdfReaderTopBar extends StatelessWidget {
         ? '$chapterTitle • $pageProgress'
         : pageProgress;
 
+    final Color barBg = isEInk
+        ? EInkTokens.paperSurface
+        : ambiance.preserveTrueBlackOled
+            ? Colors.black.withValues(alpha: 0.96)
+            : ambiance.surface.primarySurface.withValues(alpha: 0.96);
+
     return Positioned(
       top: 0,
       left: 0,
       right: 0,
       child: Material(
-        color: isEInk
-            ? const Color(0xFFEAE6DF)
-            : theme.colorScheme.surface.withValues(alpha: 0.94),
+        color: barBg,
         elevation: 0,
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -168,22 +172,20 @@ class PdfReaderTopBar extends StatelessWidget {
                           Icons.more_horiz,
                           size: 22,
                           color: isEInk
-                              ? const Color(0xFF1A1A18)
+                              ? EInkTokens.carbonInk
                               : ((ttsController.showTtsControls || chromeController.isLocked)
                                   ? theme.colorScheme.primary
                                   : theme.colorScheme.onSurface),
                         ),
                         tooltip: 'More options',
-                        constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                        constraints: const BoxConstraints(minWidth: 220, minHeight: 44),
                         position: PopupMenuPosition.under,
-                        shape: isEInk
-                            ? const KindlePopupShape()
-                            : RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(16),
-                              ),
-                        color: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.surfaceContainer,
+                        shape: AmbiancePopupShape.fromAmbiance(ambiance),
+                        color: isEInk
+                            ? EInkTokens.paperSurface
+                            : ambiance.surface.primarySurface,
                         surfaceTintColor: Colors.transparent,
-                        elevation: isEInk ? 0 : 4,
+                        elevation: isEInk || ambiance.shadows.popupShadow == null ? 0 : 4,
                         onSelected: (value) {
                           HapticFeedback.lightImpact();
                           switch (value) {
@@ -201,101 +203,38 @@ class PdfReaderTopBar extends StatelessWidget {
                               break;
                           }
                         },
-                        itemBuilder: (BuildContext context) => isEInk
-                            ? <PopupMenuEntry<String>>[
-                                const PopupMenuItem<String>(
-                                  value: 'reading_mode',
-                                  padding: EdgeInsets.zero,
-                                  height: 42,
-                                  child: KindlePopupItem(
-                                    icon: Icons.view_carousel,
-                                    label: 'Reading Mode',
-                                  ),
-                                ),
-                                const KindlePopupDivider(),
-                                PopupMenuItem<String>(
-                                  value: 'tts',
-                                  padding: EdgeInsets.zero,
-                                  height: 42,
-                                  child: KindlePopupItem(
-                                    icon: ttsController.showTtsControls ? Icons.volume_off : Icons.volume_up,
-                                    label: ttsController.showTtsControls ? 'Stop Listening' : 'Listen (Text-to-Speech)',
-                                    isHighlighted: ttsController.showTtsControls,
-                                  ),
-                                ),
-                                PopupMenuItem<String>(
-                                  value: 'lock',
-                                  padding: EdgeInsets.zero,
-                                  height: 42,
-                                  child: KindlePopupItem(
-                                    icon: chromeController.isLocked ? Icons.lock_open : Icons.lock_outline,
-                                    label: chromeController.isLocked ? 'Unlock Controls' : 'Lock Reader',
-                                    isHighlighted: chromeController.isLocked,
-                                  ),
-                                ),
-                              ]
-                            : <PopupMenuEntry<String>>[
-                                PopupMenuItem<String>(
-                                  value: 'reading_mode',
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(Icons.view_carousel, size: 20, color: theme.colorScheme.onSurface),
-                                      const SizedBox(width: 12),
-                                      Text(
-                                        'Reading Mode',
-                                        style: theme.textTheme.bodyMedium?.copyWith(
-                                          color: theme.colorScheme.onSurface,
-                                          fontWeight: FontWeight.w500,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const PopupMenuDivider(height: 1),
-                                PopupMenuItem<String>(
-                                  value: 'tts',
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        ttsController.showTtsControls ? Icons.volume_off : Icons.volume_up,
-                                        size: 20,
-                                        color: ttsController.showTtsControls ? theme.colorScheme.primary : theme.colorScheme.onSurface,
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Text(
-                                        ttsController.showTtsControls ? 'Stop Listening' : 'Listen (Text-to-Speech)',
-                                        style: theme.textTheme.bodyMedium?.copyWith(
-                                          color: ttsController.showTtsControls ? theme.colorScheme.primary : theme.colorScheme.onSurface,
-                                          fontWeight: FontWeight.w500,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                PopupMenuItem<String>(
-                                  value: 'lock',
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        chromeController.isLocked ? Icons.lock_open : Icons.lock_outline,
-                                        size: 20,
-                                        color: chromeController.isLocked ? theme.colorScheme.primary : theme.colorScheme.onSurface,
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Text(
-                                        chromeController.isLocked ? 'Unlock Controls' : 'Lock Reader',
-                                        style: theme.textTheme.bodyMedium?.copyWith(
-                                          color: chromeController.isLocked ? theme.colorScheme.primary : theme.colorScheme.onSurface,
-                                          fontWeight: FontWeight.w500,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
+                        itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+                          const PopupMenuItem<String>(
+                            value: 'reading_mode',
+                            padding: EdgeInsets.zero,
+                            height: 42,
+                            child: AmbiancePopupItem(
+                              icon: Icons.view_carousel,
+                              label: 'Reading Mode',
+                            ),
+                          ),
+                          const AmbiancePopupDivider(),
+                          PopupMenuItem<String>(
+                            value: 'tts',
+                            padding: EdgeInsets.zero,
+                            height: 42,
+                            child: AmbiancePopupItem(
+                              icon: ttsController.showTtsControls ? Icons.volume_off : Icons.volume_up,
+                              label: ttsController.showTtsControls ? 'Stop Listening' : 'Listen (Text-to-Speech)',
+                              isHighlighted: ttsController.showTtsControls,
+                            ),
+                          ),
+                          PopupMenuItem<String>(
+                            value: 'lock',
+                            padding: EdgeInsets.zero,
+                            height: 42,
+                            child: AmbiancePopupItem(
+                              icon: chromeController.isLocked ? Icons.lock_open : Icons.lock_outline,
+                              label: chromeController.isLocked ? 'Unlock Controls' : 'Lock Reader',
+                              isHighlighted: chromeController.isLocked,
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -303,11 +242,9 @@ class PdfReaderTopBar extends StatelessWidget {
               ),
             ),
             Divider(
-              height: isEInk ? 1.5 : 0.5,
-              thickness: isEInk ? 1.5 : 0.5,
-              color: isEInk
-                  ? const Color(0xFF1A1A18)
-                  : theme.colorScheme.outlineVariant.withValues(alpha: 0.25),
+              height: isEInk ? 1.5 : ambiance.surface.hairlineBorderWidth,
+              thickness: isEInk ? 1.5 : ambiance.surface.hairlineBorderWidth,
+              color: isEInk ? EInkTokens.carbonInk : ambiance.surface.dividerColor,
             ),
           ],
         ),

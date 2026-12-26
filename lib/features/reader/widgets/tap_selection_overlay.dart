@@ -1,6 +1,8 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 
 class TapSelectionOverlay extends StatelessWidget {
@@ -28,12 +30,17 @@ class TapSelectionOverlay extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
     AppTheme? currentTheme;
     try {
       currentTheme = context.watch<AppTheme?>();
     } catch (_) {}
-    final isEInk = currentTheme == AppTheme.eInk;
+    final contextAmbiance = context.ambiance;
+    final ambiance = (currentTheme != null && contextAmbiance.appTheme != currentTheme)
+        ? AppAmbianceTheme.forTheme(currentTheme)
+        : contextAmbiance;
+    final isEInk = ambiance.isEInk;
+    final disableMotion = ambiance.motion.shouldDisableMotion(context);
+    final bool isSharp = isEInk || ambiance.appTheme == AppTheme.console;
 
     final mediaQuery = MediaQuery.of(context);
     final screenSize = mediaQuery.size;
@@ -66,11 +73,14 @@ class TapSelectionOverlay extends StatelessWidget {
                 behavior: HitTestBehavior.opaque,
                 onTap: () {}, // Prevent taps on the card from triggering backdrop dismiss
                 child: TweenAnimationBuilder<double>(
-                  tween: Tween(begin: isEInk ? 1.0 : 0.0, end: 1.0),
-                  duration: isEInk ? Duration.zero : const Duration(milliseconds: 180),
-                  curve: Curves.easeOutCubic,
+                  tween: Tween(begin: disableMotion ? 1.0 : 0.0, end: 1.0),
+                  duration: ambiance.motion.effectiveDuration(
+                    context,
+                    ambiance.motion.microDuration,
+                  ),
+                  curve: ambiance.motion.enterCurve,
                   builder: (context, animVal, child) {
-                    if (isEInk) return child!;
+                    if (disableMotion) return child!;
                     return Transform.scale(
                       scale: 0.88 + 0.12 * animVal,
                       alignment: placeBelow ? Alignment.topCenter : Alignment.bottomCenter,
@@ -88,36 +98,18 @@ class TapSelectionOverlay extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                       decoration: BoxDecoration(
                         color: isEInk
-                            ? const Color(0xFFEAE6DF)
-                            : colorScheme.surfaceContainerHighest.withValues(alpha: 0.96),
-                        borderRadius: BorderRadius.circular(isEInk ? 2 : 16),
+                            ? EInkTokens.paperSurface
+                            : ambiance.surface.primarySurface.withValues(alpha: 0.97),
+                        borderRadius: BorderRadius.circular(ambiance.radius.card),
                         border: Border.all(
                           color: isEInk
-                              ? const Color(0xFF1A1A18)
-                              : colorScheme.outlineVariant.withValues(alpha: 0.45),
-                          width: isEInk ? 1.5 : 1.0,
+                              ? EInkTokens.carbonInk
+                              : (ambiance.appTheme == AppTheme.console
+                                  ? ambiance.surface.activeBorderColor
+                                  : ambiance.surface.borderColor),
+                          width: isEInk ? 1.5 : ambiance.surface.structuralBorderWidth,
                         ),
-                        boxShadow: isEInk
-                            ? const [
-                                BoxShadow(
-                                  color: Color(0xFF1A1A18),
-                                  offset: Offset(3, 3),
-                                  blurRadius: 0,
-                                ),
-                              ]
-                            : [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.12),
-                                  blurRadius: 18,
-                                  offset: const Offset(0, 6),
-                                  spreadRadius: -2,
-                                ),
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: isDark ? 0.20 : 0.06),
-                                  blurRadius: 6,
-                                  offset: const Offset(0, 2),
-                                ),
-                              ],
+                        boxShadow: ambiance.shadows.popupShadow,
                       ),
                       child: Row(
                         children: [
@@ -127,16 +119,23 @@ class TapSelectionOverlay extends StatelessWidget {
                             height: 30,
                             decoration: BoxDecoration(
                               color: isEInk
-                                  ? const Color(0xFFE0DCD3)
+                                  ? EInkTokens.paperSecondary
                                   : colorScheme.primary.withValues(alpha: 0.14),
-                              borderRadius: isEInk ? BorderRadius.circular(2) : null,
-                              shape: isEInk ? BoxShape.rectangle : BoxShape.circle,
-                              border: isEInk ? Border.all(color: const Color(0xFF1A1A18), width: 1.0) : null,
+                              borderRadius: isSharp ? BorderRadius.circular(2) : null,
+                              shape: isSharp ? BoxShape.rectangle : BoxShape.circle,
+                              border: isSharp
+                                  ? Border.all(
+                                      color: isEInk
+                                          ? EInkTokens.carbonInk
+                                          : ambiance.surface.borderColor,
+                                      width: 1.0,
+                                    )
+                                  : null,
                             ),
                             child: Icon(
                               Icons.volume_up_rounded,
                               size: 16,
-                              color: isEInk ? const Color(0xFF1A1A18) : colorScheme.primary,
+                              color: isEInk ? EInkTokens.carbonInk : colorScheme.primary,
                             ),
                           ),
                           const SizedBox(width: 8),

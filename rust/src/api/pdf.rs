@@ -1,14 +1,13 @@
-use anyhow::{anyhow, Context, Result};
-use pdfium_render::prelude::*;
 use crate::timed;
-use std::collections::HashMap;
+use anyhow::{anyhow, Context, Result};
+use lru::LruCache;
+use pdfium_render::prelude::*;
 use std::fs::File;
 use std::io::Read;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::mem::ManuallyDrop;
 use std::num::NonZeroUsize;
-use lru::LruCache;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub static GLOBAL_RENDER_EPOCH: AtomicU64 = AtomicU64::new(0);
 pub static ACTIVE_VISUAL_RENDERS: AtomicUsize = AtomicUsize::new(0);
@@ -70,21 +69,57 @@ pub struct PdfPageRenderResult {
     pub bottom_right_rgb: u32,
 }
 
-static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
-static PDFIUM_PATH: OnceLock<String> = OnceLock::new();
-static DOCUMENT_RENDER_EPOCHS: OnceLock<Mutex<HashMap<String, Arc<AtomicU64>>>> = OnceLock::new();
+pub(crate) static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
+static PDFIUM_INIT_LOCK: Mutex<()> = Mutex::new(());
+static PDFIUM_PATH: Mutex<Option<String>> = Mutex::new(None);
+static DOCUMENT_RENDER_EPOCHS: OnceLock<Mutex<LruCache<String, Arc<AtomicU64>>>> = OnceLock::new();
 
-fn get_document_epochs() -> &'static Mutex<HashMap<String, Arc<AtomicU64>>> {
-    DOCUMENT_RENDER_EPOCHS.get_or_init(|| Mutex::new(HashMap::new()))
+/// Maximum number of idle per-document render epoch entries retained in the LRU cache.
+/// Active pooled documents and in-flight renders hold strong `Arc` clones (`strong_count > 1`)
+/// and are never evicted by this bound.
+pub(crate) const MAX_DOCUMENT_EPOCH_ENTRIES: usize = 64;
+
+pub(crate) fn get_document_epochs() -> &'static Mutex<LruCache<String, Arc<AtomicU64>>> {
+    DOCUMENT_RENDER_EPOCHS.get_or_init(|| Mutex::new(LruCache::unbounded()))
 }
 
-fn document_epoch_counter(path: &str) -> Arc<AtomicU64> {
-    let mut map = get_document_epochs()
+fn prune_idle_document_epochs(epochs: &mut LruCache<String, Arc<AtomicU64>>) {
+    if epochs.len() <= MAX_DOCUMENT_EPOCH_ENTRIES {
+        return;
+    }
+    let excess = epochs.len() - MAX_DOCUMENT_EPOCH_ENTRIES;
+    let idle_oldest: Vec<String> = epochs
+        .iter()
+        .rev()
+        .filter(|(_, counter)| Arc::strong_count(counter) == 1)
+        .take(excess)
+        .map(|(k, _)| k.clone())
+        .collect();
+    for key in idle_oldest {
+        if epochs
+            .peek(&key)
+            .is_some_and(|counter| Arc::strong_count(counter) == 1)
+        {
+            epochs.pop(&key);
+        }
+    }
+}
+
+pub(crate) fn document_epoch_counter(path: &str) -> Arc<AtomicU64> {
+    let mut epochs = get_document_epochs()
         .lock()
-        .expect("PDF document render epoch lock poisoned");
-    map.entry(path.to_owned())
-        .or_insert_with(|| Arc::new(AtomicU64::new(0)))
-        .clone()
+        .expect("DOCUMENT_RENDER_EPOCHS mutex poisoned");
+    if let Some(existing) = epochs.get(path) {
+        return existing.clone();
+    }
+    let counter = Arc::new(AtomicU64::new(0));
+    epochs.put(path.to_owned(), counter.clone());
+    prune_idle_document_epochs(&mut epochs);
+    counter
+}
+
+pub(crate) fn checked_page_index(page_index: u32) -> Result<u16> {
+    u16::try_from(page_index).map_err(|_| anyhow!("Page index out of range: {page_index}"))
 }
 
 fn check_render_epoch_superseded(
@@ -128,10 +163,11 @@ pub fn set_document_render_epoch(path: String, epoch: u32) {
 
 /// Get the current render epoch for a specific PDF document path.
 pub fn get_document_render_epoch(path: String) -> u32 {
-    let map = get_document_epochs()
+    let epochs = get_document_epochs()
         .lock()
-        .expect("PDF document render epoch lock poisoned");
-    map.get(&path)
+        .expect("DOCUMENT_RENDER_EPOCHS mutex poisoned");
+    epochs
+        .peek(&path)
         .map(|counter| counter.load(Ordering::Acquire) as u32)
         .unwrap_or(0)
 }
@@ -147,36 +183,57 @@ pub fn increment_document_render_epoch(path: String) -> u32 {
 pub fn evict_pdf_document(path: String) -> bool {
     let evicted = {
         let pool = get_pool();
-        let mut cache = pool.lock().expect("PDF document pool lock poisoned");
+        let mut cache = pool.lock().expect("DOCUMENT_POOL mutex poisoned");
         cache.pop(&path).is_some()
     };
-    let mut epochs = get_document_epochs()
-        .lock()
-        .expect("PDF document render epoch lock poisoned");
-    if let Some(counter) = epochs.remove(&path) {
-        counter.fetch_add(1, Ordering::AcqRel);
-    }
+    // Increment the counter in-place instead of removing it so queued renders
+    // waiting on the FRB thread pool still observe the cancellation epoch.
+    let counter = document_epoch_counter(&path);
+    counter.fetch_add(1, Ordering::AcqRel);
     evicted
 }
 
 pub fn init_pdfium(path: String) -> Result<()> {
-    let _ = PDFIUM_PATH.set(path);
-    Ok(())
+    if !path.trim().is_empty() {
+        let mut slot = PDFIUM_PATH.lock().expect("PDFIUM_PATH mutex poisoned");
+        *slot = Some(path);
+    }
+    get_pdfium().map(|_| ())
 }
 
-fn get_pdfium() -> &'static Pdfium {
-    PDFIUM.get_or_init(|| {
-        let bindings = if let Some(custom_path) = PDFIUM_PATH.get() {
-            let full_path = format!("{}/libpdfium.so", custom_path);
-            Pdfium::bind_to_library(&full_path)
-                .or_else(|_| Pdfium::bind_to_library("libpdfium.so"))
-        } else {
-            Pdfium::bind_to_library("libpdfium.so")
-        }
-        .or_else(|_| Pdfium::bind_to_system_library())
-        .expect("Failed to bind to pdfium library. Make sure libpdfium.so is in jniLibs.");
-        Pdfium::new(bindings)
-    })
+fn get_pdfium() -> Result<&'static Pdfium> {
+    if let Some(pdfium) = PDFIUM.get() {
+        return Ok(pdfium);
+    }
+
+    let _init_guard = PDFIUM_INIT_LOCK
+        .lock()
+        .expect("PDFIUM_INIT_LOCK mutex poisoned");
+    if let Some(pdfium) = PDFIUM.get() {
+        return Ok(pdfium);
+    }
+
+    let custom_path = PDFIUM_PATH
+        .lock()
+        .expect("PDFIUM_PATH mutex poisoned")
+        .clone();
+
+    let bindings = if let Some(dir) = custom_path.as_deref() {
+        let full_path = Path::new(dir).join("libpdfium.so");
+        Pdfium::bind_to_library(&full_path).or_else(|_| Pdfium::bind_to_library("libpdfium.so"))
+    } else {
+        Pdfium::bind_to_library("libpdfium.so")
+    }
+    .or_else(|_| Pdfium::bind_to_system_library())
+    .map_err(|e| {
+        anyhow!("Failed to bind to pdfium library. Make sure libpdfium.so is in jniLibs: {e:?}")
+    })?;
+
+    let pdfium = Pdfium::new(bindings);
+    let _ = PDFIUM.set(pdfium);
+    Ok(PDFIUM
+        .get()
+        .expect("PDFIUM must be initialized immediately after set"))
 }
 
 const PDF_OPEN_ERROR_PREFIX: &str = "PDF_OPEN_ERROR";
@@ -242,68 +299,40 @@ pub(crate) fn load_pdf_document<'a>(pdfium: &'a Pdfium, path: &str) -> Result<Pd
 
 const IN_MEMORY_PDF_MAX_BYTES: u64 = 16 * 1024 * 1024; // 16 MB
 
-struct SharedPdfDocument {
-    document: ManuallyDrop<PdfDocument<'static>>,
-    _buffer: Option<Arc<Vec<u8>>>,
-}
-
-impl Drop for SharedPdfDocument {
-    fn drop(&mut self) {
-        unsafe {
-            ManuallyDrop::drop(&mut self.document);
-        }
-    }
-}
-
-impl std::ops::Deref for SharedPdfDocument {
-    type Target = PdfDocument<'static>;
-    fn deref(&self) -> &Self::Target {
-        &self.document
-    }
-}
-
-fn load_shared_pdf_document(pdfium: &'static Pdfium, path: &str) -> Result<SharedPdfDocument> {
+fn load_pooled_pdf_document(pdfium: &'static Pdfium, path: &str) -> Result<PdfDocument<'static>> {
     ensure_pdf_header(path)?;
 
-    let metadata = std::fs::metadata(path).ok();
-    let file_size = metadata.map(|m| m.len()).unwrap_or(u64::MAX);
+    let file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX);
 
     if file_size < IN_MEMORY_PDF_MAX_BYTES {
         if let Ok(mut file) = File::open(path) {
             let mut buffer = Vec::with_capacity(file_size as usize);
             if file.read_to_end(&mut buffer).is_ok() {
-                let buffer_arc = Arc::new(buffer);
-                let slice: &'static [u8] = unsafe {
-                    std::slice::from_raw_parts(buffer_arc.as_ptr(), buffer_arc.len())
-                };
-                match pdfium.load_pdf_from_byte_slice(slice, None) {
-                    Ok(doc) => {
-                        return Ok(SharedPdfDocument {
-                            document: ManuallyDrop::new(doc),
-                            _buffer: Some(buffer_arc),
-                        });
-                    }
+                match pdfium.load_pdf_from_byte_vec(buffer, None) {
+                    Ok(doc) => return Ok(doc),
                     Err(e) => {
-                        eprintln!("⚠️ In-memory PDF load failed ({:?}), falling back to file load", e);
+                        eprintln!(
+                            "⚠️ In-memory PDF load failed ({:?}), falling back to file load",
+                            e
+                        );
                     }
                 }
             }
         }
     }
 
-    let doc = pdfium
+    pdfium
         .load_pdf_from_file(path, None)
-        .map_err(|e| map_pdfium_load_error(path, e))?;
-    Ok(SharedPdfDocument {
-        document: ManuallyDrop::new(doc),
-        _buffer: None,
-    })
+        .map_err(|e| map_pdfium_load_error(path, e))
 }
 
 #[derive(Clone)]
 struct DocumentEntry {
-    document: Arc<SharedPdfDocument>,
+    document: Arc<PdfDocument<'static>>,
     lock: Arc<Mutex<()>>,
+    /// Keeps the per-document epoch counter alive (`strong_count > 1`) for as
+    /// long as this document remains in `DOCUMENT_POOL`.
+    _epoch: Arc<AtomicU64>,
 }
 
 // Global LRU cache for PDF documents with per-document execution serialization
@@ -311,7 +340,9 @@ static DOCUMENT_POOL: OnceLock<Mutex<LruCache<String, DocumentEntry>>> = OnceLoc
 
 fn get_pool() -> &'static Mutex<LruCache<String, DocumentEntry>> {
     DOCUMENT_POOL.get_or_init(|| {
-        Mutex::new(LruCache::new(NonZeroUsize::new(4).unwrap()))
+        Mutex::new(LruCache::new(
+            NonZeroUsize::new(4).expect("pool capacity must be non-zero"),
+        ))
     })
 }
 
@@ -322,35 +353,32 @@ pub fn with_document<F, R>(path: &str, f: F) -> Result<R>
 where
     F: FnOnce(&PdfDocument) -> Result<R>,
 {
+    // Obtain/touch the per-document epoch counter BEFORE locking `DOCUMENT_POOL`
+    // to preserve a strict single-lock acquisition pattern.
+    let doc_epoch = document_epoch_counter(path);
+
     // 1. Get or create the DocumentEntry with brief pool lock
     let entry = {
         let pool = get_pool();
-        let mut cache = match pool.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => {
-                eprintln!("⚠️ Warning: PDF document pool lock poisoned. Recovering...");
-                poisoned.into_inner()
-            }
-        };
+        let mut cache = pool.lock().expect("DOCUMENT_POOL mutex poisoned");
 
         if let Some(existing) = cache.get(path) {
             existing.clone()
         } else {
-            let loaded_doc = Arc::new(load_shared_pdf_document(get_pdfium(), path)?);
+            let pdfium = get_pdfium()?;
+            let loaded_doc = Arc::new(load_pooled_pdf_document(pdfium, path)?);
             let new_entry = DocumentEntry {
                 document: loaded_doc,
                 lock: Arc::new(Mutex::new(())),
+                _epoch: doc_epoch,
             };
-            cache.put(path.to_string(), new_entry.clone());
+            cache.push(path.to_string(), new_entry.clone());
             new_entry
         }
     };
 
     // 2. Lock ONLY this specific document's operations
-    let _guard = match entry.lock.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let _guard = entry.lock.lock().expect("PDF document entry mutex poisoned");
 
     f(&entry.document)
 }
@@ -369,7 +397,7 @@ pub fn with_pdfium<F, R>(f: F) -> Result<R>
 where
     F: FnOnce(&Pdfium) -> Result<R>,
 {
-    let pdfium = get_pdfium();
+    let pdfium = get_pdfium()?;
     f(pdfium)
 }
 
@@ -512,7 +540,7 @@ pub fn render_pdf_page(
                 ));
             }
 
-            let page = document.pages().get(page_index as u16)?;
+            let page = document.pages().get(checked_page_index(page_index)?)?;
             let page_rect = page.page_size();
             let page_w = page_rect.width().value;
             let page_h = page_rect.height().value;
@@ -523,10 +551,14 @@ pub fn render_pdf_page(
                 return Err(anyhow!("RENDER_CANCELLED::EPOCH_MISMATCH_PRE_RASTER"));
             }
 
+            let target_width =
+                i32::try_from(width.max(1)).map_err(|_| anyhow!("Render width out of range: {width}"))?;
+            let max_height =
+                i32::try_from(height.max(1)).map_err(|_| anyhow!("Render height out of range: {height}"))?;
             let bitmap = page.render_with_config(
                 &PdfRenderConfig::new()
-                    .set_target_width(width as i32)
-                    .set_maximum_height(height as i32)
+                    .set_target_width(target_width)
+                    .set_maximum_height(max_height)
                     .set_reverse_byte_order(true)
                     .render_form_data(true),
             )?;
@@ -565,7 +597,7 @@ pub fn extract_sanitized_page_text(path: String, page_index: u32) -> Result<Sani
                 return Err(anyhow!("PREEMPTED_BY_VISUAL_RENDER"));
             }
 
-            let page = doc.pages().get(page_index as u16)?;
+            let page = doc.pages().get(checked_page_index(page_index)?)?;
             let text = page.text()?;
             let chars = text.chars();
             let total = chars.len();
@@ -639,7 +671,7 @@ pub fn extract_sanitized_page_text(path: String, page_index: u32) -> Result<Sani
 pub fn extract_pdf_page_text(path: String, page_index: u32) -> Result<String> {
     timed!("extract_pdf_page_text", {
         with_document(&path, |document| {
-            let page = document.pages().get(page_index as u16)?;
+            let page = document.pages().get(checked_page_index(page_index)?)?;
             let text = page.text()?;
             Ok(text.all())
         })
@@ -655,7 +687,7 @@ pub fn extract_pdf_page_text_from_point(
 ) -> Result<String> {
     timed!("extract_pdf_page_text_from_point", {
         with_document(&path, |document| {
-            let page = document.pages().get(page_index as u16)?;
+            let page = document.pages().get(checked_page_index(page_index)?)?;
 
             let page_rect = page.page_size();
             let width = page_rect.width().value as f64;
@@ -738,7 +770,7 @@ pub fn extract_pdf_page_text_bounds(
                 return Err(anyhow!("PREEMPTED_BY_VISUAL_RENDER"));
             }
 
-            let page = document.pages().get(page_index as u16)?;
+            let page = document.pages().get(checked_page_index(page_index)?)?;
             let text = page.text()?;
             let chars = text.chars();
 
@@ -821,7 +853,7 @@ pub fn extract_all_page_character_bounds(
                 return Err(anyhow!("PREEMPTED_BY_VISUAL_RENDER"));
             }
 
-            let page = document.pages().get(page_index as u16)?;
+            let page = document.pages().get(checked_page_index(page_index)?)?;
             let text = page.text()?;
             let chars = text.chars();
 

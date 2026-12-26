@@ -2,6 +2,8 @@
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 import '../controllers/cbz_page_controller.dart';
 import 'cbz_page_select_sheet.dart';
@@ -48,23 +50,26 @@ class _CbzPageControlsState extends State<CbzPageControls> {
         final currentPage = widget.pageController.pageIndex;
         final displayPage = _isDragging ? (_draggedPage ?? currentPage) : currentPage;
         final theme = Theme.of(context);
-        final isEInk = _checkIsEInk(context);
+        final ambiance = context.ambiance;
+        final isEInk = _checkIsEInk(context) || ambiance.isEInk;
 
         // Styling tokens
         final containerBg = isEInk
-            ? const Color(0xFFEAE6DF)
-            : theme.colorScheme.surface.withValues(alpha: 0.94);
+            ? EInkTokens.paperSurface
+            : ambiance.preserveTrueBlackOled
+                ? Colors.black.withValues(alpha: 0.96)
+                : ambiance.surface.primarySurface.withValues(alpha: 0.96);
         final outerBorder = Border(
           top: BorderSide(
-            color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.outlineVariant.withValues(alpha: 0.25),
-            width: 1.0,
+            color: isEInk ? EInkTokens.carbonInk : ambiance.surface.borderColor,
+            width: isEInk ? 1.0 : ambiance.surface.hairlineBorderWidth,
           ),
         );
         final dividerColor = isEInk
-            ? const Color(0xFF9E9A90)
-            : theme.colorScheme.outlineVariant.withValues(alpha: 0.2);
-        final textInk = isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.onSurface;
-        final disabledInk = isEInk ? const Color(0xFF9E9A90) : theme.disabledColor;
+            ? EInkTokens.hairlineInk
+            : ambiance.surface.dividerColor;
+        final textInk = isEInk ? EInkTokens.carbonInk : theme.colorScheme.onSurface;
+        final disabledInk = isEInk ? EInkTokens.hairlineInk : theme.disabledColor;
 
         return SafeArea(
           top: false,
@@ -446,19 +451,20 @@ class _TappablePageBadgeState extends State<_TappablePageBadge> {
     }
 
     final theme = Theme.of(context);
+    final ambiance = context.ambiance;
     return Tooltip(
       message: 'Tap to select page',
       child: InkWell(
         onTap: widget.onTap,
-        borderRadius: BorderRadius.circular(8.0),
+        borderRadius: BorderRadius.circular(ambiance.radius.badge),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
           decoration: BoxDecoration(
-            color: theme.colorScheme.surfaceContainerHigh,
-            borderRadius: BorderRadius.circular(8.0),
+            color: ambiance.surface.secondarySurface,
+            borderRadius: BorderRadius.circular(ambiance.radius.badge),
             border: Border.all(
-              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
-              width: 0.8,
+              color: ambiance.surface.borderColor,
+              width: ambiance.surface.hairlineBorderWidth,
             ),
           ),
           child: Text(

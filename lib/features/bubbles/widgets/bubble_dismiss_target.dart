@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/features/settings/app_themes.dart';
 
 /// Bottom magnetic circular `X` dismiss target displayed inside
 /// `BubbleCanvasRoot` while dragging an individual bubble head downward.
@@ -18,10 +20,7 @@ class BubbleDismissTarget extends StatefulWidget {
   static const double bottomMargin = 24.0;
   static const double magneticRadius = 74.0;
 
-  static const Color _normalBg = Color(0xD91A1D24);
   static const Color _snappedBg = Color(0xFFE03E3E);
-  static const Color _normalBorder = Color(0x80FFFFFF);
-  static const Color _labelBg = Color(0xCC1A1D24);
 
   final bool visible;
   final bool isSnapped;
@@ -58,8 +57,8 @@ class _BubbleDismissTargetState extends State<BubbleDismissTarget>
     with TickerProviderStateMixin {
   late final AnimationController _visibilityController;
   late final AnimationController _snapController;
-  late final Animation<double> _slideCurve;
-  late final Animation<double> _snapCurve;
+  late final CurvedAnimation _slideCurve;
+  late final CurvedAnimation _snapCurve;
 
   @override
   void initState() {
@@ -92,9 +91,11 @@ class _BubbleDismissTargetState extends State<BubbleDismissTarget>
   @override
   void didUpdateWidget(covariant BubbleDismissTarget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final disableMotion =
+        widget.isEInk || context.ambiance.motion.shouldDisableMotion(context);
 
     if (widget.visible != oldWidget.visible) {
-      if (widget.isEInk) {
+      if (disableMotion) {
         _visibilityController.value = widget.visible ? 1.0 : 0.0;
       } else if (widget.visible) {
         _visibilityController.forward();
@@ -107,7 +108,7 @@ class _BubbleDismissTargetState extends State<BubbleDismissTarget>
       if (widget.isSnapped) {
         HapticFeedback.mediumImpact();
       }
-      if (widget.isEInk) {
+      if (disableMotion) {
         _snapController.value = widget.isSnapped ? 1.0 : 0.0;
       } else if (widget.isSnapped) {
         _snapController.forward();
@@ -119,6 +120,8 @@ class _BubbleDismissTargetState extends State<BubbleDismissTarget>
 
   @override
   void dispose() {
+    _slideCurve.dispose();
+    _snapCurve.dispose();
     _visibilityController.dispose();
     _snapController.dispose();
     super.dispose();
@@ -126,46 +129,48 @@ class _BubbleDismissTargetState extends State<BubbleDismissTarget>
 
   @override
   Widget build(BuildContext context) {
-    final isEInk = widget.isEInk;
+    final theme = Theme.of(context);
+    final ambiance = widget.isEInk ? AppAmbianceTheme.eInk : context.ambiance;
+    final isEInk = widget.isEInk || ambiance.isEInk;
+    final isConsole = ambiance.appTheme == AppTheme.console;
     final isSnapped = widget.isSnapped;
 
     final Color circleFill = isEInk
         ? (isSnapped ? EInkTokens.carbonInk : EInkTokens.paperSurface)
-        : (isSnapped ? BubbleDismissTarget._snappedBg : BubbleDismissTarget._normalBg);
+        : (isSnapped
+            ? BubbleDismissTarget._snappedBg
+            : ambiance.surface.primarySurface.withValues(alpha: 0.94));
 
     final Color circleBorder = isEInk
         ? EInkTokens.carbonInk
-        : (isSnapped ? Colors.white : BubbleDismissTarget._normalBorder);
+        : (isSnapped ? Colors.white : ambiance.surface.activeBorderColor);
 
     final Color iconColor = isEInk
         ? (isSnapped ? EInkTokens.paperSurface : EInkTokens.carbonInk)
-        : Colors.white;
+        : (isSnapped ? Colors.white : theme.colorScheme.onSurface);
 
     final Color labelFill = isEInk
         ? (isSnapped ? EInkTokens.carbonInk : EInkTokens.paperSurface)
-        : (isSnapped ? BubbleDismissTarget._snappedBg : BubbleDismissTarget._labelBg);
+        : (isSnapped
+            ? BubbleDismissTarget._snappedBg
+            : ambiance.surface.primarySurface.withValues(alpha: 0.94));
 
     final Color labelTextColor = isEInk
         ? (isSnapped ? EInkTokens.paperSurface : EInkTokens.carbonInk)
-        : Colors.white;
+        : (isSnapped ? Colors.white : theme.colorScheme.onSurface);
 
     final circleVisual = DecoratedBox(
       decoration: BoxDecoration(
         color: circleFill,
-        shape: BoxShape.circle,
+        shape: isConsole ? BoxShape.rectangle : BoxShape.circle,
+        borderRadius: isConsole ? BorderRadius.circular(2) : null,
         border: Border.all(
           color: circleBorder,
           width: isEInk ? 1.75 : (isSnapped ? 2.0 : 1.5),
         ),
-        boxShadow: isEInk
+        boxShadow: (isEInk || isConsole)
             ? null
-            : const <BoxShadow>[
-                BoxShadow(
-                  color: Color(0x52000000),
-                  blurRadius: 12,
-                  offset: Offset(0, 4),
-                ),
-              ],
+            : ambiance.shadows.popupShadow,
       ),
       child: SizedBox(
         width: BubbleDismissTarget.circleDiameter,
@@ -186,21 +191,22 @@ class _BubbleDismissTargetState extends State<BubbleDismissTarget>
         child: DecoratedBox(
           decoration: BoxDecoration(
             color: labelFill,
-            borderRadius: BorderRadius.circular(isEInk ? 2 : 14),
-            border: isEInk
-                ? Border.all(color: EInkTokens.carbonInk, width: 1.25)
-                : null,
+            borderRadius: BorderRadius.circular(ambiance.radius.pill),
+            border: Border.all(
+              color: isEInk ? EInkTokens.carbonInk : circleBorder,
+              width: 1.25,
+            ),
           ),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             child: Text(
-              widget.label,
+              isConsole ? '[${widget.label.toUpperCase()}]' : widget.label,
               maxLines: 1,
               style: TextStyle(
                 color: labelTextColor,
                 fontSize: 12.5,
                 fontWeight: FontWeight.w600,
-                letterSpacing: 0.1,
+                letterSpacing: isConsole ? 0.5 : 0.1,
               ),
             ),
           ),

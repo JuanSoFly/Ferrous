@@ -1,7 +1,9 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:ferrous/core/constants/app_constants.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/services/diagnostic_logger.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 
 /// Modal bottom sheet displaying recent in-memory diagnostic events.
 /// Logs are rendered in reverse chronological order (newest first) using
@@ -14,21 +16,12 @@ class DiagnosticLogSheet extends StatefulWidget {
     required this.isEInk,
   });
 
-  /// Static helper to display the sheet with the correct E-Ink animation style.
+  /// Static helper to display the sheet with the active theme's animation style.
   static Future<void> show(BuildContext context, {required bool isEInk}) {
-    return showModalBottomSheet<void>(
+    return showAmbianceModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      sheetAnimationStyle: isEInk ? AnimationStyle.noAnimation : null,
-      backgroundColor: isEInk ? const Color(0xFFEAE6DF) : Theme.of(context).colorScheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(isEInk ? 2 : AppRadius.sheet),
-        ),
-        side: isEInk
-            ? const BorderSide(color: Color(0xFF1A1A18), width: 1)
-            : BorderSide.none,
-      ),
+      showDragHandle: false,
       builder: (_) => DiagnosticLogSheet(isEInk: isEInk),
     );
   }
@@ -230,29 +223,22 @@ class _DiagnosticLogSheetState extends State<DiagnosticLogSheet> {
       levelColor = theme.colorScheme.primary;
     }
 
-    final cardBorder = isEInk
-        ? Border.all(color: const Color(0xFF1A1A18), width: 1)
-        : Border.all(
-            color: isError
-                ? theme.colorScheme.error.withValues(alpha: 0.3)
-                : (theme.brightness == Brightness.dark
-                    ? Colors.white.withValues(alpha: 0.08)
-                    : Colors.black.withValues(alpha: 0.06)),
-            width: 1,
-          );
-
-    return Container(
+    final ambiance = isEInk ? AppAmbianceTheme.eInk : context.ambiance;
+    return AmbianceSurfaceCard(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: isEInk
-            ? const Color(0xFFE0DCD3)
-            : (isError
-                ? theme.colorScheme.error.withValues(alpha: 0.05)
-                : theme.colorScheme.surface),
-        borderRadius: BorderRadius.circular(isEInk ? 2 : AppRadius.sm),
-        border: cardBorder,
-      ),
+      showCornerDecorator: false,
+      backgroundColor: isEInk
+          ? EInkTokens.paperSecondary
+          : (isError
+              ? theme.colorScheme.error.withValues(alpha: 0.06)
+              : ambiance.surface.secondarySurface),
+      borderColor: isEInk
+          ? EInkTokens.carbonInk
+          : (isError
+              ? theme.colorScheme.error.withValues(alpha: 0.35)
+              : ambiance.surface.borderColor),
+      ambianceOverride: ambiance,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

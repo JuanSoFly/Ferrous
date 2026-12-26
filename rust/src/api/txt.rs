@@ -503,33 +503,6 @@ fn decode_txt_bytes(raw_bytes: &[u8]) -> String {
     decoded.into_owned()
 }
 
-fn base64_encode(data: &[u8]) -> String {
-    const CHARSET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b = chunk.len();
-        let val = match b {
-            3 => ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | (chunk[2] as u32),
-            2 => ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8),
-            1 => (chunk[0] as u32) << 16,
-            _ => unreachable!(),
-        };
-        result.push(CHARSET[((val >> 18) & 63) as usize] as char);
-        result.push(CHARSET[((val >> 12) & 63) as usize] as char);
-        if b > 1 {
-            result.push(CHARSET[((val >> 6) & 63) as usize] as char);
-        } else {
-            result.push('=');
-        }
-        if b > 2 {
-            result.push(CHARSET[(val & 63) as usize] as char);
-        } else {
-            result.push('=');
-        }
-    }
-    result
-}
-
 fn escape_html(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -576,41 +549,12 @@ pub(crate) fn parse_txt_to_chapters(full_text: &str) -> Vec<TxtChapter> {
         let line = lines[idx];
         let trimmed = line.trim();
 
-        // 1. Handle fenced blocks (mermaid + non-mermaid code fences kept atomic,
-        //    requiring a closing fence within 500 lines so an unclosed fence cannot
-        //    swallow the rest of a book).
+        // 1. Handle fenced code blocks atomically (including ```mermaid, rendered
+        //    strictly locally with zero outbound network fetches). Require a closing
+        //    fence within 500 lines so an unclosed fence cannot swallow the rest of a book.
         let has_closing_fence = trimmed.starts_with("```")
             && (idx + 1..lines.len().min(idx + 501))
                 .any(|j| lines[j].trim().starts_with("```"));
-
-        if trimmed.starts_with("```mermaid") && has_closing_fence {
-            let mut mermaid_content = String::new();
-            let mut block_chars = line.chars().count() + 1;
-            let mut block_bytes = line.len() + 1;
-            idx += 1;
-            while idx < lines.len() {
-                let inner = lines[idx];
-                block_chars += inner.chars().count() + 1;
-                block_bytes += inner.len() + 1;
-                idx += 1;
-                if inner.trim().starts_with("```") {
-                    break;
-                }
-                mermaid_content.push_str(inner);
-                mermaid_content.push('\n');
-            }
-            if !mermaid_content.trim().is_empty() {
-                let encoded = base64_encode(mermaid_content.trim().as_bytes());
-                current_html.push_str(&format!(
-                    "<img src=\"https://mermaid.ink/svg/{}\" style=\"max-width: 100%; display: block; margin: 20px auto;\" />",
-                    encoded
-                ));
-            }
-            current_raw_chars += block_chars;
-            current_bytes += block_bytes;
-            preceded_by_empty = false;
-            continue;
-        }
 
         if trimmed.starts_with("```") && has_closing_fence {
             if current_bytes >= HARD_BREAK_BYTES {
@@ -776,20 +720,21 @@ pub(crate) fn parse_txt_to_chapters(full_text: &str) -> Vec<TxtChapter> {
             continue;
         }
 
-        // 10. Check for numbered lists
-        let is_numbered = trimmed
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_digit())
-            && trimmed.contains('.');
-        if is_numbered {
-            if let Some(dot_idx) = trimmed.find('.') {
+        // 10. Check for numbered lists (strictly `<digits>. <content>`).
+        if let Some(dot_idx) = trimmed.find('.') {
+            let num_part = &trimmed[..dot_idx];
+            let after_dot = &trimmed[dot_idx + 1..];
+            if !num_part.is_empty()
+                && num_part.len() <= 6
+                && num_part.bytes().all(|b| b.is_ascii_digit())
+                && after_dot.starts_with(char::is_whitespace)
+            {
                 let prefix = &trimmed[..=dot_idx];
-                let content = trimmed[dot_idx + 1..].trim();
+                let content = after_dot.trim();
                 current_html.push_str(&format!(
                     "<p class='list-item' style='margin-left: {}px; text-indent: -20px; padding-left: 20px;'>{} &nbsp;{}</p>",
                     indent_px + 16,
-                    prefix,
+                    escape_html(prefix),
                     escape_html(content)
                 ));
                 current_raw_chars += line.chars().count() + 1;

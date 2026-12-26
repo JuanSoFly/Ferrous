@@ -2,7 +2,11 @@
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 
 enum ReaderFormatType {
@@ -16,40 +20,45 @@ Future<ReadingMode?> showReadingModeSheet(
   required ReadingMode current,
   ReaderFormatType formatType = ReaderFormatType.image,
 }) {
-  final currentTheme = context.read<AppTheme>();
-  final isEInk = currentTheme == AppTheme.eInk;
+  AppTheme? currentTheme;
+  try {
+    currentTheme = context.read<AppTheme?>();
+  } catch (_) {}
+  final contextAmbiance = context.ambiance;
+  final ambiance = (currentTheme != null && contextAmbiance.appTheme != currentTheme)
+      ? AppAmbianceTheme.forTheme(currentTheme)
+      : contextAmbiance;
+  final isEInk = ambiance.isEInk;
 
-  return showModalBottomSheet<ReadingMode>(
+  return showAmbianceModalBottomSheet<ReadingMode>(
     context: context,
     useSafeArea: true,
     showDragHandle: !isEInk,
-    barrierColor: isEInk ? const Color(0x331A1A18) : null,
-    backgroundColor: isEInk ? const Color(0xFFEAE6DF) : null,
-    shape: isEInk
-        ? const RoundedRectangleBorder(
-            borderRadius: BorderRadius.vertical(top: Radius.circular(2)),
-            side: BorderSide(color: Color(0xFF1A1A18), width: 2.0),
-          )
-        : null,
     builder: (context) {
+      final theme = Theme.of(context);
+      final isConsole = ambiance.appTheme == AppTheme.console;
       final modes = <Widget>[
         Text(
-          'Reading mode',
+          isConsole ? '// READING MODE' : 'Reading mode',
           style: isEInk
               ? GoogleFonts.robotoSlab(
                   fontSize: 18,
                   fontWeight: FontWeight.w700,
-                  color: const Color(0xFF1A1A18),
+                  color: EInkTokens.carbonInk,
                 )
-              : Theme.of(context).textTheme.titleLarge,
+              : (theme.textTheme.titleLarge ?? const TextStyle()).copyWith(
+                  fontWeight: FontWeight.w700,
+                  fontSize: isConsole ? 16 : 19,
+                  letterSpacing: isConsole ? 0.6 : -0.2,
+                ),
         ),
-        if (isEInk) ...[
-          const SizedBox(height: 10),
-          const Divider(height: 1.5, thickness: 1.5, color: Color(0xFF1A1A18)),
-          const SizedBox(height: 4),
-        ] else ...[
-          const SizedBox(height: 8),
-        ],
+        const SizedBox(height: 10),
+        Divider(
+          height: isEInk ? 1.5 : 1,
+          thickness: isEInk ? 1.5 : ambiance.surface.hairlineBorderWidth,
+          color: isEInk ? EInkTokens.carbonInk : ambiance.surface.dividerColor,
+        ),
+        const SizedBox(height: 6),
       ];
 
       final List<(ReadingMode, String, String)> rawTiles;
@@ -125,7 +134,11 @@ class _ModeTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final selected = mode == current;
 
-    if (isEInk) {
+    final theme = Theme.of(context);
+    final ambiance = context.ambiance;
+    final bool effectiveEInk = isEInk || ambiance.isEInk;
+
+    if (effectiveEInk) {
       return InkWell(
         onTap: () {
           HapticFeedback.selectionClick();
@@ -133,15 +146,15 @@ class _ModeTile extends StatelessWidget {
         },
         child: Container(
           decoration: BoxDecoration(
-            color: selected ? const Color(0xFFE0DCD3) : Colors.transparent,
+            color: selected ? EInkTokens.paperSecondary : Colors.transparent,
             border: Border(
               left: BorderSide(
-                color: selected ? const Color(0xFF1A1A18) : Colors.transparent,
+                color: selected ? EInkTokens.carbonInk : Colors.transparent,
                 width: 3.5,
               ),
               bottom: isLast
                   ? BorderSide.none
-                  : const BorderSide(color: Color(0xFF9E9A90), width: 1.0),
+                  : const BorderSide(color: EInkTokens.hairlineInk, width: 1.0),
             ),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -156,7 +169,7 @@ class _ModeTile extends StatelessWidget {
                       style: GoogleFonts.robotoSlab(
                         fontSize: 15,
                         fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                        color: const Color(0xFF1A1A18),
+                        color: EInkTokens.carbonInk,
                       ),
                     ),
                     const SizedBox(height: 2),
@@ -165,50 +178,67 @@ class _ModeTile extends StatelessWidget {
                       style: GoogleFonts.robotoSlab(
                         fontSize: 12,
                         fontWeight: FontWeight.w400,
-                        color: const Color(0xFF4A4945),
+                        color: EInkTokens.secondaryInk,
                       ),
                     ),
                   ],
                 ),
               ),
-              if (selected)
-                Container(
-                  width: 22,
-                  height: 22,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF1A1A18),
-                    borderRadius: BorderRadius.circular(2),
-                    border: Border.all(color: const Color(0xFF1A1A18), width: 1.5),
-                  ),
-                  child: const Icon(Icons.check, size: 16, color: Color(0xFFEAE6DF)),
-                )
-              else
-                Container(
-                  width: 22,
-                  height: 22,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFEAE6DF),
-                    borderRadius: BorderRadius.circular(2),
-                    border: Border.all(color: const Color(0xFF9E9A90), width: 1.0),
-                  ),
-                ),
+              AmbianceSelectionCheckbox(
+                isSelected: selected,
+              ),
             ],
           ),
         ),
       );
     }
 
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-      title: Text(title),
-      subtitle: Text(description),
-      trailing: selected
-          ? Icon(Icons.check, color: Theme.of(context).colorScheme.primary)
-          : null,
-      onTap: () {
-        HapticFeedback.selectionClick();
-        Navigator.of(context).pop(mode);
-      },
+    return Padding(
+      padding: EdgeInsets.only(bottom: isLast ? 0 : 8),
+      child: AmbianceSurfaceCard(
+        isSelected: selected,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          Navigator.of(context).pop(mode);
+        },
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: (theme.textTheme.titleSmall ?? const TextStyle())
+                        .copyWith(
+                      fontSize: 14.5,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                      color: selected
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    description,
+                    style: (theme.textTheme.bodySmall ?? const TextStyle())
+                        .copyWith(
+                      fontSize: 12,
+                      color: theme.colorScheme.onSurfaceVariant
+                          .withValues(alpha: 0.78),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            AmbianceSelectionCheckbox(
+              isSelected: selected,
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

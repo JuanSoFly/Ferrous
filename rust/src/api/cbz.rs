@@ -1,18 +1,32 @@
-use std::fs::File;
-use std::io::{Read, BufReader};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::num::NonZeroUsize;
-use std::collections::HashMap;
-use lru::LruCache;
+use crate::archive_utils::{
+    is_ignored_archive_entry, mobile_rar_limits, BoundedWriter, MAX_ARCHIVE_IMAGE_BYTES,
+    MAX_INITIAL_CAPACITY_BYTES,
+};
 use crate::timed;
-use zip::ZipArchive;
+use anyhow::{anyhow, Context, Result};
+use image::GenericImageView;
+use lru::LruCache;
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufReader, Cursor, Read};
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex, OnceLock};
 use unrar_rs::RarArchive;
-use anyhow::{Result, Context, anyhow};
+use zip::ZipArchive;
+
+/// Threshold at which idle entries in `ARCHIVE_LOCKS` are swept.
+const ARCHIVE_LOCKS_PRUNE_THRESHOLD: usize = 16;
+/// Maximum decoded pixel count allowed per comic page (50 MP -> <= 200 MiB RGBA).
+const MAX_DECODED_IMAGE_PIXELS: u64 = 50_000_000;
+/// Maximum internal buffer size `jpeg_decoder` may allocate for a single decode (200 MiB).
+const MAX_JPEG_DECODING_BUFFER_BYTES: usize = 200 * 1024 * 1024;
+/// Maximum heap allocation `image` crate decoders may make for non-JPEG pages (200 MiB).
+const MAX_NON_JPEG_ALLOC_BYTES: u64 = 200 * 1024 * 1024;
 
 static CBZ_ENTRIES_CACHE: OnceLock<Mutex<LruCache<String, Arc<Vec<String>>>>> = OnceLock::new();
-static ARCHIVE_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+pub(crate) static ARCHIVE_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
 
-fn get_archive_lock(path: &str) -> Arc<Mutex<()>> {
+pub(crate) fn get_archive_lock(path: &str) -> Arc<Mutex<()>> {
     let map = ARCHIVE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut lock = match map.lock() {
         Ok(g) => g,
@@ -21,6 +35,28 @@ fn get_archive_lock(path: &str) -> Arc<Mutex<()>> {
     lock.entry(path.to_string())
         .or_insert_with(|| Arc::new(Mutex::new(())))
         .clone()
+}
+
+pub(crate) fn prune_archive_locks(evicted_path: Option<&str>, active_path: &str) {
+    let Some(map) = ARCHIVE_LOCKS.get() else {
+        return;
+    };
+    let mut locks = match map.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    if let Some(evicted) = evicted_path {
+        if evicted != active_path
+            && locks
+                .get(evicted)
+                .is_some_and(|arc| Arc::strong_count(arc) == 1)
+        {
+            locks.remove(evicted);
+        }
+    }
+    if locks.len() > ARCHIVE_LOCKS_PRUNE_THRESHOLD {
+        locks.retain(|k, arc| k == active_path || Arc::strong_count(arc) > 1);
+    }
 }
 
 fn get_entries_cache() -> &'static Mutex<LruCache<String, Arc<Vec<String>>>> {
@@ -40,7 +76,7 @@ fn is_rar_file(path: &str) -> bool {
 }
 
 /// Check if a filename is a supported image format
-fn is_image_file(name: &str) -> bool {
+pub(crate) fn is_image_file(name: &str) -> bool {
     let lower = name.to_lowercase();
     lower.ends_with(".jpg") ||
     lower.ends_with(".jpeg") ||
@@ -60,7 +96,7 @@ fn read_zip_image_entries(path: &str) -> Result<Vec<String>> {
         .filter_map(|i| {
             let entry = archive.by_index(i).ok()?;
             let name = entry.name().to_string();
-            if !entry.is_dir() && is_image_file(&name) {
+            if !entry.is_dir() && !is_ignored_archive_entry(&name) && is_image_file(&name) {
                 Some(name)
             } else {
                 None
@@ -74,15 +110,18 @@ fn read_zip_image_entries(path: &str) -> Result<Vec<String>> {
 fn read_rar_image_entries(path: &str) -> Result<Vec<String>> {
     let file = File::open(path)
         .with_context(|| format!("Failed to open file: {}", path))?;
-    let archive = RarArchive::open(file)
+    let mut archive = RarArchive::open(file)
         .with_context(|| "Failed to read RAR archive")?;
+    archive.set_limits(mobile_rar_limits());
 
     let mut entries: Vec<String> = archive
         .entries()
         .filter_map(|entry| {
-            let name = entry.name.clone();
-            if is_image_file(&name) {
-                Some(name)
+            if entry.is_directory || is_ignored_archive_entry(&entry.name) {
+                return None;
+            }
+            if is_image_file(&entry.name) {
+                Some(entry.name.clone())
             } else {
                 None
             }
@@ -127,11 +166,15 @@ fn get_cached_or_read_entries(path: &str) -> Result<Arc<Vec<String>>> {
     }
 
     let entries = Arc::new(get_archive_image_entries(path)?);
-    let mut lock = match cache.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
+    let evicted_path = {
+        let mut lock = match cache.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        lock.push(path.to_string(), entries.clone())
+            .map(|(evicted_key, _)| evicted_key)
     };
-    lock.put(path.to_string(), entries.clone());
+    prune_archive_locks(evicted_path.as_deref(), path);
     Ok(entries)
 }
 
@@ -155,12 +198,33 @@ fn read_zip_image_bytes(path: &str, entry_name: &str) -> Result<Vec<u8>> {
     let resolved = find_zip_entry_name(&archive, entry_name)
         .unwrap_or_else(|| entry_name.to_string());
 
-    let mut entry = archive.by_name(&resolved)
+    let entry = archive.by_name(&resolved)
         .with_context(|| format!("Failed to read ZIP entry: {}", entry_name))?;
 
-    let mut buffer = Vec::new();
-    entry.read_to_end(&mut buffer)
+    if entry.size() > MAX_ARCHIVE_IMAGE_BYTES {
+        return Err(anyhow!(
+            "ZIP entry '{}' exceeds maximum allowed size ({} > {} bytes)",
+            entry_name,
+            entry.size(),
+            MAX_ARCHIVE_IMAGE_BYTES
+        ));
+    }
+
+    let initial_cap = usize::try_from(entry.size())
+        .unwrap_or(MAX_INITIAL_CAPACITY_BYTES)
+        .min(MAX_INITIAL_CAPACITY_BYTES);
+    let mut buffer = Vec::with_capacity(initial_cap);
+    entry
+        .take(MAX_ARCHIVE_IMAGE_BYTES + 1)
+        .read_to_end(&mut buffer)
         .with_context(|| "Failed to read image data")?;
+    if buffer.len() as u64 > MAX_ARCHIVE_IMAGE_BYTES {
+        return Err(anyhow!(
+            "ZIP entry '{}' exceeded maximum allowed decompressed size ({} bytes)",
+            entry_name,
+            MAX_ARCHIVE_IMAGE_BYTES
+        ));
+    }
     Ok(buffer)
 }
 
@@ -198,24 +262,39 @@ fn read_rar_image_bytes(path: &str, entry_name: &str) -> Result<Vec<u8>> {
     let file = File::open(path)?;
     let mut archive = RarArchive::open(file)
         .with_context(|| format!("Failed to open RAR archive: {}", path))?;
+    archive.set_limits(mobile_rar_limits());
 
     let index = find_rar_member_index(&archive, entry_name)
         .ok_or_else(|| anyhow!("Member '{}' not found in RAR archive", entry_name))?;
 
     let expected_size = archive.entries().nth(index).and_then(|m| m.unpacked_size);
+    if let Some(size) = expected_size {
+        if size > MAX_ARCHIVE_IMAGE_BYTES {
+            return Err(anyhow!(
+                "RAR entry '{}' exceeds maximum allowed size ({} > {} bytes)",
+                entry_name,
+                size,
+                MAX_ARCHIVE_IMAGE_BYTES
+            ));
+        }
+    }
 
     let entry = archive.by_index(index)
         .with_context(|| format!("Failed to access member at index {} ({})", index, entry_name))?;
 
-    let mut buffer = match expected_size {
-        Some(size) if size > 0 => Vec::with_capacity(size as usize),
-        _ => Vec::new(),
-    };
-    entry.copy_to(&mut buffer)
+    let initial_cap = expected_size
+        .and_then(|size| usize::try_from(size).ok())
+        .unwrap_or(0)
+        .min(MAX_INITIAL_CAPACITY_BYTES);
+    let mut buffer = Vec::with_capacity(initial_cap);
+    let max_bytes = usize::try_from(MAX_ARCHIVE_IMAGE_BYTES).unwrap_or(usize::MAX);
+    let mut bounded = BoundedWriter::new(&mut buffer, max_bytes);
+    entry
+        .copy_to(&mut bounded)
         .with_context(|| format!("Failed to decompress RAR entry: {}", entry_name))?;
 
     if let Some(expected) = expected_size {
-        if expected > 0 && buffer.len() != expected as usize {
+        if expected > 0 && buffer.len() as u64 != expected {
             return Err(anyhow!(
                 "Decompressed byte size mismatch for '{}': got {} bytes, expected {} bytes",
                 entry_name,
@@ -224,19 +303,6 @@ fn read_rar_image_bytes(path: &str, entry_name: &str) -> Result<Vec<u8>> {
             ));
         }
     }
-
-    // Ground-truth isolation check: FNV-1a 64-bit hash + first 32 bytes (JPEG SOI & DQT)
-    let fnv1a_hash = buffer.iter().fold(0xcbf29ce484222325u64, |acc, &b| {
-        (acc ^ (b as u64)).wrapping_mul(0x100000001b3)
-    });
-    let header_hex: String = buffer.iter().take(32).map(|b| format!("{:02X}", b)).collect();
-    println!(
-        "[CBR-DIAG] entry='{}' len={} fnv1a=0x{:016X} head32={}",
-        entry_name,
-        buffer.len(),
-        fnv1a_hash,
-        header_hex
-    );
 
     Ok(buffer)
 }
@@ -268,43 +334,117 @@ fn read_image_bytes(path: &str, entry_name: &str) -> Result<Vec<u8>> {
     Ok(buffer)
 }
 
-fn decode_and_process_image(buffer: &[u8], _max_width: Option<i32>) -> Result<CbzPageData> {
+fn compute_scaled_height(orig_w: u32, orig_h: u32, target_w: u32) -> u32 {
+    ((f64::from(orig_h) * f64::from(target_w) / f64::from(orig_w))
+        .round()
+        .max(1.0)) as u32
+}
+
+pub(crate) fn decode_and_process_image(buffer: &[u8], max_width: Option<i32>) -> Result<CbzPageData> {
     if buffer.is_empty() {
         return Err(anyhow!("Cannot decode empty image buffer"));
     }
 
+    let target_max_width: Option<u32> = max_width.filter(|&w| w > 0).map(|w| w as u32);
+
     // Direct JPEG bypass: avoid zune-jpeg entirely by using jpeg-decoder
     if buffer.len() >= 2 && buffer[0] == 0xFF && buffer[1] == 0xD8 {
         let mut decoder = jpeg_decoder::Decoder::new(buffer);
+        decoder.set_max_decoding_buffer_size(MAX_JPEG_DECODING_BUFFER_BYTES);
+        decoder
+            .read_info()
+            .with_context(|| "Failed to read JPEG metadata")?;
+        let orig_info = decoder
+            .info()
+            .ok_or_else(|| anyhow!("Failed to read JPEG metadata"))?;
+        if orig_info.width == 0 || orig_info.height == 0 {
+            return Err(anyhow!(
+                "Invalid JPEG dimensions: {}x{}",
+                orig_info.width,
+                orig_info.height
+            ));
+        }
+
+        let mut expected_w = u64::from(orig_info.width);
+        let mut expected_h = u64::from(orig_info.height);
+        if let Some(mw) = target_max_width.filter(|&mw| u32::from(orig_info.width) > mw) {
+            let req_w = mw.min(u32::from(u16::MAX)) as u16;
+            // Fast IDCT downscaling when supported (baseline JPEGs); falls back to full decode + resize otherwise.
+            // Pass `u16::MAX` as requested height so `choose_idct_size` selects strictly on width
+            // (`scaled(65535, 4) == 32768 < u16::MAX`), preventing 1/8 downscale on ultra-wide thin strips.
+            if let Ok((scaled_w, scaled_h)) = decoder.scale(req_w, u16::MAX) {
+                expected_w = u64::from(scaled_w);
+                expected_h = u64::from(scaled_h);
+            }
+        }
+
+        let expected_pixels = expected_w
+            .checked_mul(expected_h)
+            .ok_or_else(|| anyhow!("JPEG dimensions overflow pixel count"))?;
+        if expected_pixels > MAX_DECODED_IMAGE_PIXELS {
+            return Err(anyhow!(
+                "JPEG dimensions {}x{} ({} pixels) exceed maximum allowed {} pixels",
+                expected_w,
+                expected_h,
+                expected_pixels,
+                MAX_DECODED_IMAGE_PIXELS
+            ));
+        }
+
         let pixels = decoder.decode().with_context(|| "Failed to decode JPEG image")?;
         let info = decoder.info().ok_or_else(|| anyhow!("Failed to read JPEG metadata"))?;
-        let width = info.width as i32;
-        let height = info.height as i32;
+        let decoded_w = u32::from(info.width);
+        let decoded_h = u32::from(info.height);
+        if decoded_w == 0 || decoded_h == 0 {
+            return Err(anyhow!(
+                "Invalid decoded JPEG dimensions: {}x{}",
+                decoded_w,
+                decoded_h
+            ));
+        }
+
+        let decoded_pixels = u64::from(decoded_w)
+            .checked_mul(u64::from(decoded_h))
+            .ok_or_else(|| anyhow!("Decoded JPEG dimensions overflow pixel count"))?;
+        if decoded_pixels > MAX_DECODED_IMAGE_PIXELS {
+            return Err(anyhow!(
+                "Decoded JPEG dimensions {}x{} ({} pixels) exceed maximum allowed {} pixels",
+                decoded_w,
+                decoded_h,
+                decoded_pixels,
+                MAX_DECODED_IMAGE_PIXELS
+            ));
+        }
+
+        let rgba_capacity = (decoded_w as usize)
+            .checked_mul(decoded_h as usize)
+            .and_then(|px| px.checked_mul(4))
+            .ok_or_else(|| anyhow!("JPEG dimensions overflow RGBA buffer size"))?;
 
         let rgba_bytes = match info.pixel_format {
             jpeg_decoder::PixelFormat::RGB24 => {
-                let mut rgba = Vec::with_capacity((info.width as usize) * (info.height as usize) * 4);
+                let mut rgba = Vec::with_capacity(rgba_capacity);
                 for &[r, g, b] in pixels.as_chunks::<3>().0 {
                     rgba.extend_from_slice(&[r, g, b, 255]);
                 }
                 rgba
             }
             jpeg_decoder::PixelFormat::L8 => {
-                let mut rgba = Vec::with_capacity((info.width as usize) * (info.height as usize) * 4);
+                let mut rgba = Vec::with_capacity(rgba_capacity);
                 for &l in &pixels {
                     rgba.extend_from_slice(&[l, l, l, 255]);
                 }
                 rgba
             }
             jpeg_decoder::PixelFormat::L16 => {
-                let mut rgba = Vec::with_capacity((info.width as usize) * (info.height as usize) * 4);
+                let mut rgba = Vec::with_capacity(rgba_capacity);
                 for &[l, _] in pixels.as_chunks::<2>().0 {
                     rgba.extend_from_slice(&[l, l, l, 255]);
                 }
                 rgba
             }
             jpeg_decoder::PixelFormat::CMYK32 => {
-                let mut rgba = Vec::with_capacity((info.width as usize) * (info.height as usize) * 4);
+                let mut rgba = Vec::with_capacity(rgba_capacity);
                 for &[c, m, y, k] in pixels.as_chunks::<4>().0 {
                     let c = c as u32;
                     let m = m as u32;
@@ -319,22 +459,78 @@ fn decode_and_process_image(buffer: &[u8], _max_width: Option<i32>) -> Result<Cb
             }
         };
 
+        if let Some(mw) = target_max_width.filter(|&mw| decoded_w > mw) {
+            let target_h = compute_scaled_height(decoded_w, decoded_h, mw);
+            let rgba_img = image::RgbaImage::from_raw(decoded_w, decoded_h, rgba_bytes)
+                .ok_or_else(|| anyhow!("Decoded JPEG RGBA buffer size mismatch"))?;
+            let resized = image::imageops::resize(
+                &rgba_img,
+                mw,
+                target_h,
+                image::imageops::FilterType::Triangle,
+            );
+            return Ok(CbzPageData {
+                width: i32::try_from(resized.width()).context("Image width exceeds i32")?,
+                height: i32::try_from(resized.height()).context("Image height exceeds i32")?,
+                rgba_bytes: resized.into_raw(),
+            });
+        }
+
         return Ok(CbzPageData {
-            width,
-            height,
+            width: i32::try_from(decoded_w).context("Image width exceeds i32")?,
+            height: i32::try_from(decoded_h).context("Image height exceeds i32")?,
             rgba_bytes,
         });
     }
 
-    // Fallback for non-JPEG formats (PNG, WebP, GIF, etc.)
-    let img = image::load_from_memory(buffer)
+    // Fallback for non-JPEG formats (PNG, WebP, GIF, etc.) with bounded dimensions and allocation
+    let (header_w, header_h) = image::ImageReader::new(Cursor::new(buffer))
+        .with_guessed_format()
+        .with_context(|| "Failed to identify non-JPEG image format")?
+        .into_dimensions()
+        .with_context(|| "Failed to read non-JPEG image dimensions")?;
+    if header_w == 0 || header_h == 0 {
+        return Err(anyhow!("Invalid image dimensions: {}x{}", header_w, header_h));
+    }
+    let header_pixels = u64::from(header_w)
+        .checked_mul(u64::from(header_h))
+        .ok_or_else(|| anyhow!("Image dimensions overflow pixel count"))?;
+    if header_pixels > MAX_DECODED_IMAGE_PIXELS {
+        return Err(anyhow!(
+            "Image dimensions {}x{} ({} pixels) exceed maximum allowed {} pixels",
+            header_w,
+            header_h,
+            header_pixels,
+            MAX_DECODED_IMAGE_PIXELS
+        ));
+    }
+
+    let mut reader = image::ImageReader::new(Cursor::new(buffer))
+        .with_guessed_format()
+        .with_context(|| "Failed to identify non-JPEG image format")?;
+    let mut img_limits = image::Limits::default();
+    img_limits.max_alloc = Some(MAX_NON_JPEG_ALLOC_BYTES);
+    reader.limits(img_limits);
+    let img = reader
+        .decode()
         .with_context(|| "Failed to decode non-JPEG image")?;
-    let rgba = img.to_rgba8();
+    let (orig_w, orig_h) = img.dimensions();
+    if orig_w == 0 || orig_h == 0 {
+        return Err(anyhow!("Invalid image dimensions: {}x{}", orig_w, orig_h));
+    }
+
+    let rgba = if let Some(mw) = target_max_width.filter(|&mw| orig_w > mw) {
+        let target_h = compute_scaled_height(orig_w, orig_h, mw);
+        img.resize_exact(mw, target_h, image::imageops::FilterType::Triangle)
+            .to_rgba8()
+    } else {
+        img.to_rgba8()
+    };
     let (width, height) = rgba.dimensions();
 
     Ok(CbzPageData {
-        width: width as i32,
-        height: height as i32,
+        width: i32::try_from(width).context("Image width exceeds i32")?,
+        height: i32::try_from(height).context("Image height exceeds i32")?,
         rgba_bytes: rgba.into_raw(),
     })
 }
@@ -390,26 +586,20 @@ pub fn get_cbz_page(
     timed!("get_cbz_page", {
         let entries = get_cached_or_read_entries(&path)?;
 
+        if entries.is_empty() {
+            return Err(anyhow!("Archive contains no supported images"));
+        }
+
         if index < 0 || index as usize >= entries.len() {
-            return Err(anyhow!("Page index {} out of range (0-{})", index, entries.len() - 1));
+            return Err(anyhow!(
+                "Page index {} out of range (0-{})",
+                index,
+                entries.len() - 1
+            ));
         }
 
         let entry_name = &entries[index as usize];
         let buffer = read_image_bytes(&path, entry_name)?;
         decode_and_process_image(&buffer, max_width)
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_is_image_file() {
-        assert!(is_image_file("page.jpg"));
-        assert!(is_image_file("PAGE.PNG"));
-        assert!(is_image_file("test.webp"));
-        assert!(!is_image_file("readme.txt"));
-        assert!(!is_image_file("folder/"));
-    }
 }

@@ -25,6 +25,7 @@ import 'package:ferrous/features/reader/tts_highlight_extension.dart';
 import 'package:ferrous/data/models/tts_highlight_mode.dart';
 import 'package:ferrous/data/models/tts_highlight_style.dart';
 import 'package:ferrous/data/services/tts_service.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 
 class TxtContentViewer extends StatefulWidget {
@@ -310,7 +311,11 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
     try {
       currentTheme = context.watch<AppTheme?>();
     } catch (_) {}
-    final isEInk = currentTheme == AppTheme.eInk;
+    final contextAmbiance = context.ambiance;
+    final ambiance = (currentTheme != null && contextAmbiance.appTheme != currentTheme)
+        ? AppAmbianceTheme.forTheme(currentTheme)
+        : contextAmbiance;
+    final isEInk = ambiance.isEInk;
     final fontData = ReaderFontHelper.resolveFont(
       themeConfig.fontFamily,
       themeConfig.fontWeight,
@@ -337,6 +342,7 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
         highlightStyle: highlightStyle,
         primaryColor: Theme.of(context).colorScheme.primary,
         isEInk: isEInk,
+        ambiance: ambiance,
       );
     }
 
@@ -347,13 +353,17 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
         final id = ctx.attributes['data-id'] ?? '';
         final colorVal =
             int.tryParse(ctx.attributes['data-color'] ?? '') ?? 0xFFFFF176;
-        final resolvedVal = isEInk
-            ? AnnotationColorPalette.resolveEInkColor(colorVal)
-            : AnnotationColorPalette.resolveStandardColor(colorVal);
+        final resolvedVal = AnnotationColorPalette.resolveColorForTheme(
+          ambiance.appTheme,
+          colorVal,
+        );
         final color = Color(resolvedVal);
+        final fillAlpha = AnnotationColorPalette.highlightFillAlphaFor(
+          ambiance.appTheme,
+        );
         final style = ctx.style?.generateTextStyle() ?? const TextStyle();
         final hStyle = style.copyWith(
-          backgroundColor: isEInk ? color : color.withValues(alpha: 0.35),
+          backgroundColor: isEInk ? color : color.withValues(alpha: fillAlpha),
           color: isEInk
               ? AnnotationColorPalette.eInkForegroundFor(resolvedVal)
               : null,
@@ -400,12 +410,14 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
       isPaged: widget.pageSlice != null,
       primaryColor: primaryColor,
       isEInk: isEInk,
+      ambiance: ambiance,
     );
     final fullViewSearchExtension = SearchHighlightExtension.build(
       searchController: widget.searchController,
       isPaged: true,
       primaryColor: primaryColor,
       isEInk: isEInk,
+      ambiance: ambiance,
     );
 
     return [
@@ -456,6 +468,7 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
               highlightStyle: highlightStyle,
               primaryColor: primaryColor,
               isEInk: isEInk,
+              ambiance: ambiance,
             ),
             resolveSearchHighlightStyle: (baseStyle, {required isActive}) =>
                 SearchHighlightExtension.resolveStyle(
@@ -463,6 +476,7 @@ class _TxtContentViewerState extends State<TxtContentViewer> {
               isActive: isActive,
               primaryColor: primaryColor,
               isEInk: isEInk,
+              ambiance: ambiance,
             ),
           );
         },

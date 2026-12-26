@@ -156,6 +156,11 @@ class EpubChapterController extends ChangeNotifier {
   final Set<int> _inFlightChapterParses = {};
   int _backgroundParseEpoch = 0;
   String? _mediaCacheDir;
+  Directory? _retainedMediaDir;
+  String? _retainedMediaKey;
+  int _activeMediaExtractions = 0;
+  bool _pendingCleanupAfterExtraction = false;
+  bool _isDisposed = false;
 
   List<String> _allChapterContents = const [];
   List<String> _allChapterPlainTexts = const [];
@@ -227,6 +232,8 @@ class EpubChapterController extends ChangeNotifier {
   double _lastScrollPosition;
 
   // Getters
+  Directory? get mediaCacheDirectory =>
+      _retainedMediaDir ?? (_mediaCacheDir != null ? Directory(_mediaCacheDir!) : null);
   List<EpubChapterInfo>? get chapters => _chapters;
   List<String> get allChapterContents => _allChapterContents;
   List<String> get allChapterPlainTexts => _allChapterPlainTexts;
@@ -398,24 +405,47 @@ class EpubChapterController extends ChangeNotifier {
         final resolver = BookFileResolver();
         final resolved = await resolver.resolve(book);
         _resolvedFile = resolved;
+        if (_isDisposed) {
+          _releaseResolvedAndMedia();
+          return;
+        }
         final bytes = await File(resolved.path).readAsBytes();
+        if (_isDisposed) {
+          _releaseResolvedAndMedia();
+          return;
+        }
 
         String? cacheDir;
         try {
           final tempDir = await getTemporaryDirectory();
           cacheDir = '${tempDir.path}/epub_media/${book.id}';
-          BookFileResolver.retainMedia('epub_${book.id}');
+          final mediaDir = Directory(cacheDir);
+          _retainedMediaDir = mediaDir;
+          _retainedMediaKey = 'epub_${book.id}';
+          BookFileResolver.retainMedia(_retainedMediaKey!, dir: mediaDir);
         } catch (_) {}
         _mediaCacheDir = cacheDir;
 
-        final stage1 = await compute(
-          _parseEpubStage1Isolated,
-          _EpubStage1Params(
-            bytes: bytes,
-            cacheDir: cacheDir,
-            targetChapter: _currentChapterIndex,
-          ),
-        );
+        if (_isDisposed) {
+          _releaseResolvedAndMedia();
+          return;
+        }
+
+        _beginMediaExtraction();
+        final _EpubStage1Result stage1;
+        try {
+          stage1 = await compute(
+            _parseEpubStage1Isolated,
+            _EpubStage1Params(
+              bytes: bytes,
+              cacheDir: cacheDir,
+              targetChapter: _currentChapterIndex,
+            ),
+          );
+        } finally {
+          _endMediaExtraction();
+        }
+        if (_isDisposed) return;
 
         if (stage1.chapters.isEmpty) {
           _error = "No chapters found in EPUB";
@@ -498,21 +528,33 @@ class EpubChapterController extends ChangeNotifier {
 
         // If the book does not have an existing cover file, extract in background
         final currentCover = book.coverPath;
-        if (currentCover == null || currentCover.isEmpty || !File(currentCover).existsSync()) {
+        if (!_isDisposed &&
+            (currentCover == null || currentCover.isEmpty || !File(currentCover).existsSync())) {
+          _beginMediaExtraction();
           unawaited(() async {
             try {
               final appDir = await getApplicationDocumentsDirectory();
+              if (_isDisposed) return;
               final coverPath = '${appDir.path}/covers/${book.id}.png';
               final extracted = await EpubCoverExtractor.extractCover(resolved.path, coverPath);
               if (extracted != null && File(extracted).existsSync()) {
                 await repository.updateCoverPath(book.id, extracted);
-                notifyListeners();
+                if (!_isDisposed) {
+                  notifyListeners();
+                }
               }
-            } catch (_) {}
+            } catch (_) {
+            } finally {
+              _endMediaExtraction();
+            }
           }());
         }
       } catch (e, stack) {
         DiagnosticLogger.instance.logError('EPUB', e, stack);
+        if (_isDisposed) {
+          _releaseResolvedAndMedia();
+          return;
+        }
         _error = e.toString();
         _isLoading = false;
         notifyListeners();
@@ -560,6 +602,7 @@ class EpubChapterController extends ChangeNotifier {
   }
 
   Future<void> ensureChapterParsed(int index) async {
+    if (_isDisposed) return;
     final total = _rawChapterHtmls.length;
     if (index < 0 || index >= total) return;
     if (isChapterParsed(index) && !_unresolvedImageChapters.contains(index)) return;
@@ -568,20 +611,28 @@ class EpubChapterController extends ChangeNotifier {
 
     try {
       String rawHtml = _rawChapterHtmls[index];
-      if (_unresolvedImageChapters.contains(index) && _resolvedFile != null) {
-        final resolvedMap = await compute(
-          _resolveEpubImagesIsolated,
-          _EpubResolveImagesParams(
-            epubPath: _resolvedFile!.path,
-            chaptersByIndex: {
-              index: (
-                html: rawHtml,
-                chapterPath: index < _chapterSourceFiles.length ? _chapterSourceFiles[index] : '',
-              ),
-            },
-            cacheDir: _mediaCacheDir,
-          ),
-        );
+      final resolvedPath = _resolvedFile?.path;
+      if (_unresolvedImageChapters.contains(index) && resolvedPath != null && !_isDisposed) {
+        _beginMediaExtraction();
+        final Map<int, String> resolvedMap;
+        try {
+          resolvedMap = await compute(
+            _resolveEpubImagesIsolated,
+            _EpubResolveImagesParams(
+              epubPath: resolvedPath,
+              chaptersByIndex: {
+                index: (
+                  html: rawHtml,
+                  chapterPath: index < _chapterSourceFiles.length ? _chapterSourceFiles[index] : '',
+                ),
+              },
+              cacheDir: _mediaCacheDir,
+            ),
+          );
+        } finally {
+          _endMediaExtraction();
+        }
+        if (_isDisposed) return;
         final withImages = resolvedMap[index];
         if (withImages != null) {
           rawHtml = withImages;
@@ -590,6 +641,7 @@ class EpubChapterController extends ChangeNotifier {
         _unresolvedImageChapters.remove(index);
       }
 
+      if (_isDisposed) return;
       final parsedMap = await compute(
         _parseEpubChapterBatchIsolated,
         _EpubBatchParseParams(
@@ -605,6 +657,7 @@ class EpubChapterController extends ChangeNotifier {
           computeSentences: index == _currentChapterIndex,
         ),
       );
+      if (_isDisposed) return;
       final artifact = parsedMap[index];
       if (artifact != null) {
         _applyParsedEpubChapter(index, artifact);
@@ -624,11 +677,11 @@ class EpubChapterController extends ChangeNotifier {
   ) {
     final epoch = ++_backgroundParseEpoch;
     final total = _rawChapterHtmls.length;
-    if (total <= 1) return;
+    if (total <= 1 || _isDisposed) return;
 
     unawaited(() async {
       // 1. Resolve images in background once for any non-target chapters that have images
-      if (_unresolvedImageChapters.isNotEmpty) {
+      if (!_isDisposed && _unresolvedImageChapters.isNotEmpty) {
         final pendingImages = Map<int, ({String html, String chapterPath})>.fromEntries(
           _unresolvedImageChapters
               .where((idx) => idx >= 0 && idx < total)
@@ -643,6 +696,7 @@ class EpubChapterController extends ChangeNotifier {
               ),
         );
         if (pendingImages.isNotEmpty) {
+          _beginMediaExtraction();
           try {
             final resolvedImages = await compute(
               _resolveEpubImagesIsolated,
@@ -652,7 +706,7 @@ class EpubChapterController extends ChangeNotifier {
                 cacheDir: cacheDir,
               ),
             );
-            if (epoch != _backgroundParseEpoch) return;
+            if (_isDisposed || epoch != _backgroundParseEpoch) return;
             for (final entry in resolvedImages.entries) {
               _rawChapterHtmls[entry.key] = entry.value;
               _unresolvedImageChapters.remove(entry.key);
@@ -661,9 +715,13 @@ class EpubChapterController extends ChangeNotifier {
                 _parsedChapterFlags[entry.key] = false;
               }
             }
-          } catch (_) {}
+          } catch (_) {
+          } finally {
+            _endMediaExtraction();
+          }
         }
       }
+      if (_isDisposed || epoch != _backgroundParseEpoch) return;
 
       // 2. Build priority order: immediate neighbors first, then expanding outward
       final order = <int>[];
@@ -2264,23 +2322,48 @@ class EpubChapterController extends ChangeNotifier {
     });
   }
 
-  void cleanup() {
-    _backgroundParseEpoch++;
-    final resolved = _resolvedFile;
-    if (resolved != null) {
-      _resolvedFile = null;
-      unawaited(BookFileResolver().release(resolved));
-      unawaited(() async {
-        try {
-          final tempDir = await getTemporaryDirectory();
-          final mediaDir = Directory('${tempDir.path}/epub_media/${book.id}');
-          await BookFileResolver.releaseMedia(
-            key: 'epub_${book.id}',
-            dir: mediaDir,
-          );
-        } catch (_) {}
-      }());
+  void _beginMediaExtraction() {
+    _activeMediaExtractions++;
+  }
+
+  void _endMediaExtraction() {
+    if (_activeMediaExtractions > 0) {
+      _activeMediaExtractions--;
     }
+    if (_activeMediaExtractions == 0 &&
+        (_pendingCleanupAfterExtraction || _isDisposed)) {
+      _pendingCleanupAfterExtraction = false;
+      _releaseResolvedAndMedia();
+    }
+  }
+
+  void _releaseResolvedAndMedia() {
+    if (_activeMediaExtractions > 0) {
+      _pendingCleanupAfterExtraction = true;
+      return;
+    }
+    final resolved = _resolvedFile;
+    final mediaDir = _retainedMediaDir;
+    final mediaKey = _retainedMediaKey;
+    _resolvedFile = null;
+    _retainedMediaDir = null;
+    _retainedMediaKey = null;
+
+    if (resolved != null) {
+      unawaited(BookFileResolver().release(resolved));
+    }
+    if (mediaDir != null && mediaKey != null) {
+      unawaited(BookFileResolver.releaseMedia(
+        key: mediaKey,
+        dir: mediaDir,
+      ));
+    }
+  }
+
+  void cleanup() {
+    _isDisposed = true;
+    _backgroundParseEpoch++;
+    _releaseResolvedAndMedia();
     if (!_scrollController.hasClients) {
       _scrollController.dispose();
     }

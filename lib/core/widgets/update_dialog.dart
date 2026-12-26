@@ -1,10 +1,17 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/services/update_service.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 
-/// Shows update dialog and returns true if user chose to update
-Future<bool> showUpdateDialog(BuildContext context, UpdateInfo updateInfo) async {
-  final result = await showDialog<bool>(
+/// Shows themed update dialog and returns true if user chose to update.
+Future<bool> showUpdateDialog(
+  BuildContext context,
+  UpdateInfo updateInfo,
+) async {
+  final result = await showAmbianceDialog<bool>(
     context: context,
     barrierDismissible: false,
     builder: (context) => _UpdateDialog(updateInfo: updateInfo),
@@ -20,14 +27,18 @@ class _UpdateDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    
-    return AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+    final ambiance = context.ambiance;
+    final isEInk = ambiance.isEInk;
+
+    return AmbianceDialogFrame(
       title: Row(
         children: [
-          Icon(Icons.system_update, color: theme.colorScheme.primary),
+          Icon(
+            Icons.system_update,
+            color: isEInk ? EInkTokens.carbonInk : theme.colorScheme.primary,
+          ),
           const SizedBox(width: 12),
-          const Text('Update Available'),
+          const Expanded(child: Text('Update Available')),
         ],
       ),
       content: Column(
@@ -47,23 +58,30 @@ class _UpdateDialog extends StatelessWidget {
           const SizedBox(height: 16),
           Text(
             'A new version of Ferrous is available. Update now to get the latest features and improvements.',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
+            style: (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+              color: isEInk
+                  ? EInkTokens.secondaryInk
+                  : theme.colorScheme.onSurface.withValues(alpha: 0.74),
             ),
           ),
         ],
       ),
       actions: [
-        TextButton(
+        AmbianceActionButton(
+          label: 'Later',
+          compact: true,
           onPressed: () => Navigator.of(context).pop(false),
-          child: const Text('Later'),
         ),
-        FilledButton.icon(
+        AmbianceActionButton(
+          label: 'Update',
+          icon: Icons.download,
+          isPrimary: true,
+          compact: true,
           onPressed: () async {
-            final url = updateInfo.downloadUrl.isNotEmpty 
-                ? updateInfo.downloadUrl 
+            final url = updateInfo.downloadUrl.isNotEmpty
+                ? updateInfo.downloadUrl
                 : updateInfo.htmlUrl;
-            
+
             if (await canLaunchUrl(Uri.parse(url))) {
               await launchUrl(
                 Uri.parse(url),
@@ -74,8 +92,6 @@ class _UpdateDialog extends StatelessWidget {
               Navigator.of(context).pop(true);
             }
           },
-          icon: const Icon(Icons.download),
-          label: const Text('Update'),
         ),
       ],
     );
@@ -96,33 +112,22 @@ class _VersionRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    
+    final ambiance = context.ambiance;
+
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         Text(
           label,
-          style: theme.textTheme.bodyMedium?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
+          style: (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+            color: ambiance.isEInk
+                ? EInkTokens.secondaryInk
+                : theme.colorScheme.onSurface.withValues(alpha: 0.72),
           ),
         ),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          decoration: BoxDecoration(
-            color: highlight 
-                ? theme.colorScheme.primaryContainer 
-                : theme.colorScheme.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Text(
-            'v$version',
-            style: theme.textTheme.labelMedium?.copyWith(
-              color: highlight
-                  ? theme.colorScheme.onPrimaryContainer
-                  : theme.colorScheme.onSurfaceVariant,
-              fontWeight: highlight ? FontWeight.bold : FontWeight.normal,
-            ),
-          ),
+        AmbianceBadge(
+          label: 'v$version',
+          isHighlighted: highlight,
         ),
       ],
     );

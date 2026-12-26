@@ -1,10 +1,10 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:provider/provider.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/models/library_location.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/data/services/saf_service.dart';
-import 'package:ferrous/features/reader/widgets/kindle_popup_menu.dart';
-import 'package:ferrous/features/settings/app_themes.dart';
 
 class LocationCard extends StatelessWidget {
   final LibraryLocation location;
@@ -29,32 +29,24 @@ class LocationCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final currentTheme = context.watch<AppTheme>();
-    final isEInk = currentTheme == AppTheme.eInk;
-    final isDark = theme.brightness == Brightness.dark;
+    final ambiance = context.ambiance;
+    final isEInk = ambiance.isEInk;
     final isLinked = location.storageMode == SafStorageMode.linked;
 
-    return Card(
-      elevation: 0,
-      color: isEInk ? const Color(0xFFE0DCD3) : null,
+    return AmbianceSurfaceCard(
       margin: const EdgeInsets.only(bottom: 12),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(isEInk ? 2 : 16),
-        side: BorderSide(
-          color: isEInk
-              ? const Color(0xFF1A1A18)
-              : (location.isValid
-                  ? (isDark ? const Color(0xFF2B2824) : const Color(0xFFE2E7ED))
-                  : Colors.redAccent.withValues(alpha: 0.5)),
-          width: isEInk ? 1.0 : (location.isValid ? 1.0 : 1.5),
-        ),
-      ),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(isEInk ? 2 : 16),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
+      padding: const EdgeInsets.all(16),
+      onTap: onTap,
+      backgroundColor: isEInk
+          ? EInkTokens.paperSecondary
+          : ambiance.surface.primarySurface,
+      borderColor: isEInk
+          ? EInkTokens.carbonInk
+          : (location.isValid
+              ? ambiance.surface.borderColor
+              : theme.colorScheme.error.withValues(alpha: 0.6)),
+      borderWidth: location.isValid ? ambiance.surface.hairlineBorderWidth : 1.5,
+      child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
@@ -160,13 +152,10 @@ class LocationCard extends StatelessWidget {
                     ),
                   // Overflow menu
                   PopupMenuButton<String>(
-                    icon: Icon(Icons.more_vert_rounded, color: isEInk ? const Color(0xFF1A1A18) : null),
-                    shape: isEInk
-                        ? const KindlePopupShape()
-                        : RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                    color: isEInk ? const Color(0xFFEAE6DF) : null,
+                    icon: Icon(Icons.more_vert_rounded, color: isEInk ? EInkTokens.carbonInk : null),
+                    shape: AmbiancePopupShape.fromAmbiance(ambiance),
+                    color: ambiance.surface.primarySurface,
+                    surfaceTintColor: Colors.transparent,
                     elevation: isEInk ? 0 : 4,
                     onSelected: (value) {
                       switch (value) {
@@ -187,90 +176,46 @@ class LocationCard extends StatelessWidget {
                           break;
                       }
                     },
-                    itemBuilder: (context) => isEInk
-                        ? [
-                            const PopupMenuItem(
-                              value: 'view',
-                              padding: EdgeInsets.zero,
-                              height: 42,
-                              child: KindlePopupItem(
-                                icon: Icons.auto_stories_outlined,
-                                label: 'View Books',
-                              ),
-                            ),
-                            const PopupMenuItem(
-                              value: 'details',
-                              padding: EdgeInsets.zero,
-                              height: 42,
-                              child: KindlePopupItem(
-                                icon: Icons.info_outline_rounded,
-                                label: 'Folder Details',
-                              ),
-                            ),
-                            PopupMenuItem(
-                              value: 'toggle_mode',
-                              padding: EdgeInsets.zero,
-                              height: 42,
-                              child: KindlePopupItem(
-                                icon: Icons.swap_horiz_rounded,
-                                label: isLinked ? 'Switch to Imported' : 'Switch to Linked',
-                              ),
-                            ),
-                            const KindlePopupDivider(),
-                            const PopupMenuItem(
-                              value: 'remove',
-                              padding: EdgeInsets.zero,
-                              height: 42,
-                              child: KindlePopupItem(
-                                icon: Icons.delete_outline_rounded,
-                                label: 'Remove Location',
-                                isDestructive: true,
-                              ),
-                            ),
-                          ]
-                        : [
-                            const PopupMenuItem(
-                              value: 'view',
-                              child: Row(
-                                children: [
-                                  Icon(Icons.auto_stories_outlined, size: 18),
-                                  SizedBox(width: 12),
-                                  Text('View Books'),
-                                ],
-                              ),
-                            ),
-                            const PopupMenuItem(
-                              value: 'details',
-                              child: Row(
-                                children: [
-                                  Icon(Icons.info_outline_rounded, size: 18),
-                                  SizedBox(width: 12),
-                                  Text('Folder Details'),
-                                ],
-                              ),
-                            ),
-                            PopupMenuItem(
-                              value: 'toggle_mode',
-                              child: Row(
-                                children: [
-                                  const Icon(Icons.swap_horiz_rounded, size: 18),
-                                  const SizedBox(width: 12),
-                                  Text(isLinked ? 'Switch to Imported' : 'Switch to Linked'),
-                                ],
-                              ),
-                            ),
-                            const PopupMenuDivider(),
-                            const PopupMenuItem(
-                              value: 'remove',
-                              child: Row(
-                                children: [
-                                  Icon(Icons.delete_outline_rounded, size: 18, color: Colors.redAccent),
-                                  SizedBox(width: 12),
-                                  Text('Remove Location', style: TextStyle(color: Colors.redAccent)),
-                                ],
-                              ),
-                            ),
-                          ],
+                    itemBuilder: (context) => <PopupMenuEntry<String>>[
+                      const PopupMenuItem<String>(
+                        value: 'view',
+                        padding: EdgeInsets.zero,
+                        height: 42,
+                        child: AmbiancePopupItem(
+                          icon: Icons.auto_stories_outlined,
+                          label: 'View Books',
+                        ),
+                      ),
+                      const PopupMenuItem<String>(
+                        value: 'details',
+                        padding: EdgeInsets.zero,
+                        height: 42,
+                        child: AmbiancePopupItem(
+                          icon: Icons.info_outline_rounded,
+                          label: 'Folder Details',
+                        ),
+                      ),
+                      PopupMenuItem<String>(
+                        value: 'toggle_mode',
+                        padding: EdgeInsets.zero,
+                        height: 42,
+                        child: AmbiancePopupItem(
+                          icon: Icons.swap_horiz_rounded,
+                          label: isLinked ? 'Switch to Imported' : 'Switch to Linked',
+                        ),
+                      ),
+                      const AmbiancePopupDivider(),
+                      const PopupMenuItem<String>(
+                        value: 'remove',
+                        padding: EdgeInsets.zero,
+                        height: 42,
+                        child: AmbiancePopupItem(
+                          icon: Icons.delete_outline_rounded,
+                          label: 'Remove Location',
+                          isDestructive: true,
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -518,8 +463,6 @@ class LocationCard extends StatelessWidget {
               ),
             ],
           ),
-        ),
-      ),
     );
   }
 }

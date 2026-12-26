@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_html/flutter_html.dart';
 import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 import 'package:ferrous/features/reader/controllers/chapter_search_controller.dart';
 import 'package:ferrous/features/reader/html_search_highlight_helper.dart';
 
@@ -19,8 +20,10 @@ class SearchHighlightExtension {
     required bool isActive,
     required Color primaryColor,
     required bool isEInk,
+    AppAmbianceTheme? ambiance,
   }) {
-    if (isEInk) {
+    final bool effectiveEInk = isEInk || (ambiance?.isEInk ?? false);
+    if (effectiveEInk) {
       if (isActive) {
         return baseStyle.copyWith(
           backgroundColor: EInkTokens.carbonInk,
@@ -30,6 +33,23 @@ class SearchHighlightExtension {
       return baseStyle.copyWith(
         backgroundColor: EInkTokens.halftoneHighlight,
         color: EInkTokens.carbonInk,
+      );
+    }
+
+    if (ambiance != null) {
+      final hl = ambiance.highlights;
+      if (isActive) {
+        return baseStyle.copyWith(
+          backgroundColor: hl.activeSearchBg,
+          color: hl.activeSearchFg,
+          decoration: TextDecoration.underline,
+          decorationColor: hl.activeSearchFg,
+          decorationThickness: 1.5,
+        );
+      }
+      return baseStyle.copyWith(
+        backgroundColor: hl.passiveSearchBg,
+        color: hl.passiveSearchFg ?? baseStyle.color,
       );
     }
 
@@ -52,6 +72,7 @@ class SearchHighlightExtension {
     required bool isPaged,
     required Color primaryColor,
     required bool isEInk,
+    AppAmbianceTheme? ambiance,
   }) {
     return TagExtension.inline(
       tagsToExtend: {
@@ -66,6 +87,7 @@ class SearchHighlightExtension {
           isActive: isActive,
           primaryColor: primaryColor,
           isEInk: isEInk,
+          ambiance: ambiance,
         );
 
         InlineSpan recolor(InlineSpan span) {

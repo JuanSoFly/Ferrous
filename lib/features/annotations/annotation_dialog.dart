@@ -1,7 +1,10 @@
 ﻿import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
-import 'package:provider/provider.dart';
+import 'package:flutter/services.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 import 'package:ferrous/core/utils/annotation_color_palette.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 
 class AnnotationDialog extends StatefulWidget {
@@ -38,57 +41,48 @@ class _AnnotationDialogState extends State<AnnotationDialog> {
     super.dispose();
   }
 
-  bool get _isEditing => widget.initialNote != null || widget.initialColor != null;
+  bool get _isEditing =>
+      widget.initialNote != null || widget.initialColor != null;
 
   @override
   Widget build(BuildContext context) {
-    AppTheme? currentTheme;
-    try {
-      currentTheme = context.watch<AppTheme?>();
-    } catch (_) {}
-    final isEInk = currentTheme == AppTheme.eInk;
+    final theme = Theme.of(context);
+    final ambiance = context.ambiance;
+    final isEInk = ambiance.isEInk;
+    final bool sharp = isEInk || ambiance.appTheme == AppTheme.console;
 
-    final colorOptions = isEInk
-        ? AnnotationColorPalette.eInkColors
-        : AnnotationColorPalette.standardColors;
+    final colorOptions =
+        AnnotationColorPalette.swatchesForTheme(ambiance.appTheme);
+    final activeColor = AnnotationColorPalette.resolveColorForTheme(
+      ambiance.appTheme,
+      _selectedColor,
+    );
+    final leftBar = AnnotationColorPalette.leftBarFor(
+      ambiance.appTheme,
+      activeColor,
+    );
+    final quoteFg = isEInk
+        ? AnnotationColorPalette.eInkForegroundFor(activeColor)
+        : theme.colorScheme.onSurface;
 
-    final activeColor = isEInk
-        ? AnnotationColorPalette.resolveEInkColor(_selectedColor)
-        : AnnotationColorPalette.resolveStandardColor(_selectedColor);
-
-    return AlertDialog(
-      backgroundColor: isEInk ? const Color(0xFFEAE6DF) : null,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(isEInk ? 2 : 16),
-        side: isEInk ? const BorderSide(color: Color(0xFF1A1A18), width: 1.5) : BorderSide.none,
-      ),
-      title: Text(
-        _isEditing ? 'Edit Annotation' : 'Add Annotation',
-        style: isEInk
-            ? GoogleFonts.robotoSlab(
-                fontWeight: FontWeight.bold,
-                color: const Color(0xFF1A1A18),
-              )
-            : null,
-      ),
+    return AmbianceDialogFrame(
+      title: Text(_isEditing ? 'Edit Annotation' : 'Add Annotation'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Container(
-              padding: const EdgeInsets.all(8),
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
                 color: isEInk
                     ? Color(activeColor)
-                    : Color(activeColor).withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(isEInk ? 2 : 0),
+                    : Color(activeColor).withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(ambiance.radius.control),
                 border: isEInk
                     ? Border(
-                        left: BorderSide(
-                          color: AnnotationColorPalette.eInkLeftBarFor(activeColor),
-                          width: 3.5,
-                        ),
+                        left: BorderSide(color: leftBar, width: 3.5),
                         top: const BorderSide(
                           color: AnnotationColorPalette.eInkBorderMuted,
                           width: 1,
@@ -102,16 +96,17 @@ class _AnnotationDialogState extends State<AnnotationDialog> {
                           width: 1,
                         ),
                       )
-                    : Border(left: BorderSide(color: Color(activeColor), width: 4)),
+                    : Border(
+                        left: BorderSide(color: leftBar, width: 4),
+                      ),
               ),
               child: Text(
                 widget.selectedText,
-                style: isEInk
-                    ? GoogleFonts.robotoSlab(
-                        fontStyle: FontStyle.italic,
-                        color: AnnotationColorPalette.eInkForegroundFor(activeColor),
-                      )
-                    : const TextStyle(fontStyle: FontStyle.italic),
+                style: (theme.textTheme.bodyMedium ?? const TextStyle())
+                    .copyWith(
+                  fontStyle: FontStyle.italic,
+                  color: quoteFg,
+                ),
                 maxLines: 3,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -119,71 +114,92 @@ class _AnnotationDialogState extends State<AnnotationDialog> {
             const SizedBox(height: 16),
             Text(
               'Note (Optional)',
-              style: isEInk ? const TextStyle(color: Color(0xFF1A1A18), fontWeight: FontWeight.bold) : null,
+              style: (theme.textTheme.labelLarge ?? const TextStyle()).copyWith(
+                color: isEInk
+                    ? EInkTokens.carbonInk
+                    : theme.colorScheme.onSurface,
+                fontWeight: FontWeight.w700,
+              ),
             ),
             const SizedBox(height: 8),
             TextField(
               controller: _noteController,
-              style: isEInk ? const TextStyle(color: Color(0xFF1A1A18)) : null,
+              style: isEInk ? const TextStyle(color: EInkTokens.carbonInk) : null,
               decoration: InputDecoration(
                 hintText: 'Enter your thoughts...',
-                filled: isEInk,
-                fillColor: isEInk ? const Color(0xFFE0DCD3) : null,
+                filled: true,
+                fillColor: ambiance.surface.secondarySurface,
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(isEInk ? 2 : 4),
-                  borderSide: isEInk ? const BorderSide(color: Color(0xFF1A1A18)) : const BorderSide(),
+                  borderRadius: BorderRadius.circular(ambiance.radius.control),
+                  borderSide: BorderSide(
+                    color: isEInk
+                        ? EInkTokens.carbonInk
+                        : ambiance.surface.borderColor,
+                  ),
                 ),
-                enabledBorder: isEInk
-                    ? OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(2),
-                        borderSide: const BorderSide(color: Color(0xFF1A1A18)),
-                      )
-                    : null,
-                focusedBorder: isEInk
-                    ? OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(2),
-                        borderSide: const BorderSide(color: Color(0xFF1A1A18), width: 2),
-                      )
-                    : null,
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(ambiance.radius.control),
+                  borderSide: BorderSide(
+                    color: isEInk
+                        ? EInkTokens.carbonInk
+                        : ambiance.surface.borderColor,
+                  ),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(ambiance.radius.control),
+                  borderSide: BorderSide(
+                    color: ambiance.surface.activeBorderColor,
+                    width: 1.5,
+                  ),
+                ),
               ),
               maxLines: 3,
             ),
             const SizedBox(height: 16),
             Text(
               'Color',
-              style: isEInk ? const TextStyle(color: Color(0xFF1A1A18), fontWeight: FontWeight.bold) : null,
+              style: (theme.textTheme.labelLarge ?? const TextStyle()).copyWith(
+                color: isEInk
+                    ? EInkTokens.carbonInk
+                    : theme.colorScheme.onSurface,
+                fontWeight: FontWeight.w700,
+              ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: colorOptions.map((color) {
                 final isSelected = activeColor == color;
+                final checkColor = AnnotationColorPalette.foregroundFor(
+                  ambiance.appTheme,
+                  color,
+                );
                 return GestureDetector(
                   onTap: () {
-                    setState(() {
-                      _selectedColor = color;
-                    });
+                    HapticFeedback.selectionClick();
+                    setState(() => _selectedColor = color);
                   },
-                  child: Container(
-                    width: 32,
-                    height: 32,
+                  child: AnimatedContainer(
+                    duration: ambiance.motion.effectiveDuration(
+                      context,
+                      ambiance.motion.microDuration,
+                    ),
+                    width: 34,
+                    height: 34,
                     decoration: BoxDecoration(
                       color: Color(color),
-                      borderRadius: isEInk ? BorderRadius.circular(2) : null,
-                      shape: isEInk ? BoxShape.rectangle : BoxShape.circle,
+                      borderRadius: BorderRadius.circular(sharp ? 2.0 : 17.0),
                       border: Border.all(
                         color: isSelected
-                            ? (isEInk ? const Color(0xFF1A1A18) : Theme.of(context).colorScheme.onSurface)
-                            : (isEInk ? const Color(0xFF9E9A90) : Colors.transparent),
-                        width: isSelected ? 2.5 : 1,
+                            ? (isEInk
+                                ? EInkTokens.carbonInk
+                                : theme.colorScheme.onSurface)
+                            : ambiance.surface.borderColor,
+                        width: isSelected ? 2.5 : 1.0,
                       ),
                     ),
-                    child: isSelected && isEInk
-                        ? Icon(
-                            Icons.check,
-                            size: 16,
-                            color: AnnotationColorPalette.eInkForegroundFor(color),
-                          )
+                    child: isSelected
+                        ? Icon(Icons.check, size: 16, color: checkColor)
                         : null,
                   ),
                 );
@@ -193,31 +209,21 @@ class _AnnotationDialogState extends State<AnnotationDialog> {
         ),
       ),
       actions: [
-        TextButton(
+        AmbianceActionButton(
+          label: 'Cancel',
+          compact: true,
           onPressed: () => Navigator.pop(context),
-          style: isEInk
-              ? TextButton.styleFrom(
-                  foregroundColor: const Color(0xFF1A1A18),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(2)),
-                )
-              : null,
-          child: const Text('Cancel'),
         ),
-        FilledButton(
+        AmbianceActionButton(
+          label: _isEditing ? 'Update' : 'Save',
+          isPrimary: true,
+          compact: true,
           onPressed: () {
-            Navigator.pop(context, {
+            Navigator.pop(context, <String, dynamic>{
               'note': _noteController.text.trim(),
               'color': activeColor,
             });
           },
-          style: isEInk
-              ? FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFF1A1A18),
-                  foregroundColor: const Color(0xFFEAE6DF),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(2)),
-                )
-              : null,
-          child: Text(_isEditing ? 'Update' : 'Save'),
         ),
       ],
     );

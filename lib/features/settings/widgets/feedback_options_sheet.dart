@@ -1,10 +1,11 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:ferrous/core/constants/app_constants.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/services/feedback_service.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 
 /// Modal bottom sheet presenting user feedback and issue reporting options.
-/// Respects E-Ink display guidelines with instantaneous animations when [isEInk] is true.
 class FeedbackOptionsSheet extends StatelessWidget {
   final bool isEInk;
   final String currentThemeName;
@@ -15,24 +16,15 @@ class FeedbackOptionsSheet extends StatelessWidget {
     required this.currentThemeName,
   });
 
-  /// Static helper to display the sheet with the correct E-Ink animation style.
+  /// Static helper to display the sheet with the active theme's animation style.
   static Future<void> show(
     BuildContext context, {
     required bool isEInk,
     required String currentThemeName,
   }) {
-    return showModalBottomSheet<void>(
+    return showAmbianceModalBottomSheet<void>(
       context: context,
-      sheetAnimationStyle: isEInk ? AnimationStyle.noAnimation : null,
-      backgroundColor: isEInk ? const Color(0xFFEAE6DF) : Theme.of(context).colorScheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(isEInk ? 2 : AppRadius.sheet),
-        ),
-        side: isEInk
-            ? const BorderSide(color: Color(0xFF1A1A18), width: 1)
-            : BorderSide.none,
-      ),
+      showDragHandle: true,
       builder: (_) => FeedbackOptionsSheet(
         isEInk: isEInk,
         currentThemeName: currentThemeName,
@@ -50,26 +42,11 @@ class FeedbackOptionsSheet extends StatelessWidget {
 
     return SafeArea(
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Drag handle
-            Center(
-              child: Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: isEInk
-                      ? const Color(0xFF1A1A18)
-                      : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.4),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8),
               child: Text(
@@ -145,81 +122,76 @@ class FeedbackOptionsSheet extends StatelessWidget {
     required String subtitle,
     required VoidCallback onTap,
   }) {
-    final border = isEInk
-        ? Border.all(color: const Color(0xFF1A1A18), width: 1)
-        : Border.all(
-            color: theme.brightness == Brightness.dark
-                ? Colors.white.withValues(alpha: 0.08)
-                : Colors.black.withValues(alpha: 0.06),
-            width: 1,
-          );
-
-    return InkWell(
+    final ambiance = isEInk ? AppAmbianceTheme.eInk : context.ambiance;
+    return AmbianceSurfaceCard(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(isEInk ? 2 : AppRadius.sm),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: BoxDecoration(
-          color: isEInk ? const Color(0xFFE0DCD3) : theme.colorScheme.surface,
-          borderRadius: BorderRadius.circular(isEInk ? 2 : AppRadius.sm),
-          border: border,
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: isEInk
-                    ? const Color(0xFFEAE6DF)
-                    : theme.colorScheme.primary.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(isEInk ? 2 : AppRadius.xs),
-                border: isEInk
-                    ? Border.all(color: const Color(0xFF1A1A18), width: 1)
-                    : null,
-              ),
-              child: Icon(
-                icon,
-                color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary,
-                size: 20,
-              ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: isEInk ? FontWeight.w700 : FontWeight.w600,
-                      color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.onSurface,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: isEInk
-                          ? const Color(0xFF4A4945)
-                          : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.72),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Icon(
-              Icons.chevron_right,
-              size: 20,
+      showCornerDecorator: false,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      backgroundColor: isEInk
+          ? EInkTokens.paperSecondary
+          : ambiance.surface.secondarySurface,
+      borderColor: isEInk ? EInkTokens.carbonInk : ambiance.surface.borderColor,
+      ambianceOverride: ambiance,
+      child: Row(
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
               color: isEInk
-                  ? const Color(0xFF1A1A18)
-                  : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.45),
+                  ? EInkTokens.paperSurface
+                  : theme.colorScheme.primary.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(ambiance.radius.control),
+              border: Border.all(
+                color: isEInk
+                    ? EInkTokens.carbonInk
+                    : ambiance.surface.borderColor,
+                width: ambiance.surface.hairlineBorderWidth,
+              ),
             ),
-          ],
-        ),
+            child: Icon(
+              icon,
+              color: isEInk ? EInkTokens.carbonInk : theme.colorScheme.primary,
+              size: 20,
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: isEInk ? FontWeight.w700 : FontWeight.w600,
+                    color: isEInk
+                        ? EInkTokens.carbonInk
+                        : theme.colorScheme.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: isEInk
+                        ? EInkTokens.secondaryInk
+                        : theme.colorScheme.onSurface.withValues(alpha: 0.72),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Icon(
+            Icons.chevron_right,
+            size: 20,
+            color: isEInk
+                ? EInkTokens.carbonInk
+                : theme.colorScheme.onSurface.withValues(alpha: 0.45),
+          ),
+        ],
       ),
     );
   }

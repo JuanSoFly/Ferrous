@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:provider/provider.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 import '../controllers/pdf_page_controller.dart';
 import '../models/pdf_chapter.dart';
@@ -17,49 +19,39 @@ class PdfTableOfContentsSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    AppTheme? currentTheme;
-    try {
-      currentTheme = context.read<AppTheme?>();
-    } catch (_) {}
-    final isEInk = currentTheme == AppTheme.eInk;
+    final ambiance = context.ambiance;
+    final isEInk = ambiance.isEInk;
+    final isConsole = ambiance.appTheme == AppTheme.console;
     final theme = Theme.of(context);
     final screenHeight = MediaQuery.of(context).size.height;
 
     return SizedBox(
       height: screenHeight * 0.75,
-      child: Material(
-        color: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.surface,
-        shape: isEInk
-            ? const RoundedRectangleBorder(
-                borderRadius: BorderRadius.vertical(top: Radius.circular(2)),
-                side: BorderSide(color: Color(0xFF1A1A18), width: 1.5),
-              )
-            : const RoundedRectangleBorder(
-                borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-              ),
+      child: AmbianceSheetFrame(
+        showDragHandle: !isEInk,
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 12, 12),
+              padding: const EdgeInsets.fromLTRB(20, 14, 12, 12),
               child: Row(
                 children: [
                   Icon(
                     Icons.format_list_bulleted,
                     size: 20,
-                    color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary,
+                    color: isEInk ? EInkTokens.carbonInk : theme.colorScheme.primary,
                   ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Table of Contents',
+                      isConsole ? '// TABLE OF CONTENTS' : 'Table of Contents',
                       style: isEInk
                           ? GoogleFonts.robotoSlab(
                               fontSize: 17,
                               fontWeight: FontWeight.bold,
-                              color: const Color(0xFF1A1A18),
+                              color: EInkTokens.carbonInk,
                             )
                           : theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
+                              fontWeight: FontWeight.w700,
                             ),
                     ),
                   ),
@@ -73,8 +65,8 @@ class PdfTableOfContentsSheet extends StatelessWidget {
             ),
             Divider(
               height: 1,
-              thickness: isEInk ? 1.5 : 0.5,
-              color: isEInk ? const Color(0xFF1A1A18) : theme.dividerColor.withValues(alpha: 0.2),
+              thickness: isEInk ? 1.5 : ambiance.surface.hairlineBorderWidth,
+              color: isEInk ? EInkTokens.carbonInk : ambiance.surface.dividerColor,
             ),
             Expanded(
               child: ListenableBuilder(

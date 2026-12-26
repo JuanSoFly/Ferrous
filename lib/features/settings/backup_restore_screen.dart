@@ -6,6 +6,9 @@ import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/errors/exceptions.dart';
 import 'package:ferrous/core/models/backup_models.dart';
 import 'package:ferrous/core/services/app_cache_service.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
 import 'package:ferrous/data/repositories/collection_repository.dart';
@@ -102,7 +105,7 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
     void ensureProgressDialogOpen() {
       if (progressDialogOpen || !mounted) return;
       progressDialogOpen = true;
-      showDialog<void>(
+      showAmbianceDialog<void>(
         context: context,
         barrierDismissible: false,
         builder: (dialogContext) => _BackupProgressDialog(
@@ -191,10 +194,11 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
     if (!mounted || inspected == null) return;
 
     final estimate = service.estimateBackupSize();
-    final confirmation = await showModalBottomSheet<_RestoreConfirmChoice>(
+    final confirmation = await showAmbianceModalBottomSheet<_RestoreConfirmChoice>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
+      showDragHandle: true,
       builder: (sheetContext) => _RestorePreviewSheet(
         inspected: inspected!,
         existingBookCount: estimate.bookCount,
@@ -234,7 +238,7 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
     final cancellingNotifier = ValueNotifier<bool>(false);
     var progressDialogOpen = true;
 
-    showDialog<void>(
+    showAmbianceDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) => _BackupProgressDialog(
@@ -299,16 +303,10 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
     required bool isEInk,
   }) async {
     final theme = Theme.of(context);
-    await showDialog<void>(
+    await showAmbianceDialog<void>(
       context: context,
       builder: (dialogContext) {
-        return AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(isEInk ? 2 : AppRadius.lg),
-            side: isEInk
-                ? const BorderSide(color: EInkTokens.carbonInk, width: 1.5)
-                : BorderSide.none,
-          ),
+        return AmbianceDialogFrame(
           title: Row(
             children: [
               Icon(
@@ -377,9 +375,11 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
             ),
           ),
           actions: [
-            TextButton(
+            AmbianceActionButton(
+              label: 'Done',
+              isPrimary: true,
+              compact: true,
               onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Done'),
             ),
           ],
         );
@@ -392,16 +392,10 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
     required bool isEInk,
   }) async {
     final theme = Theme.of(context);
-    await showDialog<void>(
+    await showAmbianceDialog<void>(
       context: context,
       builder: (dialogContext) {
-        return AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(isEInk ? 2 : AppRadius.lg),
-            side: isEInk
-                ? const BorderSide(color: EInkTokens.carbonInk, width: 1.5)
-                : BorderSide.none,
-          ),
+        return AmbianceDialogFrame(
           title: Row(
             children: [
               Icon(
@@ -486,9 +480,11 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
             ),
           ),
           actions: [
-            TextButton(
+            AmbianceActionButton(
+              label: 'Done',
+              isPrimary: true,
+              compact: true,
               onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Done'),
             ),
           ],
         );
@@ -524,141 +520,144 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
       appBar: AppBar(
         title: const Text('Backup & Restore'),
       ),
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 680),
-            child: ListView(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-              children: [
-                _buildLibrarySnapshotCard(theme, estimate, isEInk: isEInk),
-                const SizedBox(height: 24),
-                _buildSectionHeader(theme, 'Create Backup', isEInk: isEInk),
-                const SizedBox(height: 8),
-                _buildInsetGroup(
-                  theme: theme,
-                  isEInk: isEInk,
-                  children: [
-                    ListTile(
-                      minTileHeight: 64,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 4,
-                      ),
-                      leading: _buildLeadingIcon(
-                        theme,
-                        Icons.library_books_outlined,
-                        isEInk: isEInk,
-                      ),
-                      title: Text(
-                        'Include book files',
-                        style: TextStyle(
-                          fontWeight: isEInk ? FontWeight.w700 : FontWeight.w600,
-                          fontSize: 15,
-                          color: isEInk ? EInkTokens.carbonInk : null,
+      body: AmbianceViewportBackdrop(
+        child: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680),
+              child: ListView(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+                children: [
+                  _buildLibrarySnapshotCard(theme, estimate, isEInk: isEInk),
+                  const SizedBox(height: 24),
+                  _buildSectionHeader(theme, 'Create Backup', isEInk: isEInk),
+                  const SizedBox(height: 8),
+                  _buildInsetGroup(
+                    theme: theme,
+                    isEInk: isEInk,
+                    children: [
+                      ListTile(
+                        minTileHeight: 64,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 4,
                         ),
-                      ),
-                      subtitle: Text(
-                        _includeBookFiles
-                            ? 'Full backup • Est. ${AppCacheService.formatBytes(estimate.estimatedFullBytes)} (bundles linked books too)'
-                            : 'Progress, highlights & settings only (< 1 MB)',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: isEInk
-                              ? EInkTokens.secondaryInk
-                              : theme.colorScheme.onSurfaceVariant
-                                  .withValues(alpha: 0.78),
+                        leading: _buildLeadingIcon(
+                          theme,
+                          Icons.library_books_outlined,
+                          isEInk: isEInk,
                         ),
-                      ),
-                      trailing: Switch(
-                        value: _includeBookFiles,
-                        onChanged: _isBusy
+                        title: Text(
+                          'Include book files',
+                          style: TextStyle(
+                            fontWeight: isEInk ? FontWeight.w700 : FontWeight.w600,
+                            fontSize: 15,
+                            color: isEInk ? EInkTokens.carbonInk : null,
+                          ),
+                        ),
+                        subtitle: Text(
+                          _includeBookFiles
+                              ? 'Full backup • Est. ${AppCacheService.formatBytes(estimate.estimatedFullBytes)} (bundles linked books too)'
+                              : 'Progress, highlights & settings only (< 1 MB)',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: isEInk
+                                ? EInkTokens.secondaryInk
+                                : theme.colorScheme.onSurfaceVariant
+                                    .withValues(alpha: 0.78),
+                          ),
+                        ),
+                        trailing: AmbianceSwitch(
+                          value: _includeBookFiles,
+                          semanticsLabel: 'Include book files',
+                          onChanged: _isBusy
+                              ? null
+                              : (val) {
+                                  HapticFeedback.lightImpact();
+                                  setState(() => _includeBookFiles = val);
+                                },
+                        ),
+                        onTap: _isBusy
                             ? null
-                            : (val) {
+                            : () {
                                 HapticFeedback.lightImpact();
-                                setState(() => _includeBookFiles = val);
+                                setState(
+                                  () => _includeBookFiles = !_includeBookFiles,
+                                );
                               },
                       ),
-                      onTap: _isBusy
-                          ? null
-                          : () {
-                              HapticFeedback.lightImpact();
-                              setState(
-                                () => _includeBookFiles = !_includeBookFiles,
-                              );
-                            },
-                    ),
-                    _buildDivider(theme, isEInk: isEInk),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-                      child: SizedBox(
-                        width: double.infinity,
-                        child: _buildPrimaryActionButton(
-                          theme: theme,
+                      _buildDivider(theme, isEInk: isEInk),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: _buildPrimaryActionButton(
+                            theme: theme,
+                            isEInk: isEInk,
+                            icon: Icons.backup_outlined,
+                            label: 'Create Backup',
+                            onPressed: _isBusy ? null : _handleCreateBackup,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 24),
+                  _buildSectionHeader(theme, 'Restore from Backup', isEInk: isEInk),
+                  const SizedBox(height: 8),
+                  _buildInsetGroup(
+                    theme: theme,
+                    isEInk: isEInk,
+                    children: [
+                      ListTile(
+                        minTileHeight: 64,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 8,
+                        ),
+                        leading: _buildLeadingIcon(
+                          theme,
+                          Icons.restore_outlined,
                           isEInk: isEInk,
-                          icon: Icons.backup_outlined,
-                          label: 'Create Backup',
-                          onPressed: _isBusy ? null : _handleCreateBackup,
+                        ),
+                        title: Text(
+                          'Transfer or recover a .ferrous backup',
+                          style: TextStyle(
+                            fontWeight: isEInk ? FontWeight.w700 : FontWeight.w600,
+                            fontSize: 15,
+                            color: isEInk ? EInkTokens.carbonInk : null,
+                          ),
+                        ),
+                        subtitle: Text(
+                          'Previews contents instantly and streams books straight into Ferrous with zero extra temp copies.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: isEInk
+                                ? EInkTokens.secondaryInk
+                                : theme.colorScheme.onSurfaceVariant
+                                    .withValues(alpha: 0.78),
+                          ),
                         ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 24),
-                _buildSectionHeader(theme, 'Restore from Backup', isEInk: isEInk),
-                const SizedBox(height: 8),
-                _buildInsetGroup(
-                  theme: theme,
-                  isEInk: isEInk,
-                  children: [
-                    ListTile(
-                      minTileHeight: 64,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 8,
-                      ),
-                      leading: _buildLeadingIcon(
-                        theme,
-                        Icons.restore_outlined,
-                        isEInk: isEInk,
-                      ),
-                      title: Text(
-                        'Transfer or recover a .ferrous backup',
-                        style: TextStyle(
-                          fontWeight: isEInk ? FontWeight.w700 : FontWeight.w600,
-                          fontSize: 15,
-                          color: isEInk ? EInkTokens.carbonInk : null,
+                      _buildDivider(theme, isEInk: isEInk),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: _buildSecondaryActionButton(
+                            theme: theme,
+                            isEInk: isEInk,
+                            icon: Icons.folder_open_outlined,
+                            label: 'Choose Backup File (.ferrous)',
+                            onPressed: _isBusy ? null : _handleChooseBackupFile,
+                          ),
                         ),
                       ),
-                      subtitle: Text(
-                        'Previews contents instantly and streams books straight into Ferrous with zero extra temp copies.',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: isEInk
-                              ? EInkTokens.secondaryInk
-                              : theme.colorScheme.onSurfaceVariant
-                                  .withValues(alpha: 0.78),
-                        ),
-                      ),
-                    ),
-                    _buildDivider(theme, isEInk: isEInk),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-                      child: SizedBox(
-                        width: double.infinity,
-                        child: _buildSecondaryActionButton(
-                          theme: theme,
-                          isEInk: isEInk,
-                          icon: Icons.folder_open_outlined,
-                          label: 'Choose Backup File (.ferrous)',
-                          onPressed: _isBusy ? null : _handleChooseBackupFile,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 24),
-              ],
+                    ],
+                  ),
+                  const SizedBox(height: 24),
+                ],
+              ),
             ),
           ),
         ),
@@ -801,30 +800,15 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
     required List<Widget> children,
     required bool isEInk,
   }) {
-    if (isEInk) {
-      return Material(
-        color: EInkTokens.paperSecondary,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(2),
-          side: const BorderSide(color: EInkTokens.carbonInk, width: 1),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Column(children: children),
-      );
-    }
-
-    final borderColor = theme.brightness == Brightness.dark
-        ? Colors.white.withValues(alpha: 0.06)
-        : Colors.black.withValues(alpha: 0.04);
-
-    return Card(
-      elevation: 0,
-      margin: EdgeInsets.zero,
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        side: BorderSide(color: borderColor, width: 1),
-      ),
+    final ambiance = isEInk ? AppAmbianceTheme.eInk : context.ambiance;
+    return AmbianceSurfaceCard(
+      backgroundColor: isEInk
+          ? EInkTokens.paperSecondary
+          : ambiance.surface.primarySurface,
+      borderColor:
+          isEInk ? EInkTokens.carbonInk : ambiance.surface.borderColor,
+      borderWidth: isEInk ? 1.0 : ambiance.surface.hairlineBorderWidth,
+      ambianceOverride: ambiance,
       child: Column(children: children),
     );
   }
@@ -1014,7 +998,7 @@ class _RestorePreviewSheetState extends State<_RestorePreviewSheet> {
     return SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(
         20,
-        16,
+        8,
         20,
         MediaQuery.viewInsetsOf(context).bottom + 24,
       ),
@@ -1022,19 +1006,6 @@ class _RestorePreviewSheetState extends State<_RestorePreviewSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Center(
-            child: Container(
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: isEInk
-                    ? EInkTokens.carbonInk
-                    : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.35),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
           Text(
             'Backup Preview',
             style: theme.textTheme.titleLarge?.copyWith(
@@ -1356,15 +1327,10 @@ class _BackupProgressDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final ambiance = isEInk ? AppAmbianceTheme.eInk : context.ambiance;
     return PopScope(
       canPop: false,
-      child: AlertDialog(
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(isEInk ? 2 : AppRadius.lg),
-          side: isEInk
-              ? const BorderSide(color: EInkTokens.carbonInk, width: 1.5)
-              : BorderSide.none,
-        ),
+      child: AmbianceDialogFrame(
         title: Text(title),
         content: ValueListenableBuilder<BackupProgress>(
           valueListenable: progressNotifier,
@@ -1381,14 +1347,20 @@ class _BackupProgressDialog extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                LinearProgressIndicator(
-                  value: fraction,
-                  minHeight: 6,
-                  color: isEInk ? EInkTokens.carbonInk : theme.colorScheme.primary,
-                  backgroundColor: isEInk
-                      ? EInkTokens.hairlineInk
-                      : theme.colorScheme.surfaceContainerHighest,
-                ),
+                if (fraction != null)
+                  AmbianceProgressBar(
+                    progress: fraction,
+                    height: 6,
+                    ambianceOverride: ambiance,
+                  )
+                else
+                  LinearProgressIndicator(
+                    minHeight: 6,
+                    color: isEInk ? EInkTokens.carbonInk : theme.colorScheme.primary,
+                    backgroundColor: isEInk
+                        ? EInkTokens.hairlineInk
+                        : theme.colorScheme.surfaceContainerHighest,
+                  ),
                 const SizedBox(height: 12),
                 if (progress.currentItemName.isNotEmpty)
                   Text(
@@ -1443,9 +1415,10 @@ class _BackupProgressDialog extends StatelessWidget {
           ValueListenableBuilder<bool>(
             valueListenable: cancellingNotifier,
             builder: (context, cancelling, _) {
-              return TextButton(
+              return AmbianceActionButton(
+                label: cancelling ? 'Cancelling...' : 'Cancel',
+                compact: true,
                 onPressed: cancelling ? null : onCancel,
-                child: Text(cancelling ? 'Cancelling...' : 'Cancel'),
               );
             },
           ),

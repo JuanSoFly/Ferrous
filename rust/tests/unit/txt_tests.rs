@@ -93,3 +93,34 @@ fn parses_narrow_gfm_delimiter_columns() {
     assert!(html.contains("<table><thead><tr><th>#</th><th>Name</th></tr></thead>"));
     assert!(html.contains("<td>Ada</td>"));
 }
+
+#[test]
+fn numbered_lists_require_strict_digit_prefix_and_escape_html() {
+    let input = concat!(
+        "1. First item\n",
+        "2. <b>Escaped</b> item\n",
+        "2024 was great. <script>alert(1)</script>\n",
+        "3 <img src=x onerror=alert(1)>. Not a list\n",
+        "3.14 is approximately pi.\n",
+    );
+    let html = &parse_txt_to_chapters(input)[0].html_content;
+
+    assert!(html.contains("class='list-item'"));
+    assert!(html.contains("1. &nbsp;First item"));
+    assert!(html.contains("2. &nbsp;&lt;b&gt;Escaped&lt;/b&gt; item"));
+    assert!(html.contains("<p>2024 was great. &lt;script&gt;alert(1)&lt;/script&gt;</p>"));
+    assert!(html.contains("<p>3 &lt;img src=x onerror=alert(1)&gt;. Not a list</p>"));
+    assert!(html.contains("<p>3.14 is approximately pi.</p>"));
+    assert!(!html.contains("<script>"));
+    assert!(!html.contains("<img"));
+}
+
+#[test]
+fn mermaid_fence_renders_locally_without_outbound_network_url() {
+    let md = "```mermaid\ngraph TD\n  A[Secret] --> B[Data]\n```\n";
+    let html = &parse_txt_to_chapters(md)[0].html_content;
+    assert!(html.contains("<pre><code>"));
+    assert!(html.contains("A[Secret] --&gt; B[Data]"));
+    assert!(!html.contains("mermaid.ink"));
+    assert!(!html.contains("<img"));
+}

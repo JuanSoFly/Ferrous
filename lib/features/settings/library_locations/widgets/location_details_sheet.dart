@@ -2,6 +2,9 @@
 import 'package:flutter/services.dart';
 import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/core/models/library_location.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/data/services/saf_service.dart';
 
 class LocationDetailsSheet extends StatelessWidget {
@@ -31,10 +34,10 @@ class LocationDetailsSheet extends StatelessWidget {
     required ValueChanged<SafStorageMode> onModeChanged,
     required VoidCallback onRemove,
   }) {
-    showModalBottomSheet(
+    showAmbianceModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.transparent,
+      showDragHandle: true,
       builder: (context) => LocationDetailsSheet(
         location: location,
         books: books,
@@ -49,7 +52,7 @@ class LocationDetailsSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final ambiance = context.ambiance;
 
     // Calculate format distribution
     final Map<String, int> formatCounts = {};
@@ -60,32 +63,12 @@ class LocationDetailsSheet extends StatelessWidget {
 
     final isLinked = location.storageMode == SafStorageMode.linked;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: theme.scaffoldBackgroundColor,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border.all(
-          color: isDark ? const Color(0xFF2B2824) : const Color(0xFFE2E7ED),
-          width: 1,
-        ),
-      ),
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Drag handle
-          Center(
-            child: Container(
-              width: 36,
-              height: 4,
-              margin: const EdgeInsets.only(bottom: 16),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.3),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
           // Title row
           Row(
             children: [
@@ -136,17 +119,9 @@ class LocationDetailsSheet extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           // Info summary card
-          Container(
+          AmbianceSurfaceCard(
             padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: isDark
-                  ? const Color(0xFF1E1C19)
-                  : theme.colorScheme.surface,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: isDark ? const Color(0xFF2B2824) : const Color(0xFFE2E7ED),
-              ),
-            ),
+            backgroundColor: ambiance.surface.secondarySurface,
             child: Column(
               children: [
                 _buildInfoRow(
@@ -233,7 +208,10 @@ class LocationDetailsSheet extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           // Raw URI / Path tile with copy
-          InkWell(
+          AmbianceSurfaceCard(
+            showCornerDecorator: false,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            backgroundColor: ambiance.surface.secondarySurface,
             onTap: () {
               Clipboard.setData(ClipboardData(text: location.uri));
               ScaffoldMessenger.of(context).showSnackBar(
@@ -243,50 +221,37 @@ class LocationDetailsSheet extends StatelessWidget {
                 ),
               );
             },
-            borderRadius: BorderRadius.circular(12),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? Colors.white.withValues(alpha: 0.03)
-                    : Colors.black.withValues(alpha: 0.02),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: isDark ? const Color(0xFF2B2824) : const Color(0xFFE2E7ED),
-                ),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'URI / IDENTIFIER',
-                          style: TextStyle(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 0.8,
-                            color: theme.colorScheme.primary,
-                          ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'URI / IDENTIFIER',
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 0.8,
+                          color: theme.colorScheme.primary,
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          location.uri,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontFamily: 'monospace',
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        location.uri,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontFamily: 'monospace',
+                          color: theme.colorScheme.onSurfaceVariant,
                         ),
-                      ],
-                    ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
                   ),
-                  const Icon(Icons.copy_rounded, size: 18),
-                ],
-              ),
+                ),
+                const Icon(Icons.copy_rounded, size: 18),
+              ],
             ),
           ),
           const SizedBox(height: 20),
@@ -294,15 +259,10 @@ class LocationDetailsSheet extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  icon: const Icon(Icons.sync_rounded, size: 18),
-                  label: const Text('Rescan Folder'),
+                child: AmbianceActionButton(
+                  icon: Icons.sync_rounded,
+                  label: 'Rescan Folder',
+                  expand: true,
                   onPressed: () {
                     Navigator.of(context).pop();
                     onRescan();
@@ -311,17 +271,11 @@ class LocationDetailsSheet extends StatelessWidget {
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: theme.colorScheme.primary,
-                    foregroundColor: theme.colorScheme.onPrimary,
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  icon: const Icon(Icons.auto_stories_rounded, size: 18),
-                  label: Text('View Books (${books.length})'),
+                child: AmbianceActionButton(
+                  icon: Icons.auto_stories_rounded,
+                  label: 'View Books (${books.length})',
+                  isPrimary: true,
+                  expand: true,
                   onPressed: () {
                     Navigator.of(context).pop();
                     onViewBooks();
@@ -330,12 +284,13 @@ class LocationDetailsSheet extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           Center(
-            child: TextButton.icon(
-              style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
-              icon: const Icon(Icons.delete_outline_rounded, size: 18),
-              label: const Text('Remove Location'),
+            child: AmbianceActionButton(
+              icon: Icons.delete_outline_rounded,
+              label: 'Remove Location',
+              isDestructive: true,
+              compact: true,
               onPressed: () {
                 Navigator.of(context).pop();
                 onRemove();

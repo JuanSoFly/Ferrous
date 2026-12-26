@@ -1,8 +1,11 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:ferrous/core/constants/app_constants.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/services/diagnostic_logger.dart';
 import 'package:ferrous/core/services/feedback_service.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 
 /// Fullscreen error fallback widget displayed when a reader encounters
 /// a parsing, decompression, or rendering failure.
@@ -85,7 +88,8 @@ class _ReaderErrorViewState extends State<ReaderErrorView> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isEInk = widget.isEInk;
+    final ambiance = widget.isEInk ? AppAmbianceTheme.eInk : context.ambiance;
+    final isEInk = ambiance.isEInk;
 
     // Safeguard 2: Sanitize error and stack trace before display, copy, or reporting
     final sanitizedError = DiagnosticLogger.sanitize(widget.error);
@@ -93,205 +97,146 @@ class _ReaderErrorViewState extends State<ReaderErrorView> {
         ? DiagnosticLogger.sanitize(widget.stackTrace.toString().trim())
         : null;
 
-    final Color backgroundColor = isEInk ? const Color(0xFFEAE6DF) : theme.scaffoldBackgroundColor;
-    final Color textColor = isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.onSurface;
+    final Color backgroundColor =
+        isEInk ? EInkTokens.paperSurface : theme.scaffoldBackgroundColor;
+    final Color textColor =
+        isEInk ? EInkTokens.carbonInk : theme.colorScheme.onSurface;
     final Color subtitleColor = isEInk
-        ? const Color(0xFF4A4945)
+        ? EInkTokens.secondaryInk
         : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.72);
-    final Color primaryColor = isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary;
-    final Color errorColor = isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.error;
+    final Color errorColor =
+        isEInk ? EInkTokens.carbonInk : theme.colorScheme.error;
 
     // Safeguard 3: Centered SingleChildScrollView prevents RenderFlex overflow on small screens / landscape
     return Scaffold(
       backgroundColor: backgroundColor,
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 480),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  // Icon
-                  Container(
-                    width: 64,
-                    height: 64,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: isEInk
-                          ? const Color(0xFFE0DCD3)
-                          : errorColor.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(isEInk ? 2 : AppRadius.card),
-                      border: isEInk
-                          ? Border.all(color: const Color(0xFF1A1A18), width: 1.5)
-                          : null,
-                    ),
-                    child: Icon(
-                      Icons.error_outline,
-                      size: 36,
-                      color: errorColor,
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-
-                  // Title
-                  Text(
-                    'Unable to Load ${widget.formatTitle}',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: isEInk ? FontWeight.w700 : FontWeight.w600,
-                      letterSpacing: -0.4,
-                      color: textColor,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-
-                  // Description
-                  Text(
-                    'Ferrous encountered an error while parsing this document.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: subtitleColor,
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-
-                  // Error Text Box (Constrained maxLines + ellipsis to avoid overflow)
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: isEInk
-                          ? const Color(0xFFE0DCD3)
-                          : errorColor.withValues(alpha: 0.06),
-                      borderRadius: BorderRadius.circular(isEInk ? 2 : AppRadius.sm),
-                      border: Border.all(
+      body: AmbianceViewportBackdrop(
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 480),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    // Icon
+                    Container(
+                      width: 64,
+                      height: 64,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
                         color: isEInk
-                            ? const Color(0xFF1A1A18)
-                            : errorColor.withValues(alpha: 0.25),
-                        width: 1,
+                            ? EInkTokens.paperSecondary
+                            : errorColor.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(ambiance.radius.card),
+                        border: Border.all(
+                          color: isEInk
+                              ? EInkTokens.carbonInk
+                              : errorColor.withValues(alpha: 0.35),
+                          width: ambiance.surface.structuralBorderWidth,
+                        ),
+                      ),
+                      child: Icon(
+                        Icons.error_outline,
+                        size: 36,
+                        color: errorColor,
                       ),
                     ),
-                    child: SelectableText(
-                      sanitizedError,
-                      maxLines: 6,
+                    const SizedBox(height: 20),
+
+                    // Title
+                    Text(
+                      'Unable to Load ${widget.formatTitle}',
+                      textAlign: TextAlign.center,
+                      style: (theme.textTheme.titleLarge ?? const TextStyle())
+                          .copyWith(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.4,
+                        color: textColor,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+
+                    // Description
+                    Text(
+                      'Ferrous encountered an error while parsing this document.',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 12,
-                        color: isEInk ? const Color(0xFF1A1A18) : errorColor,
+                        fontSize: 14,
+                        color: subtitleColor,
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 28),
+                    const SizedBox(height: 20),
 
-                  // Action Buttons
-                  // Safeguard 4: Clear "Return to Library" primary button
-                  SizedBox(
-                    width: double.infinity,
-                    height: 48,
-                    child: isEInk
-                        ? OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              backgroundColor: const Color(0xFF1A1A18),
-                              foregroundColor: const Color(0xFFEAE6DF),
-                              side: const BorderSide(color: Color(0xFF1A1A18), width: 1.5),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(2)),
-                            ),
-                            onPressed: _handleReturnToLibrary,
-                            icon: const Icon(Icons.arrow_back, size: 18),
-                            label: const Text(
-                              'Return to Library',
-                              style: TextStyle(fontWeight: FontWeight.w700),
-                            ),
-                          )
-                        : FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: primaryColor,
-                              foregroundColor: theme.colorScheme.onPrimary,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(AppRadius.control),
-                              ),
-                            ),
-                            onPressed: _handleReturnToLibrary,
-                            icon: const Icon(Icons.arrow_back, size: 18),
-                            label: const Text(
-                              'Return to Library',
-                              style: TextStyle(fontWeight: FontWeight.w600),
-                            ),
-                          ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  // Secondary Actions: Copy Error & Report Issue
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: textColor,
-                            side: BorderSide(
-                              color: isEInk
-                                  ? const Color(0xFF1A1A18)
-                                  : theme.colorScheme.outline.withValues(alpha: 0.4),
-                              width: 1,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(isEInk ? 2 : AppRadius.control),
-                            ),
-                          ),
-                          onPressed: () => _handleCopyDetails(sanitizedError, sanitizedStack),
-                          icon: Icon(
-                            _copied ? Icons.check : Icons.copy_outlined,
-                            size: 16,
-                            color: primaryColor,
-                          ),
-                          label: Text(
-                            _copied ? 'Copied' : 'Copy Details',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: isEInk ? FontWeight.w700 : FontWeight.w500,
-                            ),
+                    // Error Text Box (Constrained maxLines + ellipsis to avoid overflow)
+                    AmbianceSurfaceCard(
+                      ambianceOverride: ambiance,
+                      backgroundColor: isEInk
+                          ? EInkTokens.paperSecondary
+                          : errorColor.withValues(alpha: 0.06),
+                      borderColor: isEInk
+                          ? EInkTokens.carbonInk
+                          : errorColor.withValues(alpha: 0.3),
+                      padding: const EdgeInsets.all(14),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: SelectableText(
+                          sanitizedError,
+                          maxLines: 6,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 12,
+                            color: isEInk ? EInkTokens.carbonInk : errorColor,
                           ),
                         ),
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: textColor,
-                            side: BorderSide(
-                              color: isEInk
-                                  ? const Color(0xFF1A1A18)
-                                  : theme.colorScheme.outline.withValues(alpha: 0.4),
-                              width: 1,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(isEInk ? 2 : AppRadius.control),
-                            ),
-                          ),
-                          onPressed: () => _handleReportIssue(sanitizedError),
-                          icon: Icon(
-                            Icons.bug_report_outlined,
-                            size: 16,
-                            color: primaryColor,
-                          ),
-                          label: Text(
-                            'Report Issue',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: isEInk ? FontWeight.w700 : FontWeight.w500,
+                    ),
+                    const SizedBox(height: 28),
+
+                    // Action Buttons
+                    // Safeguard 4: Clear "Return to Library" primary button
+                    AmbianceActionButton(
+                      label: 'Return to Library',
+                      icon: Icons.arrow_back,
+                      isPrimary: true,
+                      expand: true,
+                      onPressed: _handleReturnToLibrary,
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Secondary Actions: Copy Error & Report Issue
+                    Row(
+                      children: [
+                        Expanded(
+                          child: AmbianceActionButton(
+                            label: _copied ? 'Copied' : 'Copy Details',
+                            icon: _copied ? Icons.check : Icons.copy_outlined,
+                            compact: true,
+                            expand: true,
+                            onPressed: () => _handleCopyDetails(
+                              sanitizedError,
+                              sanitizedStack,
                             ),
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                ],
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: AmbianceActionButton(
+                            label: 'Report Issue',
+                            icon: Icons.bug_report_outlined,
+                            compact: true,
+                            expand: true,
+                            onPressed: () => _handleReportIssue(sanitizedError),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

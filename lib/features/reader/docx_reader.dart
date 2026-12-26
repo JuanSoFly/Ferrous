@@ -18,7 +18,7 @@ class _DocxReaderScreenState extends HtmlReaderScreenState<DocxReaderScreen> {
   HtmlReaderConfig get config => HtmlReaderConfig.docx;
 
   @override
-  Future<String> loadContent(String path) async {
-    return await readDocxToHtml(path: path);
+  Future<String> loadContent(String path, {String? mediaDir}) async {
+    return await readDocxToHtml(path: path, mediaDir: mediaDir);
   }
 }

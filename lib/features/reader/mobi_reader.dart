@@ -34,6 +34,9 @@ import 'package:ferrous/features/reader/widgets/reader_find_bar.dart';
 import 'package:ferrous/features/reader/widgets/reader_settings_sheet.dart';
 import 'package:ferrous/features/reader/widgets/tap_selection_overlay.dart';
 import 'package:ferrous/features/reader/widgets/reader_error_view.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 
 class MobiReaderScreen extends StatefulWidget {
@@ -398,19 +401,13 @@ class _MobiReaderScreenState extends State<MobiReaderScreen> with WidgetsBinding
 
   void _showSettingsSheet() {
     _selectionController.clearSelection();
-    AppTheme? currentTheme;
-    try {
-      currentTheme = context.read<AppTheme?>();
-    } catch (_) {}
-    final isEInk = currentTheme == AppTheme.eInk;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      showModalBottomSheet(
+      showAmbianceModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,
-        backgroundColor: Colors.transparent,
-        barrierColor: isEInk ? Colors.transparent : null,
+        wrapInFrame: false,
         builder: (context) => const ReaderSettingsSheet(),
       );
     });
@@ -436,38 +433,26 @@ class _MobiReaderScreenState extends State<MobiReaderScreen> with WidgetsBinding
   void _showChapterList() {
     _selectionController.clearSelection();
     final chapters = _chapterController.chapters;
-    if (chapters == null) return;
+    if (chapters == null || chapters.isEmpty) return;
 
     final initialIndex = _chapterController.currentChapterIndex.clamp(0, chapters.length - 1);
-    final scrollController = ScrollController(
-      initialScrollOffset: (initialIndex * 56.0).clamp(0.0, double.infinity),
-    );
+    final ambiance = context.ambiance;
+    final isEInk = ambiance.isEInk;
+    final maxHeight = MediaQuery.sizeOf(context).height * 0.65;
+    final sheetHeight = (chapters.length * 58.0 + 16.0).clamp(120.0, maxHeight);
 
-    AppTheme? currentTheme;
-    try {
-      currentTheme = context.read<AppTheme?>();
-    } catch (_) {}
-    final isEInk = currentTheme == AppTheme.eInk;
-
-    showModalBottomSheet(
+    showAmbianceModalBottomSheet<void>(
       context: context,
+      isScrollControlled: false,
       useSafeArea: true,
-      showDragHandle: true,
-      backgroundColor: isEInk ? const Color(0xFFEAE6DF) : null,
-      shape: isEInk
-          ? const RoundedRectangleBorder(
-              borderRadius: BorderRadius.vertical(top: Radius.circular(2)),
-              side: BorderSide(color: Color(0xFF1A1A18), width: 1.5),
-            )
-          : null,
-      builder: (context) => ListView.separated(
-        controller: scrollController,
+      showDragHandle: !isEInk,
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      builder: (sheetCtx) => AmbianceChapterSheetList(
+        initialScrollOffset: (initialIndex * 56.0).clamp(0.0, double.infinity),
+        height: sheetHeight,
         itemCount: chapters.length,
-        separatorBuilder: (context, index) => Divider(
-          height: 1,
-          thickness: 1,
-          color: isEInk ? const Color(0xFFC2BEB4) : Theme.of(context).dividerColor.withValues(alpha: 0.3),
-        ),
+        dividerThickness: ambiance.surface.hairlineBorderWidth,
+        dividerColor: isEInk ? const Color(0xFFC2BEB4) : ambiance.surface.dividerColor,
         itemBuilder: (context, index) {
           final chapter = chapters[index];
           final isSelected = index == _chapterController.currentChapterIndex;
@@ -477,19 +462,22 @@ class _MobiReaderScreenState extends State<MobiReaderScreen> with WidgetsBinding
               style: isEInk
                   ? GoogleFonts.robotoSlab(
                       fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                      color: const Color(0xFF1A1A18),
+                      color: EInkTokens.carbonInk,
                       fontSize: 14.0,
                     )
                   : TextStyle(
                       fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                      color: isSelected
+                          ? Theme.of(context).colorScheme.primary
+                          : null,
                     ),
             ),
             selected: isSelected,
             selectedTileColor: isEInk
-                ? const Color(0xFFE0DCD3)
-                : Theme.of(context).colorScheme.primary.withValues(alpha: 0.15),
+                ? EInkTokens.paperSecondary
+                : Theme.of(context).colorScheme.primary.withValues(alpha: 0.12),
             trailing: isSelected
-                ? Icon(Icons.check, color: isEInk ? const Color(0xFF1A1A18) : Theme.of(context).colorScheme.primary)
+                ? Icon(Icons.check, color: isEInk ? EInkTokens.carbonInk : Theme.of(context).colorScheme.primary)
                 : null,
             onTap: () {
               Navigator.pop(context);
@@ -619,7 +607,7 @@ class _MobiReaderScreenState extends State<MobiReaderScreen> with WidgetsBinding
   }
 
   Future<void> _showAnnotationDialog(String selectedText) async {
-    final result = await showDialog<Map<String, dynamic>>(
+    final result = await showAmbianceDialog<Map<String, dynamic>>(
       context: context,
       builder: (context) => AnnotationDialog(selectedText: selectedText),
     );

@@ -28,8 +28,8 @@ import kotlinx.coroutines.sync.withLock
 /**
  * Bidirectional platform channel (`com.juansofly.ferrous/annotation_reminders`)
  * bridging Dart's `AnnotationReminderController` with native Android snapshot
- * persistence, `AlarmManager` scheduling, notification permissions, test
- * notifications, and notification-tap deep-linking.
+ * persistence, `AlarmManager` scheduling, notification permissions, and
+ * notification-tap deep-linking.
  */
 class AnnotationReminderChannel(
     private val app: FerrousApplication,
@@ -54,7 +54,6 @@ class AnnotationReminderChannel(
     private var pendingLaunchBookId: String? = null
     private var dartReadyForPush: Boolean = false
     private var pendingPermissionResult: MethodChannel.Result? = null
-    private var lastTestAnnotationId: String? = null
 
     init {
         channel.setMethodCallHandler(this)
@@ -80,10 +79,6 @@ class AnnotationReminderChannel(
 
             "recordAnnotationsViewedToday" -> {
                 handleRecordAnnotationsViewedToday(call, result)
-            }
-
-            "sendTestNotification" -> {
-                handleSendTestNotification(result)
             }
 
             "consumePendingAnnotationLaunch" -> {
@@ -354,47 +349,6 @@ class AnnotationReminderChannel(
                 Log.w(TAG, "recordAnnotationsViewedToday failed: ${e.message}")
                 mainHandler.post { result.success(false) }
             }
-        }
-    }
-
-    private fun handleSendTestNotification(result: MethodChannel.Result) {
-        ioScope.launch {
-            val response: Map<String, Any?> = try {
-                ioMutex.withLock {
-                    if (!AnnotationReminderNotifier.canPostNotifications(appContext)) {
-                        mapOf("sent" to false, "reason" to "permission_denied")
-                    } else {
-                        val snapshot = store.loadSnapshot()
-                        if (snapshot.isEmpty()) {
-                            mapOf("sent" to false, "reason" to "no_annotations")
-                        } else {
-                            val picked = store.selectNextAnnotation(
-                                items = snapshot,
-                                advanceRotation = false,
-                                avoidId = lastTestAnnotationId,
-                            )
-                            if (picked == null) {
-                                mapOf("sent" to false, "reason" to "no_annotations")
-                            } else {
-                                lastTestAnnotationId = picked.id
-                                val posted = AnnotationReminderNotifier.showNotification(
-                                    appContext,
-                                    picked,
-                                )
-                                mapOf(
-                                    "sent" to posted,
-                                    "reason" to if (posted) null else "post_failed",
-                                )
-                            }
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "sendTestNotification failed: ${e.message}", e)
-                mapOf("sent" to false, "reason" to (e.message ?: "error"))
-            }
-
-            mainHandler.post { result.success(response) }
         }
     }
 }

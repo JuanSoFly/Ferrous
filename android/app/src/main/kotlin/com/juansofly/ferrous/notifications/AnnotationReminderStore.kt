@@ -218,27 +218,18 @@ class AnnotationReminderStore(context: Context) {
      * repeating any highlight until every annotation has been featured once,
      * and prevents immediate back-to-back repeats across cycle resets when
      * `items.size > 1`.
-     *
-     * When [advanceRotation] is `false` (used for test notifications),
-     * persisted rotation state is left untouched; callers may pass [avoidId]
-     * to prevent immediate consecutive repeats in previews.
      */
-    fun selectNextAnnotation(
-        advanceRotation: Boolean,
-        avoidId: String? = null,
-    ): AnnotationSnapshotItem? {
+    fun selectNextAnnotation(advanceRotation: Boolean = true): AnnotationSnapshotItem? {
         val items = loadSnapshot()
         return selectNextAnnotation(
             items = items,
             advanceRotation = advanceRotation,
-            avoidId = avoidId,
         )
     }
 
     fun selectNextAnnotation(
         items: List<AnnotationSnapshotItem>,
-        advanceRotation: Boolean,
-        avoidId: String? = null,
+        advanceRotation: Boolean = true,
     ): AnnotationSnapshotItem? = synchronized(ioLock) {
         if (items.isEmpty()) return@synchronized null
 
@@ -246,7 +237,7 @@ class AnnotationReminderStore(context: Context) {
         val lastShownId = prefs.getString(KEY_LAST_SHOWN_ID, null)
 
         val unshown = items.filter { it.id !in shownIds }
-        val basePool = if (unshown.isEmpty()) {
+        val candidatePool = if (unshown.isEmpty()) {
             shownIds.clear()
             if (items.size > 1 && lastShownId != null) {
                 items.filter { it.id != lastShownId }.ifEmpty { items }
@@ -255,14 +246,6 @@ class AnnotationReminderStore(context: Context) {
             }
         } else {
             unshown
-        }
-
-        val candidatePool = if (!advanceRotation && avoidId != null && basePool.size > 1) {
-            basePool.filter { it.id != avoidId }.ifEmpty { basePool }
-        } else if (!advanceRotation && avoidId != null && items.size > 1 && basePool.size == 1 && basePool[0].id == avoidId) {
-            items.filter { it.id != avoidId }.ifEmpty { basePool }
-        } else {
-            basePool
         }
 
         val picked = candidatePool[Random.nextInt(candidatePool.size)]

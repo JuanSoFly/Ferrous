@@ -1,4 +1,8 @@
 ﻿import 'package:flutter/material.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/data/services/tts_service.dart';
 import 'package:ferrous/data/models/tts_highlight_mode.dart';
 import 'package:ferrous/data/models/tts_highlight_style.dart';
@@ -59,18 +63,8 @@ class TtsControlsSheet extends StatelessWidget {
         final theme = Theme.of(context);
         final colorScheme = theme.colorScheme;
 
-        return Container(
-          decoration: BoxDecoration(
-            color: colorScheme.surface,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.06),
-                blurRadius: 12,
-                offset: const Offset(0, -3),
-              ),
-            ],
-          ),
+        return AmbianceSheetFrame(
+          showDragHandle: false,
           child: SafeArea(
             top: false,
             child: Padding(
@@ -187,28 +181,18 @@ class TtsControlsSheet extends StatelessWidget {
                       ),
                       // Speed Slider
                       Expanded(
-                        child: SliderTheme(
-                          data: SliderTheme.of(context).copyWith(
-                            trackHeight: 3,
-                            activeTrackColor: colorScheme.primary,
-                            inactiveTrackColor: colorScheme.primary.withValues(alpha: 0.12),
-                            thumbColor: colorScheme.primary,
-                            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                            overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-                          ),
-                          child: Slider(
-                            value: ttsService.rate.clamp(0.5, 2.0),
-                            min: 0.5,
-                            max: 2.0,
-                            divisions: 15,
-                            onChanged: (value) {
-                              ttsService.setRate(value, immediateRestart: false);
-                            },
-                            onChangeEnd: (value) {
-                              ttsService.setRate(value, immediateRestart: true);
-                              onRateChanged?.call(value);
-                            },
-                          ),
+                        child: AmbianceSlider(
+                          value: ttsService.rate.clamp(0.5, 2.0),
+                          min: 0.5,
+                          max: 2.0,
+                          divisions: 15,
+                          onChanged: (value) {
+                            ttsService.setRate(value, immediateRestart: false);
+                          },
+                          onChangeEnd: (value) {
+                            ttsService.setRate(value, immediateRestart: true);
+                            onRateChanged?.call(value);
+                          },
                         ),
                       ),
                     ],
@@ -382,23 +366,36 @@ class TtsControlsSheet extends StatelessWidget {
   }) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    
+    final ambiance = context.ambiance;
+    final isEInk = ambiance.isEInk;
+    final radius = BorderRadius.circular(ambiance.radius.control);
+
     return InkWell(
       onTap: () => onChanged(!value),
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: radius,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
+        duration: ambiance.motion.effectiveDuration(
+          context,
+          ambiance.motion.microDuration,
+        ),
+        curve: ambiance.motion.enterCurve,
         padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
         decoration: BoxDecoration(
-          color: value 
-              ? colorScheme.primaryContainer.withValues(alpha: 0.3) 
-              : colorScheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(8),
+          color: isEInk
+              ? (value ? EInkTokens.carbonInk : EInkTokens.paperSurface)
+              : (value
+                  ? colorScheme.primary.withValues(alpha: 0.16)
+                  : ambiance.surface.secondarySurface),
+          borderRadius: radius,
           border: Border.all(
-            color: value 
-                ? colorScheme.primary 
-                : colorScheme.outlineVariant.withValues(alpha: 0.3),
-            width: 1,
+            color: isEInk
+                ? EInkTokens.carbonInk
+                : (value
+                    ? ambiance.surface.activeBorderColor
+                    : ambiance.surface.borderColor),
+            width: value
+                ? ambiance.surface.structuralBorderWidth
+                : ambiance.surface.hairlineBorderWidth,
           ),
         ),
         child: Row(
@@ -407,7 +404,9 @@ class TtsControlsSheet extends StatelessWidget {
             Icon(
               icon,
               size: 14,
-              color: value ? colorScheme.primary : colorScheme.onSurfaceVariant,
+              color: isEInk
+                  ? (value ? EInkTokens.paperSurface : EInkTokens.carbonInk)
+                  : (value ? colorScheme.primary : colorScheme.onSurfaceVariant),
             ),
             const SizedBox(width: 4),
             Flexible(
@@ -417,7 +416,9 @@ class TtsControlsSheet extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 10,
                   fontWeight: value ? FontWeight.bold : FontWeight.w600,
-                  color: value ? colorScheme.primary : colorScheme.onSurfaceVariant,
+                  color: isEInk
+                      ? (value ? EInkTokens.paperSurface : EInkTokens.carbonInk)
+                      : (value ? colorScheme.primary : colorScheme.onSurfaceVariant),
                 ),
               ),
             ),
@@ -435,23 +436,36 @@ class TtsControlsSheet extends StatelessWidget {
   }) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final ambiance = context.ambiance;
+    final isEInk = ambiance.isEInk;
+    final radius = BorderRadius.circular(ambiance.radius.control);
 
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: radius,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
+        duration: ambiance.motion.effectiveDuration(
+          context,
+          ambiance.motion.microDuration,
+        ),
+        curve: ambiance.motion.enterCurve,
         padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 10),
         decoration: BoxDecoration(
-          color: isSelected
-              ? colorScheme.primaryContainer.withValues(alpha: 0.3)
-              : colorScheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(8),
+          color: isEInk
+              ? (isSelected ? EInkTokens.carbonInk : EInkTokens.paperSurface)
+              : (isSelected
+                  ? colorScheme.primary.withValues(alpha: 0.16)
+                  : ambiance.surface.secondarySurface),
+          borderRadius: radius,
           border: Border.all(
-            color: isSelected
-                ? colorScheme.primary
-                : colorScheme.outlineVariant.withValues(alpha: 0.3),
-            width: 1,
+            color: isEInk
+                ? EInkTokens.carbonInk
+                : (isSelected
+                    ? ambiance.surface.activeBorderColor
+                    : ambiance.surface.borderColor),
+            width: isSelected
+                ? ambiance.surface.structuralBorderWidth
+                : ambiance.surface.hairlineBorderWidth,
           ),
         ),
         child: Text(
@@ -459,7 +473,9 @@ class TtsControlsSheet extends StatelessWidget {
           style: TextStyle(
             fontSize: 10,
             fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
-            color: isSelected ? colorScheme.primary : colorScheme.onSurfaceVariant,
+            color: isEInk
+                ? (isSelected ? EInkTokens.paperSurface : EInkTokens.carbonInk)
+                : (isSelected ? colorScheme.primary : colorScheme.onSurfaceVariant),
           ),
         ),
       ),

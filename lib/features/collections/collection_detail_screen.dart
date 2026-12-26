@@ -1,10 +1,11 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
-import 'package:ferrous/core/constants/app_constants.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/core/models/collection.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/core/widgets/delete_book_dialog.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/data/repositories/book_repository.dart';
@@ -12,107 +13,6 @@ import 'package:ferrous/data/repositories/collection_repository.dart';
 import 'package:ferrous/features/library/widgets/book_cover.dart';
 import 'package:ferrous/features/reader/reader_screen.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
-
-// ==========================================
-// KINDLE THREE-DOT ACTION BUTTON & POPUP MENU
-// ==========================================
-
-class _KindleActionDotsButton extends StatefulWidget {
-  final Future<void> Function(String value) onSelected;
-  final ThemeData theme;
-
-  const _KindleActionDotsButton({
-    required this.onSelected,
-    required this.theme,
-  });
-
-  @override
-  State<_KindleActionDotsButton> createState() => _KindleActionDotsButtonState();
-}
-
-class _KindleActionDotsButtonState extends State<_KindleActionDotsButton> {
-  bool _isMenuOpen = false;
-
-  @override
-  Widget build(BuildContext context) {
-    return Theme(
-      data: widget.theme.copyWith(
-        cardColor: const Color(0xFFEAE6DF),
-      ),
-      child: PopupMenuButton<String>(
-        tooltip: 'Book options',
-        color: const Color(0xFFEAE6DF),
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(2),
-          side: const BorderSide(color: Color(0xFF1A1A18), width: 1.5),
-        ),
-        onOpened: () => setState(() => _isMenuOpen = true),
-        onCanceled: () => setState(() => _isMenuOpen = false),
-        onSelected: (val) {
-          setState(() => _isMenuOpen = false);
-          widget.onSelected(val);
-        },
-        child: Container(
-          width: 32,
-          height: 32,
-          decoration: BoxDecoration(
-            color: _isMenuOpen ? const Color(0xFF1A1A18) : Colors.transparent,
-            borderRadius: BorderRadius.circular(2),
-            border: _isMenuOpen
-                ? Border.all(color: const Color(0xFF1A1A18), width: 1)
-                : null,
-          ),
-          alignment: Alignment.center,
-          child: Icon(
-            Icons.more_vert,
-            size: 20,
-            color: _isMenuOpen ? const Color(0xFFEAE6DF) : const Color(0xFF1A1A18),
-          ),
-        ),
-        itemBuilder: (ctx) => [
-          PopupMenuItem(
-            value: 'remove',
-            child: Row(
-              children: const [
-                Icon(Icons.remove_circle_outline, size: 20, color: Color(0xFF1A1A18)),
-                SizedBox(width: 12),
-                Text(
-                  'Remove from collection',
-                  style: TextStyle(
-                    color: Color(0xFF1A1A18),
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          PopupMenuItem(
-            value: 'delete',
-            child: Row(
-              children: const [
-                Icon(Icons.delete_outline, size: 20, color: Color(0xFF1A1A18)),
-                SizedBox(width: 12),
-                Text(
-                  'Delete book',
-                  style: TextStyle(
-                    color: Color(0xFF1A1A18),
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ==========================================
-// COLLECTION DETAIL SCREEN
-// ==========================================
 
 class CollectionDetailScreen extends StatefulWidget {
   final Collection collection;
@@ -127,12 +27,14 @@ class _CollectionDetailScreenState extends State<CollectionDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final bookRepo = context.read<BookRepository>();
-    // Re-fetch collection to get updates
-    final collection = context.watch<CollectionRepository>().getCollection(widget.collection.id) ?? widget.collection;
+    final collection =
+        context.watch<CollectionRepository>().getCollection(widget.collection.id) ??
+            widget.collection;
     final theme = Theme.of(context);
-    final currentTheme = context.watch<AppTheme?>();
-    final isEInk = currentTheme == AppTheme.eInk;
-    
+    final ambiance = context.ambiance;
+    final isEInk = ambiance.isEInk;
+    final bool sharp = isEInk || ambiance.appTheme == AppTheme.console;
+
     final books = collection.bookIds
         .map((id) => bookRepo.getBook(id))
         .whereType<Book>()
@@ -140,206 +42,173 @@ class _CollectionDetailScreenState extends State<CollectionDetailScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(
-          collection.name,
-          style: isEInk
-              ? GoogleFonts.robotoSlab(
-                  color: const Color(0xFF1A1A18),
-                  fontWeight: FontWeight.bold,
-                  fontSize: 20,
-                )
-              : null,
+        title: Text(collection.name),
+        bottom: PreferredSize(
+          preferredSize: Size.fromHeight(
+            isEInk ? 1.5 : ambiance.surface.hairlineBorderWidth,
+          ),
+          child: Divider(
+            height: isEInk ? 1.5 : ambiance.surface.hairlineBorderWidth,
+            thickness: isEInk ? 1.5 : ambiance.surface.hairlineBorderWidth,
+            color: isEInk ? EInkTokens.carbonInk : ambiance.surface.dividerColor,
+          ),
         ),
-        iconTheme: isEInk ? const IconThemeData(color: Color(0xFF1A1A18)) : null,
-        bottom: isEInk
-            ? const PreferredSize(
-                preferredSize: Size.fromHeight(1.5),
-                child: Divider(
-                  height: 1.5,
-                  thickness: 1.5,
-                  color: Color(0xFF1A1A18),
+      ),
+      body: AmbianceViewportBackdrop(
+        child: books.isEmpty
+            ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 32),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Container(
+                        width: 72,
+                        height: 72,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: isEInk
+                              ? EInkTokens.paperSurface
+                              : ambiance.surface.secondarySurface,
+                          shape: sharp ? BoxShape.rectangle : BoxShape.circle,
+                          borderRadius: sharp ? BorderRadius.circular(2) : null,
+                          border: Border.all(
+                            color: isEInk
+                                ? EInkTokens.carbonInk
+                                : ambiance.surface.borderColor,
+                            width: ambiance.surface.structuralBorderWidth,
+                          ),
+                        ),
+                        child: Icon(
+                          Icons.collections_bookmark_outlined,
+                          size: 38,
+                          color: isEInk
+                              ? EInkTokens.carbonInk
+                              : theme.colorScheme.primary,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'No books in this collection',
+                        style: (theme.textTheme.titleMedium ?? const TextStyle())
+                            .copyWith(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 18,
+                          color: isEInk
+                              ? EInkTokens.carbonInk
+                              : theme.colorScheme.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Long-press any book in your library and select "Add to Collection" to add books here.',
+                        textAlign: TextAlign.center,
+                        style: (theme.textTheme.bodyMedium ?? const TextStyle())
+                            .copyWith(
+                          color: isEInk
+                              ? EInkTokens.secondaryInk
+                              : theme.colorScheme.onSurface
+                                  .withValues(alpha: 0.72),
+                          fontSize: 13,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               )
-            : null,
-      ),
-      body: books.isEmpty
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 32),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Container(
-                      width: 72,
-                      height: 72,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.primary.withValues(alpha: 0.08),
-                        shape: isEInk ? BoxShape.rectangle : BoxShape.circle,
-                        borderRadius: isEInk ? BorderRadius.circular(2) : null,
-                        border: isEInk ? Border.all(color: const Color(0xFF1A1A18), width: 1.5) : null,
-                      ),
-                      child: Icon(
-                        Icons.collections_bookmark_outlined,
-                        size: 40,
-                        color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary,
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'No books in this collection',
-                      style: isEInk
-                          ? GoogleFonts.robotoSlab(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 18,
-                              color: const Color(0xFF1A1A18),
-                            )
-                          : theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.bold,
-                            ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Long-press any book in your library and select "Add to Collection" to add books here.',
-                      textAlign: TextAlign.center,
-                      style: isEInk
-                          ? GoogleFonts.robotoSlab(
-                              color: const Color(0xFF4A4945),
-                              fontSize: 13,
-                            )
-                          : theme.textTheme.bodyMedium?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                    ),
-                  ],
-                ),
-              ),
-            )
-          : ListView(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-              children: [
-                Container(
-                  decoration: BoxDecoration(
-                    color: isEInk
-                        ? const Color(0xFFE0DCD3)
-                        : (theme.cardTheme.color ?? theme.colorScheme.surfaceContainerLow),
-                    borderRadius: BorderRadius.circular(isEInk ? 2 : AppRadius.lg),
-                    border: Border.all(
-                      color: isEInk
-                          ? const Color(0xFF1A1A18)
-                          : (theme.brightness == Brightness.dark
-                              ? Colors.white.withValues(alpha: 0.06)
-                              : Colors.black.withValues(alpha: 0.04)),
-                      width: 1,
-                    ),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    itemCount: books.length,
-                    separatorBuilder: (context, index) => Divider(
-                      height: 1,
-                      thickness: isEInk ? 1 : 0.5,
-                      indent: 56,
-                      color: isEInk
-                          ? const Color(0xFF9E9A90)
-                          : (theme.brightness == Brightness.dark
-                              ? Colors.white.withValues(alpha: 0.06)
-                              : Colors.black.withValues(alpha: 0.04)),
-                    ),
-                    itemBuilder: (context, index) {
-                      final book = books[index];
+            : ListView(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                children: [
+                  AmbianceInsetGroup(
+                    children: books.map((book) {
                       return ListTile(
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 6,
+                        ),
                         leading: BookCoverSmall(book: book),
                         title: Text(
                           book.title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontWeight: isEInk ? FontWeight.w700 : FontWeight.w600,
+                            fontWeight:
+                                isEInk ? FontWeight.w700 : FontWeight.w600,
                             fontSize: 15,
-                            color: isEInk ? const Color(0xFF1A1A18) : null,
+                            color: isEInk ? EInkTokens.carbonInk : null,
                           ),
                         ),
                         subtitle: Text(
-                          book.author.isNotEmpty ? book.author : 'Unknown Author',
+                          book.author.isNotEmpty
+                              ? book.author
+                              : 'Unknown Author',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 12,
-                            fontWeight: isEInk ? FontWeight.w500 : FontWeight.normal,
                             color: isEInk
-                                ? const Color(0xFF4A4945)
-                                : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
+                                ? EInkTokens.secondaryInk
+                                : theme.colorScheme.onSurface
+                                    .withValues(alpha: 0.7),
                           ),
                         ),
-                        trailing: isEInk
-                            ? _KindleActionDotsButton(
-                                theme: theme,
-                                onSelected: (value) async {
-                                  if (value == 'remove') {
-                                    await context.read<CollectionRepository>().removeBookFromCollection(collection.id, book.id);
-                                    if (context.mounted) {
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        SnackBar(content: Text('Removed "${book.title}" from ${collection.name}')),
-                                      );
-                                    }
-                                  } else if (value == 'delete') {
-                                    await _confirmAndDeleteBook(context, book);
-                                  }
-                                },
-                              )
-                            : PopupMenuButton<String>(
-                                icon: Icon(
-                                  Icons.more_vert,
-                                  size: 20,
-                                  color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
-                                ),
-                                tooltip: 'Book options',
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
-                                onSelected: (value) async {
-                                  if (value == 'remove') {
-                                    await context.read<CollectionRepository>().removeBookFromCollection(collection.id, book.id);
-                                    if (context.mounted) {
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        SnackBar(content: Text('Removed "${book.title}" from ${collection.name}')),
-                                      );
-                                    }
-                                  } else if (value == 'delete') {
-                                    await _confirmAndDeleteBook(context, book);
-                                  }
-                                },
-                                itemBuilder: (ctx) => [
-                                  PopupMenuItem(
-                                    value: 'remove',
-                                    child: Row(
-                                      children: [
-                                        Icon(Icons.remove_circle_outline, size: 20, color: theme.colorScheme.onSurface),
-                                        const SizedBox(width: 12),
-                                        const Text('Remove from collection'),
-                                      ],
+                        trailing: PopupMenuButton<String>(
+                          tooltip: 'Book options',
+                          color: ambiance.surface.primarySurface,
+                          surfaceTintColor: Colors.transparent,
+                          elevation: isEInk ? 0 : 4,
+                          shape: AmbiancePopupShape.fromAmbiance(ambiance),
+                          icon: Icon(
+                            Icons.more_vert,
+                            size: 20,
+                            color: isEInk
+                                ? EInkTokens.carbonInk
+                                : theme.colorScheme.onSurface
+                                    .withValues(alpha: 0.72),
+                          ),
+                          onSelected: (value) async {
+                            if (value == 'remove') {
+                              await context
+                                  .read<CollectionRepository>()
+                                  .removeBookFromCollection(
+                                    collection.id,
+                                    book.id,
+                                  );
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      'Removed "${book.title}" from ${collection.name}',
                                     ),
                                   ),
-                                  PopupMenuItem(
-                                    value: 'delete',
-                                    child: Row(
-                                      children: [
-                                        Icon(Icons.delete_outline, size: 20, color: theme.colorScheme.error),
-                                        const SizedBox(width: 12),
-                                        Text(
-                                          'Delete book',
-                                          style: TextStyle(
-                                            color: theme.colorScheme.error,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
+                                );
+                              }
+                            } else if (value == 'delete') {
+                              await _confirmAndDeleteBook(context, book);
+                            }
+                          },
+                          itemBuilder: (ctx) => const <PopupMenuEntry<String>>[
+                            PopupMenuItem<String>(
+                              value: 'remove',
+                              padding: EdgeInsets.zero,
+                              child: AmbiancePopupItem(
+                                icon: Icons.remove_circle_outline,
+                                label: 'Remove from collection',
                               ),
+                            ),
+                            AmbiancePopupDivider(),
+                            PopupMenuItem<String>(
+                              value: 'delete',
+                              padding: EdgeInsets.zero,
+                              child: AmbiancePopupItem(
+                                icon: Icons.delete_outline,
+                                label: 'Delete book',
+                                isDestructive: true,
+                              ),
+                            ),
+                          ],
+                        ),
                         onLongPress: () {
                           HapticFeedback.lightImpact();
                           _confirmAndDeleteBook(context, book);
@@ -354,11 +223,11 @@ class _CollectionDetailScreenState extends State<CollectionDetailScreen> {
                           );
                         },
                       );
-                    },
+                    }).toList(),
                   ),
-                ),
-              ],
-            ),
+                ],
+              ),
+      ),
     );
   }
 
@@ -375,7 +244,10 @@ class _CollectionDetailScreenState extends State<CollectionDetailScreen> {
 
       await collectionRepo.removeBookFromAllCollections(book.id);
       await annotationRepo.deleteAnnotationsForBook(book.id);
-      await bookRepo.deleteBook(book.id, deleteFile: result.deletePhysicalFile);
+      await bookRepo.deleteBook(
+        book.id,
+        deleteFile: result.deletePhysicalFile,
+      );
 
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

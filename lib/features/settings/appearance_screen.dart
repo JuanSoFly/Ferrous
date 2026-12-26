@@ -1,14 +1,35 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/models/app_dimension.dart';
+import 'package:ferrous/core/theme/ambiance_texture_cache.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
+import 'package:ferrous/data/repositories/reader_theme_repository.dart';
+import 'package:ferrous/features/settings/app_themes.dart';
 import 'package:ferrous/features/settings/dimension_controller.dart';
 import 'package:ferrous/features/settings/theme_controller.dart';
-import 'package:ferrous/features/settings/app_themes.dart';
 
 class AppearanceScreen extends StatelessWidget {
   const AppearanceScreen({super.key});
+
+  void _syncPaperTextureForTheme(BuildContext context, AppTheme currentTheme) {
+    if (currentTheme == AppTheme.eInk) return;
+    try {
+      final readerRepo = context.read<ReaderThemeRepository>();
+      final recommended =
+          AppAmbianceTheme.forTheme(currentTheme).recommendedPaperTexture;
+      if (readerRepo.config.paperTexture != recommended) {
+        readerRepo.updateConfig(
+          readerRepo.config.copyWith(paperTexture: recommended),
+        );
+      }
+    } catch (_) {
+      // Isolated widget tests may omit ReaderThemeRepository.
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -17,196 +38,199 @@ class AppearanceScreen extends StatelessWidget {
     final dimensionState = context.watch<DimensionState>();
     final dimensionController = context.read<DimensionController>();
     final theme = Theme.of(context);
+    final ambiance = context.ambiance;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text("Appearance & Style"),
+        title: const Text('Appearance & Style'),
       ),
-      body: ListView(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        children: [
-          // ==========================================
-          // 1. APP DIMENSIONS SECTION
-          // ==========================================
-          Row(
-            children: [
-              Icon(Icons.layers_outlined, size: 20, color: theme.colorScheme.primary),
-              const SizedBox(width: 8),
-              Text(
-                "Layout Dimensions",
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 18,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            "Change the spatial structure, navigation placement, icon pack, and card geometry.",
-            style: TextStyle(
-              fontSize: 12,
-              color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.8),
+      body: AmbianceViewportBackdrop(
+        child: ListView(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          children: [
+            // ==========================================
+            // 1. APP DIMENSIONS SECTION
+            // ==========================================
+            const AmbianceSectionHeader(
+              icon: Icons.layers_outlined,
+              title: 'Layout Dimensions',
+              subtitle:
+                  'Change the spatial structure, navigation placement, icon pack, and card geometry.',
             ),
-          ),
-          const SizedBox(height: 12),
 
-          // Auto-Sync Switch Card
-          Card(
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(currentTheme == AppTheme.eInk ? 2 : 14),
-              side: BorderSide(
-                color: currentTheme == AppTheme.eInk
-                    ? const Color(0xFF1A1A18)
-                    : theme.colorScheme.outlineVariant.withValues(alpha: 0.25),
-                width: currentTheme == AppTheme.eInk ? 1.5 : 1.0,
-              ),
-            ),
-            color: currentTheme == AppTheme.eInk ? const Color(0xFFEAE6DF) : theme.colorScheme.surfaceContainerLow,
-            child: SwitchListTile(
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-              title: Text(
-                "Auto-Sync Dimension with Theme",
-                style: currentTheme == AppTheme.eInk
-                    ? GoogleFonts.robotoSlab(fontSize: 14, fontWeight: FontWeight.bold, color: const Color(0xFF1A1A18))
-                    : const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-              ),
-              subtitle: Text(
-                dimensionState.autoSyncWithTheme
-                    ? "Themes automatically trigger their matching layout style."
-                    : "Independent: mix and match any color theme with any layout style.",
-                style: TextStyle(
-                  fontSize: 11,
-                  color: currentTheme == AppTheme.eInk ? const Color(0xFF3D3C38) : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
-                ),
-              ),
-              value: dimensionState.autoSyncWithTheme,
-              activeTrackColor: currentTheme == AppTheme.eInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary.withValues(alpha: 0.5),
-              activeThumbColor: currentTheme == AppTheme.eInk ? const Color(0xFFEAE6DF) : theme.colorScheme.primary,
-              onChanged: (enabled) {
+            // Auto-Sync Switch Card
+            AmbianceSurfaceCard(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              backgroundColor: ambiance.isEInk
+                  ? EInkTokens.paperSurface
+                  : ambiance.surface.primarySurface,
+              borderColor: ambiance.isEInk
+                  ? EInkTokens.carbonInk
+                  : ambiance.surface.borderColor,
+              borderWidth: ambiance.isEInk
+                  ? 1.5
+                  : ambiance.surface.hairlineBorderWidth,
+              onTap: () {
+                final next = !dimensionState.autoSyncWithTheme;
                 HapticFeedback.lightImpact();
-                dimensionController.setAutoSync(enabled);
-                if (enabled) {
+                dimensionController.setAutoSync(next);
+                if (next) {
                   dimensionController.onThemeChanged(
                     currentTheme,
                     isUserInitiated: true,
                   );
+                  _syncPaperTextureForTheme(context, currentTheme);
                 }
               },
-            ),
-          ),
-          const SizedBox(height: 12),
-
-          // Dimension Options
-          ...AppDimension.values.map((dim) {
-            final config = DimensionConfig.forDimension(dim);
-            return _DimensionOption(
-              dimension: dim,
-              config: config,
-              currentDimension: dimensionState.dimension,
-              onTap: () {
-                HapticFeedback.selectionClick();
-                dimensionController.setDimension(dim);
-              },
-            );
-          }),
-
-          const SizedBox(height: 24),
-          const Divider(height: 1),
-          const SizedBox(height: 20),
-
-          // ==========================================
-          // 2. THEMES SECTION
-          // ==========================================
-          Row(
-            children: [
-              Icon(Icons.palette_outlined, size: 20, color: theme.colorScheme.primary),
-              const SizedBox(width: 8),
-              Text(
-                "Color Palette & Ambiance",
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 18,
-                ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Auto-Sync Dimension with Theme',
+                          style: (theme.textTheme.titleSmall ??
+                                  const TextStyle())
+                              .copyWith(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: ambiance.isEInk
+                                ? EInkTokens.carbonInk
+                                : theme.colorScheme.onSurface,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          dimensionState.autoSyncWithTheme
+                              ? 'Themes automatically pair their matching layout style & paper feel.'
+                              : 'Independent: mix and match any color theme with any layout style.',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: ambiance.isEInk
+                                ? EInkTokens.secondaryInk
+                                : theme.colorScheme.onSurface
+                                    .withValues(alpha: 0.72),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  AmbianceSwitch(
+                    value: dimensionState.autoSyncWithTheme,
+                    semanticsLabel: 'Auto-Sync Dimension with Theme',
+                    onChanged: (enabled) {
+                      dimensionController.setAutoSync(enabled);
+                      if (enabled) {
+                        dimensionController.onThemeChanged(
+                          currentTheme,
+                          isUserInitiated: true,
+                        );
+                        _syncPaperTextureForTheme(context, currentTheme);
+                      }
+                    },
+                  ),
+                ],
               ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            "Select the color scheme and ambient tones for comfortable reading.",
-            style: TextStyle(
-              fontSize: 12,
-              color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.8),
             ),
-          ),
-          const SizedBox(height: 14),
+            const SizedBox(height: 12),
 
-          _ThemeOption(
-            title: "Ferrous (Default)",
-            description: "Dark mode with Rust orange accents.",
-            theme: AppTheme.ferrous,
-            currentTheme: currentTheme,
-            onTap: () => themeController.setTheme(AppTheme.ferrous),
-          ),
-          _ThemeOption(
-            title: "Console",
-            description: "Hacker aesthetic. Green on Black. Monospace.",
-            theme: AppTheme.console,
-            currentTheme: currentTheme,
-            onTap: () => themeController.setTheme(AppTheme.console),
-          ),
-          _ThemeOption(
-            title: "Sepia",
-            description: "Warm tones for comfortable reading.",
-            theme: AppTheme.sepia,
-            currentTheme: currentTheme,
-            onTap: () => themeController.setTheme(AppTheme.sepia),
-          ),
-          _ThemeOption(
-            title: "Light",
-            description: "Clean, bright interface.",
-            theme: AppTheme.light,
-            currentTheme: currentTheme,
-            onTap: () => themeController.setTheme(AppTheme.light),
-          ),
-          _ThemeOption(
-            title: "OLED Midnight",
-            description: "Pitch black. Starlight silver & celestial blue for bed.",
-            theme: AppTheme.oledMidnight,
-            currentTheme: currentTheme,
-            onTap: () => themeController.setTheme(AppTheme.oledMidnight),
-          ),
-          _ThemeOption(
-            title: "Matcha",
-            description: "Botanical sage paper with deep forest moss ink.",
-            theme: AppTheme.matcha,
-            currentTheme: currentTheme,
-            onTap: () => themeController.setTheme(AppTheme.matcha),
-          ),
-          _ThemeOption(
-            title: "Nord Arctic",
-            description: "Sub-zero polar slates with frostbite cyan.",
-            theme: AppTheme.nord,
-            currentTheme: currentTheme,
-            onTap: () => themeController.setTheme(AppTheme.nord),
-          ),
-          _ThemeOption(
-            title: "E-Ink Paper",
-            description: "Distraction-free physical e-paper greyscale.",
-            theme: AppTheme.eInk,
-            currentTheme: currentTheme,
-            onTap: () => themeController.setTheme(AppTheme.eInk),
-          ),
-          const SizedBox(height: 24),
-        ],
+            // Dimension Options
+            ...AppDimension.values.map((dim) {
+              final config = DimensionConfig.forDimension(dim);
+              return _DimensionOption(
+                dimension: dim,
+                config: config,
+                currentDimension: dimensionState.dimension,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  dimensionController.setDimension(dim);
+                },
+              );
+            }),
+
+            const SizedBox(height: 16),
+            const AmbianceDivider(),
+            const SizedBox(height: 20),
+
+            // ==========================================
+            // 2. COLOR PALETTE & AMBIANCE SECTION
+            // ==========================================
+            const AmbianceSectionHeader(
+              icon: Icons.palette_outlined,
+              title: 'Color Palette & Ambiance',
+              subtitle:
+                  'Each palette carries its own tactile surface craft, controls, highlight swatches, and motion language.',
+            ),
+
+            _ThemeOption(
+              title: 'Ferrous (Default)',
+              description: 'Forged cast iron with molten copper accents.',
+              theme: AppTheme.ferrous,
+              currentTheme: currentTheme,
+              onTap: () => themeController.setTheme(AppTheme.ferrous),
+            ),
+            _ThemeOption(
+              title: 'Console',
+              description: 'Phosphor CRT terminal. Vector green & monospace.',
+              theme: AppTheme.console,
+              currentTheme: currentTheme,
+              onTap: () => themeController.setTheme(AppTheme.console),
+            ),
+            _ThemeOption(
+              title: 'Sepia',
+              description: 'Antiquarian rag paper & letterpress umber.',
+              theme: AppTheme.sepia,
+              currentTheme: currentTheme,
+              onTap: () => themeController.setTheme(AppTheme.sepia),
+            ),
+            _ThemeOption(
+              title: 'Light',
+              description: 'Swiss architectural studio with blueprint cobalt.',
+              theme: AppTheme.light,
+              currentTheme: currentTheme,
+              onTap: () => themeController.setTheme(AppTheme.light),
+            ),
+            _ThemeOption(
+              title: 'OLED Midnight',
+              description: 'True 0-nit pitch black & starlight celestial blue.',
+              theme: AppTheme.oledMidnight,
+              currentTheme: currentTheme,
+              onTap: () => themeController.setTheme(AppTheme.oledMidnight),
+            ),
+            _ThemeOption(
+              title: 'Matcha',
+              description: 'Kyoto sage washi paper with deep forest moss ink.',
+              theme: AppTheme.matcha,
+              currentTheme: currentTheme,
+              onTap: () => themeController.setTheme(AppTheme.matcha),
+            ),
+            _ThemeOption(
+              title: 'Nord Arctic',
+              description: 'Polar Night slates with frostbite cyan & snow edge.',
+              theme: AppTheme.nord,
+              currentTheme: currentTheme,
+              onTap: () => themeController.setTheme(AppTheme.nord),
+            ),
+            _ThemeOption(
+              title: 'E-Ink Paper',
+              description: 'Distraction-free Kindle Carta 1300 monochrome.',
+              theme: AppTheme.eInk,
+              currentTheme: currentTheme,
+              onTap: () => themeController.setTheme(AppTheme.eInk),
+            ),
+            const SizedBox(height: 24),
+          ],
+        ),
       ),
     );
   }
 }
 
-// ==========================================
+// =============================================================================
 // DIMENSION OPTION WIDGET
-// ==========================================
+// =============================================================================
 class _DimensionOption extends StatelessWidget {
   final AppDimension dimension;
   final DimensionConfig config;
@@ -223,133 +247,108 @@ class _DimensionOption extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final ambiance = context.ambiance;
     final isSelected = dimension == currentDimension;
-    final primary = theme.colorScheme.primary;
-    AppTheme? currentTheme;
-    try {
-      currentTheme = context.watch<AppTheme?>();
-    } catch (_) {}
-    final isEInk = currentTheme == AppTheme.eInk;
+    final primary =
+        ambiance.isEInk ? EInkTokens.carbonInk : theme.colorScheme.primary;
 
-    return Card(
-      elevation: 0,
+    return AmbianceSurfaceCard(
       margin: const EdgeInsets.only(bottom: 10),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(isEInk ? 2 : 16),
-        side: BorderSide(
-          color: isEInk
-              ? (isSelected ? const Color(0xFF1A1A18) : const Color(0xFF9E9A90))
-              : (isSelected ? primary : theme.colorScheme.outlineVariant.withValues(alpha: 0.25)),
-          width: isSelected ? 2.0 : 1.0,
-        ),
-      ),
-      color: isEInk
-          ? (isSelected ? const Color(0xFFE0DCD3) : const Color(0xFFEAE6DF))
-          : (isSelected ? primary.withValues(alpha: 0.08) : theme.colorScheme.surfaceContainerLow),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(isEInk ? 2 : 16),
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(
-            children: [
-              _buildSpatialPreview(theme, config, isSelected),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+      padding: const EdgeInsets.all(12),
+      isSelected: isSelected,
+      onTap: onTap,
+      child: Row(
+        children: [
+          _buildSpatialPreview(theme, ambiance, config, isSelected),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Row(
-                      children: [
-                        Text(
-                          config.name,
-                          style: isEInk
-                              ? GoogleFonts.robotoSlab(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.bold,
-                                  color: const Color(0xFF1A1A18),
-                                )
-                              : TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.bold,
-                                  fontFamily: config.isMonospace ? 'monospace' : (config.isSerif ? 'serif' : null),
-                                ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: isEInk
-                                ? Colors.transparent
-                                : (isSelected ? primary.withValues(alpha: 0.2) : theme.colorScheme.surfaceContainerHigh),
-                            borderRadius: BorderRadius.circular(isEInk ? 2 : 6),
-                            border: isEInk ? Border.all(color: const Color(0xFF1A1A18), width: 1.0) : null,
-                          ),
-                          child: Text(
-                            config.badge,
-                            style: TextStyle(
-                              fontSize: 9,
-                              fontWeight: FontWeight.bold,
-                              letterSpacing: isEInk ? 0.5 : 0,
-                              color: isEInk ? const Color(0xFF1A1A18) : (isSelected ? primary : theme.colorScheme.onSurfaceVariant),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 3),
                     Text(
-                      config.subtitle,
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: isEInk ? const Color(0xFF3D3C38) : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.75),
+                      config.name,
+                      style: (theme.textTheme.titleSmall ?? const TextStyle())
+                          .copyWith(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        fontFamily: ambiance.isEInk
+                            ? null
+                            : (config.isMonospace
+                                ? 'monospace'
+                                : (config.isSerif ? 'serif' : null)),
+                        color: ambiance.isEInk
+                            ? EInkTokens.carbonInk
+                            : theme.colorScheme.onSurface,
                       ),
+                    ),
+                    AmbianceBadge(
+                      label: config.badge,
+                      isHighlighted: isSelected,
+                      compact: true,
                     ),
                   ],
                 ),
-              ),
-              const SizedBox(width: 8),
-              if (isSelected)
-                Container(
-                  padding: const EdgeInsets.all(4),
-                  decoration: BoxDecoration(
-                    color: isEInk ? const Color(0xFF1A1A18) : primary,
-                    shape: isEInk ? BoxShape.rectangle : BoxShape.circle,
-                    borderRadius: isEInk ? BorderRadius.circular(2) : null,
-                  ),
-                  child: Icon(
-                    Icons.check,
-                    color: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.onPrimary,
-                    size: 14,
+                const SizedBox(height: 4),
+                Text(
+                  config.subtitle,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: ambiance.isEInk
+                        ? EInkTokens.secondaryInk
+                        : theme.colorScheme.onSurface.withValues(alpha: 0.72),
                   ),
                 ),
-            ],
+              ],
+            ),
           ),
-        ),
+          const SizedBox(width: 8),
+          if (isSelected)
+            AmbianceSelectionCheckbox(
+              isSelected: true,
+              ambianceOverride: ambiance,
+            )
+          else
+            Icon(
+              Icons.chevron_right,
+              size: 18,
+              color: primary.withValues(alpha: 0.35),
+            ),
+        ],
       ),
     );
   }
 
-  /// Miniature spatial diagram representing navigation position and card shape.
-  Widget _buildSpatialPreview(ThemeData theme, DimensionConfig config, bool isSelected) {
-    final primary = theme.colorScheme.primary;
-    final onSurface = theme.colorScheme.onSurface;
+  Widget _buildSpatialPreview(
+    ThemeData theme,
+    AppAmbianceTheme ambiance,
+    DimensionConfig config,
+    bool isSelected,
+  ) {
+    final primary =
+        ambiance.isEInk ? EInkTokens.carbonInk : theme.colorScheme.primary;
+    final onSurface =
+        ambiance.isEInk ? EInkTokens.carbonInk : theme.colorScheme.onSurface;
+    final previewRadius = ambiance.radius.resolveWithDimension(6.0);
 
     return Container(
       width: 44,
       height: 58,
       decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        borderRadius: BorderRadius.circular(6),
+        color: ambiance.surface.secondarySurface,
+        borderRadius: BorderRadius.circular(previewRadius),
         border: Border.all(
-          color: isSelected ? primary : onSurface.withValues(alpha: 0.2),
-          width: 1.0,
+          color: isSelected ? primary : ambiance.surface.borderColor,
+          width: isSelected ? 1.5 : 1.0,
         ),
       ),
       padding: const EdgeInsets.all(3),
       child: Column(
         children: [
-          // Top HUD indicator if top nav
           if (config.navStyle == DimensionNavStyle.topTerminalHud)
             Container(
               height: 6,
@@ -367,18 +366,23 @@ class _DimensionOption extends StatelessWidget {
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
-
-          // Content simulation blocks
           Expanded(
             child: Row(
               children: [
                 Expanded(
                   child: Container(
                     decoration: BoxDecoration(
-                      color: isSelected ? primary.withValues(alpha: 0.25) : onSurface.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(config.cardRadius <= 0 ? 0 : 3),
+                      color: isSelected
+                          ? primary.withValues(alpha: 0.25)
+                          : onSurface.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(
+                        config.cardRadius <= 0 ? 0 : 3,
+                      ),
                       border: config.cardBorderWidth > 1
-                          ? Border.all(color: primary.withValues(alpha: 0.4), width: 0.8)
+                          ? Border.all(
+                              color: primary.withValues(alpha: 0.4),
+                              width: 0.8,
+                            )
                           : null,
                     ),
                   ),
@@ -387,10 +391,17 @@ class _DimensionOption extends StatelessWidget {
                 Expanded(
                   child: Container(
                     decoration: BoxDecoration(
-                      color: isSelected ? primary.withValues(alpha: 0.25) : onSurface.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(config.cardRadius <= 0 ? 0 : 3),
+                      color: isSelected
+                          ? primary.withValues(alpha: 0.25)
+                          : onSurface.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(
+                        config.cardRadius <= 0 ? 0 : 3,
+                      ),
                       border: config.cardBorderWidth > 1
-                          ? Border.all(color: primary.withValues(alpha: 0.4), width: 0.8)
+                          ? Border.all(
+                              color: primary.withValues(alpha: 0.4),
+                              width: 0.8,
+                            )
                           : null,
                     ),
                   ),
@@ -398,8 +409,6 @@ class _DimensionOption extends StatelessWidget {
               ],
             ),
           ),
-
-          // Bottom nav indicators
           if (config.navStyle == DimensionNavStyle.floatingIslandDock)
             Container(
               height: 6,
@@ -433,10 +442,10 @@ class _DimensionOption extends StatelessWidget {
   }
 }
 
-// ==========================================
-// THEME OPTION WIDGET
-// ==========================================
-class _ThemeOption extends StatelessWidget {
+// =============================================================================
+// INTERACTIVE THEME SHOWCASE CARD (Own Ambiance Craft + One-Shot Reveal)
+// =============================================================================
+class _ThemeOption extends StatefulWidget {
   final String title;
   final String description;
   final AppTheme theme;
@@ -452,196 +461,327 @@ class _ThemeOption extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
-    final isSelected = theme == currentTheme;
-    final themeData = AppThemes.themeData[theme]!;
+  State<_ThemeOption> createState() => _ThemeOptionState();
+}
 
-    final cardBg = themeData.cardTheme.color ?? themeData.colorScheme.surface;
-    final primary = themeData.colorScheme.primary;
-    final onPrimary = themeData.colorScheme.onPrimary;
-    final onSurface = themeData.colorScheme.onSurface;
+class _ThemeOptionState extends State<_ThemeOption>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _revealController;
 
-    final effectiveCardColor = isSelected
-        ? Color.alphaBlend(primary.withValues(alpha: 0.08), cardBg)
-        : cardBg;
-
-    final unselectedBorderColor = _resolveUnselectedBorderColor(theme);
-    final effectiveBorderSide = BorderSide(
-      color: isSelected ? primary : unselectedBorderColor,
-      width: isSelected ? 2.0 : 1.0,
+  @override
+  void initState() {
+    super.initState();
+    _revealController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 320),
     );
+  }
 
-    final isCurrentEInk = currentTheme == AppTheme.eInk;
+  @override
+  void dispose() {
+    _revealController.dispose();
+    super.dispose();
+  }
 
-    return Theme(
-      data: themeData,
-      child: Card(
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(isCurrentEInk ? 2 : 16),
-          side: effectiveBorderSide,
-        ),
-        color: effectiveCardColor,
-        margin: const EdgeInsets.only(bottom: 12),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(isCurrentEInk ? 2 : 16),
-          splashColor: primary.withValues(alpha: 0.12),
-          highlightColor: primary.withValues(alpha: 0.06),
-          child: Padding(
-            padding: const EdgeInsets.all(14.0),
-            child: Row(
-              children: [
-                _buildConcentricPreview(themeData, theme),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        title,
-                        style: isCurrentEInk
-                            ? GoogleFonts.robotoSlab(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 16,
-                                color: onSurface,
-                              )
-                            : (themeData.textTheme.titleMedium?.copyWith(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 16,
-                                color: onSurface,
-                              ) ?? TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                                color: onSurface,
-                              )),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        description,
-                        style: themeData.textTheme.bodyMedium?.copyWith(
-                          fontSize: 12,
-                          color: onSurface.withValues(alpha: 0.72),
-                        ) ?? TextStyle(
-                          fontSize: 12,
-                          color: onSurface.withValues(alpha: 0.72),
+  void _handleTap() {
+    final targetAmbiance = AppAmbianceTheme.forTheme(widget.theme);
+    final disableMotion = targetAmbiance.motion.shouldDisableMotion(context) ||
+        MediaQuery.disableAnimationsOf(context);
+    if (!disableMotion) {
+      _revealController.forward(from: 0.0);
+    }
+    HapticFeedback.selectionClick();
+    widget.onTap();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isSelected = widget.theme == widget.currentTheme;
+    final ThemeData cardThemeData = AppThemes.themeData[widget.theme]!;
+    final AppAmbianceTheme cardAmbiance = AppAmbianceTheme.forTheme(widget.theme);
+    final Color primary = cardThemeData.colorScheme.primary;
+    final Color onSurface = cardThemeData.colorScheme.onSurface;
+    final double cardRadius = cardAmbiance.radius.card;
+    final BorderRadius borderRadius = BorderRadius.circular(cardRadius);
+
+    final Color bg = cardAmbiance.preserveTrueBlackOled
+        ? Colors.black
+        : (isSelected
+            ? Color.alphaBlend(
+                primary.withValues(alpha: cardAmbiance.isEInk ? 0.0 : 0.07),
+                cardAmbiance.isEInk
+                    ? EInkTokens.paperSecondary
+                    : cardAmbiance.surface.primarySurface,
+              )
+            : cardAmbiance.surface.primarySurface);
+
+    final Color borderColor = isSelected
+        ? cardAmbiance.surface.activeBorderColor
+        : cardAmbiance.surface.borderColor;
+    final double borderWidth = isSelected
+        ? (cardAmbiance.isEInk ? 2.0 : 1.75)
+        : cardAmbiance.surface.hairlineBorderWidth;
+
+    final cardContent = Padding(
+      padding: const EdgeInsets.all(14.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              _buildCraftSwatch(cardThemeData, cardAmbiance),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            widget.title,
+                            style: (cardThemeData.textTheme.titleMedium ??
+                                    const TextStyle())
+                                .copyWith(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 15.5,
+                              color: onSurface,
+                            ),
+                          ),
                         ),
+                        if (isSelected)
+                          AmbianceSelectionCheckbox(
+                            isSelected: true,
+                            ambianceOverride: cardAmbiance,
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      widget.description,
+                      style: (cardThemeData.textTheme.bodyMedium ??
+                              const TextStyle())
+                          .copyWith(
+                        fontSize: 12,
+                        color: onSurface.withValues(alpha: 0.74),
                       ),
-                    ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          // Signature craft strip: 5 curated highlight swatches + mini progress + mini switch
+          Row(
+            children: [
+              // 5 curated highlight swatch dots
+              for (final swatchArgb in cardAmbiance.highlights.annotationSwatches)
+                Container(
+                  width: 10,
+                  height: 10,
+                  margin: const EdgeInsets.only(right: 4),
+                  decoration: BoxDecoration(
+                    color: Color(swatchArgb),
+                    shape: cardAmbiance.isEInk ||
+                            widget.theme == AppTheme.console
+                        ? BoxShape.rectangle
+                        : BoxShape.circle,
+                    borderRadius: cardAmbiance.isEInk ||
+                            widget.theme == AppTheme.console
+                        ? BorderRadius.circular(1.5)
+                        : null,
+                    border: Border.all(
+                      color: onSurface.withValues(alpha: 0.25),
+                      width: 0.6,
+                    ),
                   ),
                 ),
-                const SizedBox(width: 12),
-                if (isSelected)
-                  Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: primary,
-                      shape: isCurrentEInk ? BoxShape.rectangle : BoxShape.circle,
-                      borderRadius: isCurrentEInk ? BorderRadius.circular(2) : null,
-                    ),
-                    child: Icon(
-                      Icons.check,
-                      color: onPrimary,
-                      size: 14,
+              const SizedBox(width: 8),
+              Expanded(
+                child: AmbianceProgressBar(
+                  progress: isSelected ? 0.78 : 0.52,
+                  ambianceOverride: cardAmbiance,
+                ),
+              ),
+              const SizedBox(width: 10),
+              ExcludeSemantics(
+                child: IgnorePointer(
+                  child: Transform.scale(
+                    scale: 0.72,
+                    alignment: Alignment.centerRight,
+                    child: AmbianceSwitch(
+                      value: isSelected,
+                      onChanged: (_) {},
+                      ambianceOverride: cardAmbiance,
                     ),
                   ),
-              ],
-            ),
+                ),
+              ),
+            ],
           ),
-        ),
+        ],
+      ),
+    );
+
+    return Theme(
+      data: cardThemeData,
+      child: AnimatedBuilder(
+        animation: _revealController,
+        child: cardContent,
+        builder: (context, child) {
+          final double t = _revealController.value;
+          // Subtle one-shot pulse on selection (returns cleanly to 1.0)
+          final double scale = t == 0.0 || t == 1.0
+              ? 1.0
+              : 1.0 + (0.018 * (1.0 - (2.0 * t - 1.0).abs()));
+          final double sweepAlpha =
+              t == 0.0 || t == 1.0 ? 0.0 : (1.0 - t) * 0.22;
+
+          return Transform.scale(
+            scale: scale,
+            child: Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: borderRadius,
+                border: Border.all(color: borderColor, width: borderWidth),
+                boxShadow: cardAmbiance.isEInk && isSelected
+                    ? const <BoxShadow>[
+                        BoxShadow(
+                          color: EInkTokens.carbonInk,
+                          offset: Offset(3, 3),
+                          blurRadius: 0,
+                        ),
+                      ]
+                    : cardAmbiance.shadows.cardShadow,
+              ),
+              child: ClipRRect(
+                borderRadius: borderRadius,
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap: _handleTap,
+                    borderRadius: borderRadius,
+                    splashColor: cardAmbiance.isEInk
+                        ? Colors.transparent
+                        : primary.withValues(alpha: 0.12),
+                    highlightColor: cardAmbiance.isEInk
+                        ? EInkTokens.carbonInk.withValues(alpha: 0.08)
+                        : primary.withValues(alpha: 0.06),
+                    child: Stack(
+                      fit: StackFit.passthrough,
+                      children: [
+                        // Procedural material texture preview (uses accent pattern so Light shows blueprint dots & OLED shows constellation specks!)
+                        if (cardAmbiance.surface.accentSurfacePattern !=
+                                AmbianceSurfacePattern.none &&
+                            cardAmbiance.surface.accentSurfaceOverlayOpacity >
+                                0)
+                          Positioned.fill(
+                            child: AmbianceSurfaceOverlay(
+                              pattern: cardAmbiance.surface.accentSurfacePattern,
+                              opacity:
+                                  cardAmbiance.surface.accentSurfaceOverlayOpacity,
+                              tintColor: cardAmbiance.surface.surfacePatternTint,
+                            ),
+                          ),
+                        // One-shot selection sweep highlight (zero idle ticks)
+                        if (sweepAlpha > 0)
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    colors: <Color>[
+                                      Colors.transparent,
+                                      primary.withValues(alpha: sweepAlpha),
+                                      Colors.transparent,
+                                    ],
+                                    stops: const <double>[0.0, 0.5, 1.0],
+                                    begin: Alignment(-1.6 + t * 3.2, -0.3),
+                                    end: Alignment(-0.4 + t * 3.2, 0.3),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        child!,
+                        // Theme's signature corner/edge decorator
+                        if (cardAmbiance.surface.cornerDecorator !=
+                                AmbianceCornerDecorator.none &&
+                            cardAmbiance.surface.cornerDecorator !=
+                                AmbianceCornerDecorator.hardPrintShadow)
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: CustomPaint(
+                                painter: AmbianceCornerDecoratorPainter(
+                                  decorator:
+                                      cardAmbiance.surface.cornerDecorator,
+                                  accentColor: isSelected
+                                      ? cardAmbiance.surface.activeBorderColor
+                                      : cardAmbiance.surface.borderColor,
+                                  secondaryColor: cardAmbiance
+                                          .surface.topSpecularHighlightColor ??
+                                      cardAmbiance.surface.borderColor,
+                                  radius: cardRadius,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
       ),
     );
   }
 
-  Color _resolveUnselectedBorderColor(AppTheme theme) {
-    switch (theme) {
-      case AppTheme.ferrous:
-        return const Color(0xFF2B2824);
-      case AppTheme.console:
-        return const Color(0xFF00FF41).withValues(alpha: 0.35);
-      case AppTheme.sepia:
-        return const Color(0xFFDFD4B7);
-      case AppTheme.light:
-        return const Color(0xFFE2E7ED);
-      case AppTheme.oledMidnight:
-        return const Color(0xFF24242A);
-      case AppTheme.matcha:
-        return const Color(0xFFCBD8C5);
-      case AppTheme.nord:
-        return const Color(0xFF434C5E);
-      case AppTheme.eInk:
-        return const Color(0xFF9E9A90);
-    }
-  }
-
-  Widget _buildConcentricPreview(ThemeData themeData, AppTheme theme) {
+  Widget _buildCraftSwatch(
+    ThemeData themeData,
+    AppAmbianceTheme cardAmbiance,
+  ) {
     final bg = themeData.scaffoldBackgroundColor;
     final primary = themeData.colorScheme.primary;
-    final onSurface = themeData.colorScheme.onSurface;
-
-    final Color middleRingColor;
-    switch (theme) {
-      case AppTheme.ferrous:
-        middleRingColor = const Color(0xFF1E1C19);
-        break;
-      case AppTheme.console:
-        middleRingColor = const Color(0xFF1B0A16);
-        break;
-      case AppTheme.sepia:
-        middleRingColor = const Color(0xFFE9E0C9);
-        break;
-      case AppTheme.light:
-        middleRingColor = const Color(0xFFEDF1F5);
-        break;
-      case AppTheme.oledMidnight:
-        middleRingColor = const Color(0xFF121214);
-        break;
-      case AppTheme.matcha:
-        middleRingColor = const Color(0xFFE5ECE1);
-        break;
-      case AppTheme.nord:
-        middleRingColor = const Color(0xFF3B4252);
-        break;
-      case AppTheme.eInk:
-        middleRingColor = const Color(0xFFE0DCD3);
-        break;
-    }
+    final midColor = cardAmbiance.surface.secondarySurface;
+    final bool sharp =
+        cardAmbiance.isEInk || cardAmbiance.appTheme == AppTheme.console;
 
     return Container(
-      width: 52,
-      height: 52,
+      width: 48,
+      height: 48,
       decoration: BoxDecoration(
-        shape: BoxShape.circle,
+        shape: sharp ? BoxShape.rectangle : BoxShape.circle,
+        borderRadius: sharp ? BorderRadius.circular(2) : null,
         color: bg,
         border: Border.all(
-          color: theme == AppTheme.eInk ? const Color(0xFF1A1A18) : onSurface.withValues(alpha: 0.2),
-          width: 1,
+          color: cardAmbiance.surface.activeBorderColor.withValues(alpha: 0.7),
+          width: cardAmbiance.surface.structuralBorderWidth,
         ),
       ),
       child: Center(
         child: Container(
-          width: 36,
-          height: 36,
+          width: 32,
+          height: 32,
           decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: middleRingColor,
-            border: theme == AppTheme.eInk ? Border.all(color: const Color(0xFF9E9A90), width: 1) : null,
-            boxShadow: theme == AppTheme.eInk
-                ? null
-                : [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.12),
-                      blurRadius: 3,
-                      offset: const Offset(0, 1),
-                    ),
-                  ],
+            shape: sharp ? BoxShape.rectangle : BoxShape.circle,
+            borderRadius: sharp ? BorderRadius.circular(2) : null,
+            color: midColor,
+            border: Border.all(
+              color: cardAmbiance.surface.borderColor,
+              width: 0.8,
+            ),
           ),
           child: Center(
             child: Container(
-              width: 18,
-              height: 18,
+              width: 14,
+              height: 14,
               decoration: BoxDecoration(
-                shape: BoxShape.circle,
+                shape: sharp ? BoxShape.rectangle : BoxShape.circle,
+                borderRadius: sharp ? BorderRadius.circular(1) : null,
                 color: primary,
               ),
             ),

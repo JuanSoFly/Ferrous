@@ -1,5 +1,9 @@
 ﻿import 'package:flutter/material.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/models/library_location.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 
 class RemoveLocationDecision {
   final bool confirmed;
@@ -23,7 +27,7 @@ class RemoveLocationDialog extends StatefulWidget {
     BuildContext context,
     LibraryLocation location,
   ) {
-    return showDialog<RemoveLocationDecision>(
+    return showAmbianceDialog<RemoveLocationDecision>(
       context: context,
       builder: (context) => RemoveLocationDialog(location: location),
     );
@@ -45,34 +49,35 @@ class _RemoveLocationDialogState extends State<RemoveLocationDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final ambiance = context.ambiance;
+    final isEInk = ambiance.isEInk;
     final bookCount = widget.location.bookCount;
 
-    return AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      titlePadding: const EdgeInsets.fromLTRB(24, 24, 24, 8),
-      contentPadding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
-      actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+    return AmbianceDialogFrame(
       title: Row(
         children: [
           Container(
-            padding: const EdgeInsets.all(8),
+            padding: const EdgeInsets.all(7),
             decoration: BoxDecoration(
-              color: Colors.red.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(10),
+              color: isEInk
+                  ? EInkTokens.paperSecondary
+                  : theme.colorScheme.errorContainer,
+              borderRadius: BorderRadius.circular(ambiance.radius.control),
+              border: Border.all(
+                color: isEInk
+                    ? EInkTokens.carbonInk
+                    : theme.colorScheme.error.withValues(alpha: 0.35),
+                width: ambiance.surface.hairlineBorderWidth,
+              ),
             ),
-            child: const Icon(
+            child: Icon(
               Icons.delete_outline_rounded,
-              color: Colors.redAccent,
+              color: isEInk ? EInkTokens.carbonInk : theme.colorScheme.error,
               size: 22,
             ),
           ),
           const SizedBox(width: 12),
-          const Expanded(
-            child: Text(
-              'Remove Folder',
-              style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
-            ),
-          ),
+          const Expanded(child: Text('Remove Folder')),
         ],
       ),
       content: SingleChildScrollView(
@@ -83,15 +88,20 @@ class _RemoveLocationDialogState extends State<RemoveLocationDialog> {
             Text.rich(
               TextSpan(
                 text: 'Are you sure you want to remove ',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+                style: (theme.textTheme.bodyMedium ?? const TextStyle())
+                    .copyWith(
+                  color: isEInk
+                      ? EInkTokens.secondaryInk
+                      : theme.colorScheme.onSurface.withValues(alpha: 0.78),
                 ),
                 children: [
                   TextSpan(
                     text: widget.location.displayName,
                     style: TextStyle(
                       fontWeight: FontWeight.bold,
-                      color: theme.colorScheme.onSurface,
+                      color: isEInk
+                          ? EInkTokens.carbonInk
+                          : theme.colorScheme.onSurface,
                     ),
                   ),
                   const TextSpan(text: ' from your library locations?'),
@@ -102,17 +112,21 @@ class _RemoveLocationDialogState extends State<RemoveLocationDialog> {
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: theme.brightness == Brightness.dark
-                    ? Colors.white.withValues(alpha: 0.04)
-                    : Colors.black.withValues(alpha: 0.03),
-                borderRadius: BorderRadius.circular(10),
+                color: ambiance.surface.secondarySurface,
+                borderRadius: BorderRadius.circular(ambiance.radius.control),
+                border: Border.all(
+                  color: ambiance.surface.borderColor,
+                  width: ambiance.surface.hairlineBorderWidth,
+                ),
               ),
               child: Row(
                 children: [
                   Icon(
                     Icons.folder_outlined,
                     size: 18,
-                    color: theme.colorScheme.onSurfaceVariant,
+                    color: isEInk
+                        ? EInkTokens.carbonInk
+                        : theme.colorScheme.onSurface.withValues(alpha: 0.72),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
@@ -120,7 +134,10 @@ class _RemoveLocationDialogState extends State<RemoveLocationDialog> {
                       widget.location.readablePath,
                       style: TextStyle(
                         fontSize: 12,
-                        color: theme.colorScheme.onSurfaceVariant,
+                        color: isEInk
+                            ? EInkTokens.secondaryInk
+                            : theme.colorScheme.onSurface
+                                .withValues(alpha: 0.72),
                       ),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
@@ -131,42 +148,57 @@ class _RemoveLocationDialogState extends State<RemoveLocationDialog> {
             ),
             if (bookCount > 0) ...[
               const SizedBox(height: 16),
-              Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: _removeAssociatedBooks
-                        ? Colors.red.withValues(alpha: 0.4)
-                        : theme.colorScheme.outline.withValues(alpha: 0.2),
-                  ),
-                  color: _removeAssociatedBooks
-                      ? Colors.red.withValues(alpha: 0.06)
-                      : Colors.transparent,
+              AmbianceSurfaceCard(
+                showCornerDecorator: false,
+                padding: const EdgeInsets.all(12),
+                isSelected: _removeAssociatedBooks,
+                borderColor: _removeAssociatedBooks
+                    ? (isEInk
+                        ? EInkTokens.carbonInk
+                        : theme.colorScheme.error.withValues(alpha: 0.55))
+                    : ambiance.surface.borderColor,
+                onTap: () => setState(
+                  () => _removeAssociatedBooks = !_removeAssociatedBooks,
                 ),
-                child: CheckboxListTile(
-                  value: _removeAssociatedBooks,
-                  onChanged: (val) {
-                    setState(() => _removeAssociatedBooks = val ?? false);
-                  },
-                  activeColor: Colors.redAccent,
-                  controlAffinity: ListTileControlAffinity.leading,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                  title: Text(
-                    'Also delete $bookCount book${bookCount == 1 ? '' : 's'} from library',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w600,
-                      fontSize: 13.5,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: AmbianceSelectionCheckbox(
+                        isSelected: _removeAssociatedBooks,
+                        ambianceOverride: ambiance,
+                      ),
                     ),
-                  ),
-                  subtitle: Text(
-                    _removeAssociatedBooks
-                        ? 'Removes reading history, progress, and entries for these books.'
-                        : 'Books will remain listed in your library, but may become unreadable if permission is revoked.',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: theme.colorScheme.onSurfaceVariant,
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Also delete $bookCount book${bookCount == 1 ? '' : 's'} from library',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13.5,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            _removeAssociatedBooks
+                                ? 'Removes reading history, progress, and entries for these books.'
+                                : 'Books will remain listed in your library, but may become unreadable if permission is revoked.',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: isEInk
+                                  ? EInkTokens.secondaryInk
+                                  : theme.colorScheme.onSurface
+                                      .withValues(alpha: 0.7),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ),
             ],
@@ -174,22 +206,17 @@ class _RemoveLocationDialogState extends State<RemoveLocationDialog> {
         ),
       ),
       actions: [
-        TextButton(
+        AmbianceActionButton(
+          label: 'Cancel',
+          compact: true,
           onPressed: () => Navigator.of(context).pop(),
-          child: Text(
-            'Cancel',
-            style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
-          ),
         ),
-        ElevatedButton(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: Colors.redAccent,
-            foregroundColor: Colors.white,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-          ),
+        AmbianceActionButton(
+          label: 'Remove',
+          icon: Icons.delete_outline_rounded,
+          isPrimary: true,
+          isDestructive: true,
+          compact: true,
           onPressed: () {
             Navigator.of(context).pop(
               RemoveLocationDecision(
@@ -198,7 +225,6 @@ class _RemoveLocationDialogState extends State<RemoveLocationDialog> {
               ),
             );
           },
-          child: const Text('Remove', style: TextStyle(fontWeight: FontWeight.bold)),
         ),
       ],
     );

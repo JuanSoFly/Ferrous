@@ -1,6 +1,7 @@
 ﻿import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 import '../models/page_corner_colors.dart';
 
 /// Renders a dynamic background for comic reading modes.
@@ -33,9 +34,11 @@ class CbzAdaptiveBackground extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final ambiance = context.ambiance;
     final effectiveFallback = fallbackColor ?? theme.scaffoldBackgroundColor;
+    final bool effectiveEInk = isEInk || ambiance.isEInk;
 
-    if (isEInk) {
+    if (effectiveEInk) {
       final eInkBg = (colors != null && (colors!.isMangaWhitePaper || colors!.topColor == const Color(0xFFFFFFFF)))
           ? const Color(0xFFFFFFFF)
           : effectiveFallback;
@@ -59,6 +62,9 @@ class CbzAdaptiveBackground extends StatelessWidget {
     final isContinuous = readingMode == ReadingMode.verticalContinuous ||
         readingMode == ReadingMode.webtoon ||
         readingMode == ReadingMode.horizontalContinuous;
+    final effectiveDuration =
+        ambiance.motion.effectiveDuration(context, animationDuration);
+    final effectiveCurve = ambiance.motion.enterCurve;
 
     return Stack(
       fit: StackFit.expand,
@@ -78,8 +84,8 @@ class CbzAdaptiveBackground extends StatelessWidget {
                     begin: targetColors,
                     end: targetColors,
                   ),
-                  duration: animationDuration,
-                  curve: Curves.easeOutCubic,
+                  duration: effectiveDuration,
+                  curve: effectiveCurve,
                   builder: (context, animatedColors, _) {
                     final activeColors = animatedColors ?? targetColors;
 

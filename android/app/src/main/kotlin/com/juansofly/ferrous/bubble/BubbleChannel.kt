@@ -254,6 +254,8 @@ class BubbleChannel(
         val accentColor = (call.argument<Number>("accentColor"))?.toInt()
             ?: BubbleHeadState.DEFAULT_ACCENT_COLOR
         val count = ((call.argument<Number>("count"))?.toInt() ?: 1).coerceAtLeast(1)
+        val surfaceColor = (call.argument<Number>("surfaceColor"))?.toInt()
+        val borderColor = (call.argument<Number>("borderColor"))?.toInt()
 
         return BubbleHeadState(
             activeBookId = call.argument<String>("activeBookId") ?: "",
@@ -264,6 +266,10 @@ class BubbleChannel(
             isEInk = call.argument<Boolean>("isEInk") ?: false,
             accentColor = accentColor,
             autoTuckEnabled = call.argument<Boolean>("autoTuckEnabled") ?: true,
+            themeName = call.argument<String>("themeName"),
+            surfaceColor = surfaceColor,
+            borderColor = borderColor,
+            cornerStyle = call.argument<String>("cornerStyle"),
         )
     }
 

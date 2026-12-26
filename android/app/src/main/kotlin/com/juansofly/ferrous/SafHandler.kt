@@ -12,7 +12,10 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import kotlinx.coroutines.*
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.lang.ref.WeakReference
+import java.util.UUID
 import org.json.JSONObject
 
 /**
@@ -47,9 +50,15 @@ class SafHandler(
         private const val SAF_CACHE_DIR = "saf_cache"
         private const val MODE_LINKED = "linked"
         private const val MODE_IMPORTED = "imported"
+        private val CONTROL_CHARS_REGEX = Regex("[\\u0000-\\u001F\\u007F]")
+        private val ILLEGAL_FILENAME_CHARS_REGEX = Regex("[\\\\/:*?\"<>|]")
+        private val DOTS_ONLY_REGEX = Regex("^\\.+$")
     }
     
+    private val prefsLock = Any()
     private var pendingResult: MethodChannel.Result? = null
+    private var pendingPickerActivityRef: WeakReference<Activity>? = null
+    private var pickerHostPaused: Boolean = false
     private var pendingPickMode: String = MODE_LINKED
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     
@@ -59,20 +68,26 @@ class SafHandler(
     fun handleMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "pickFolder" -> {
-                val mode = call.argument<String>("mode")
-                pendingPickMode = if (mode == MODE_IMPORTED) MODE_IMPORTED else MODE_LINKED
-                openFolderPicker(result)
+                val mode = if (call.argument<String>("mode") == MODE_IMPORTED) MODE_IMPORTED else MODE_LINKED
+                openFolderPicker(mode, result)
             }
             "pickFiles" -> {
-                val mode = call.argument<String>("mode")
-                pendingPickMode = if (mode == MODE_IMPORTED) MODE_IMPORTED else MODE_LINKED
-                openFilePicker(result)
+                val mode = if (call.argument<String>("mode") == MODE_IMPORTED) MODE_IMPORTED else MODE_LINKED
+                openFilePicker(mode, result)
             }
             "releasePersistedUri" -> {
                 val uriString = call.argument<String>("uri")
                 if (uriString != null) {
-                    releasePersistableUriPermission(uriString)
-                    result.success(true)
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                releasePersistableUriPermission(uriString)
+                            }
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("RELEASE_URI_ERROR", e.message, null)
+                        }
+                    }
                 } else {
                     result.error("INVALID_ARGS", "URI required", null)
                 }
@@ -108,28 +123,38 @@ class SafHandler(
                 }
             }
             "getPersistedFolders" -> {
-                val folders = getPersistedFolderUris().map { it.toString() }
-                result.success(folders)
+                scope.launch {
+                    try {
+                        val folders = withContext(Dispatchers.IO) {
+                            getPersistedFolderUris().map { it.toString() }
+                        }
+                        result.success(folders)
+                    } catch (e: Exception) {
+                        result.error("GET_FOLDERS_ERROR", e.message, null)
+                    }
+                }
             }
             "getPersistedFolderDetails" -> {
                 scope.launch {
                     try {
-                        val persistedUris = getPersistedFolderUris()
-                        val uriModes = getPersistedUriModes()
-                        val details = persistedUris.map { uri ->
-                            val uriStr = uri.toString()
-                            val mode = uriModes[uriStr] ?: MODE_IMPORTED
-                            var displayName: String? = null
-                            try {
-                                val doc = DocumentFile.fromTreeUri(appContext, uri)
-                                displayName = doc?.name
-                            } catch (_: Exception) {}
-                            mapOf(
-                                "uri" to uriStr,
-                                "mode" to mode,
-                                "displayName" to (displayName ?: ""),
-                                "isValid" to hasValidPermission(uri)
-                            )
+                        val details = withContext(Dispatchers.IO) {
+                            val persistedUris = getPersistedFolderUris()
+                            val uriModes = getPersistedUriModes()
+                            persistedUris.map { uri ->
+                                val uriStr = uri.toString()
+                                val mode = uriModes[uriStr] ?: MODE_IMPORTED
+                                var displayName: String? = null
+                                try {
+                                    val doc = DocumentFile.fromTreeUri(appContext, uri)
+                                    displayName = doc?.name
+                                } catch (_: Exception) {}
+                                mapOf(
+                                    "uri" to uriStr,
+                                    "mode" to mode,
+                                    "displayName" to (displayName ?: ""),
+                                    "isValid" to hasValidPermission(uri)
+                                )
+                            }
                         }
                         result.success(details)
                     } catch (e: Exception) {
@@ -144,15 +169,19 @@ class SafHandler(
                     return
                 }
                 val uri = Uri.parse(uriString)
-                val uriModes = getPersistedUriModes()
-                val mode = call.argument<String>("mode") ?: uriModes[uriString] ?: MODE_LINKED
+                val requestedMode = call.argument<String>("mode")
                 scope.launch {
                     try {
-                        val hasPermission = hasValidPermission(uri)
+                        val hasPermission = withContext(Dispatchers.IO) {
+                            hasValidPermission(uri)
+                        }
                         if (!hasPermission) {
                             result.error("PERMISSION_REVOKED", "Permission revoked or folder no longer accessible", null)
                             return@launch
                         }
+                        val mode = requestedMode ?: withContext(Dispatchers.IO) {
+                            getPersistedUriModes()[uriString]
+                        } ?: MODE_LINKED
                         val books = when (mode) {
                             MODE_IMPORTED -> copyFilesFromUri(uri)
                             else -> scanFilesFromUri(uri)
@@ -167,8 +196,16 @@ class SafHandler(
                 val uriString = call.argument<String>("uri")
                 val mode = call.argument<String>("mode")
                 if (uriString != null && mode != null) {
-                    saveUriMode(Uri.parse(uriString), mode)
-                    result.success(true)
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                saveUriMode(Uri.parse(uriString), mode)
+                            }
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("UPDATE_MODE_ERROR", e.message, null)
+                        }
+                    }
                 } else {
                     result.error("INVALID_ARGS", "URI and mode required", null)
                 }
@@ -176,8 +213,16 @@ class SafHandler(
             "removePersistedFolder" -> {
                 val uriString = call.argument<String>("uri")
                 if (uriString != null) {
-                    removePersistedUri(Uri.parse(uriString))
-                    result.success(true)
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                removePersistedUri(Uri.parse(uriString))
+                            }
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("REMOVE_FOLDER_ERROR", e.message, null)
+                        }
+                    }
                 } else {
                     result.error("INVALID_ARGS", "URI required", null)
                 }
@@ -208,8 +253,16 @@ class SafHandler(
                     result.error("INVALID_ARGS", "URI required", null)
                     return
                 }
-                val hasPermission = hasValidPermission(Uri.parse(uriString))
-                result.success(hasPermission)
+                scope.launch {
+                    try {
+                        val hasPermission = withContext(Dispatchers.IO) {
+                            hasValidPermission(Uri.parse(uriString))
+                        }
+                        result.success(hasPermission)
+                    } catch (e: Exception) {
+                        result.error("PERMISSION_ERROR", e.message, null)
+                    }
+                }
             }
             "cleanupStalePermissions" -> {
                 scope.launch {
@@ -224,7 +277,9 @@ class SafHandler(
             "cleanupCache" -> {
                 scope.launch {
                     try {
-                        cleanupSafCache()
+                        withContext(Dispatchers.IO) {
+                            cleanupSafCache()
+                        }
                         result.success(true)
                     } catch (e: Exception) {
                         result.error("CLEANUP_ERROR", e.message, null)
@@ -238,7 +293,12 @@ class SafHandler(
     /**
      * Opens the system folder picker using ACTION_OPEN_DOCUMENT_TREE.
      */
-    private fun openFolderPicker(result: MethodChannel.Result) {
+    private fun openFolderPicker(mode: String, result: MethodChannel.Result) {
+        cancelPendingPickerIfStale()
+        if (pendingResult != null) {
+            result.error("PICKER_BUSY", "Another file or folder picker is already active.", null)
+            return
+        }
         val activity = currentActivityProvider()
         if (activity == null || activity.isFinishing || activity.isDestroyed) {
             result.error("NO_ACTIVITY", "No active Activity available to open folder picker", null)
@@ -252,13 +312,19 @@ class SafHandler(
                 Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
             )
         }
+        pendingPickMode = mode
         pendingResult = result
+        pendingPickerActivityRef = WeakReference(activity)
+        pickerHostPaused = false
         isPickerInFlight = true
         try {
+            @Suppress("DEPRECATION")
             activity.startActivityForResult(intent, REQUEST_CODE_OPEN_FOLDER)
         } catch (e: Exception) {
             isPickerInFlight = false
             pendingResult = null
+            pendingPickerActivityRef = null
+            pickerHostPaused = false
             result.error("PICKER_ERROR", "Unable to launch folder picker: ${e.message}", null)
         }
     }
@@ -266,7 +332,12 @@ class SafHandler(
     /**
      * Opens the system document picker using ACTION_OPEN_DOCUMENT.
      */
-    private fun openFilePicker(result: MethodChannel.Result) {
+    private fun openFilePicker(mode: String, result: MethodChannel.Result) {
+        cancelPendingPickerIfStale()
+        if (pendingResult != null) {
+            result.error("PICKER_BUSY", "Another file or folder picker is already active.", null)
+            return
+        }
         val activity = currentActivityProvider()
         if (activity == null || activity.isFinishing || activity.isDestroyed) {
             result.error("NO_ACTIVITY", "No active Activity available to open file picker", null)
@@ -293,13 +364,19 @@ class SafHandler(
                 Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
             )
         }
+        pendingPickMode = mode
         pendingResult = result
+        pendingPickerActivityRef = WeakReference(activity)
+        pickerHostPaused = false
         isPickerInFlight = true
         try {
+            @Suppress("DEPRECATION")
             activity.startActivityForResult(intent, REQUEST_CODE_OPEN_FILE)
         } catch (e: Exception) {
             isPickerInFlight = false
             pendingResult = null
+            pendingPickerActivityRef = null
+            pickerHostPaused = false
             result.error("PICKER_ERROR", "Unable to launch file picker: ${e.message}", null)
         }
     }
@@ -311,6 +388,8 @@ class SafHandler(
         if (requestCode != REQUEST_CODE_OPEN_FOLDER && requestCode != REQUEST_CODE_OPEN_FILE) return
         
         isPickerInFlight = false
+        pickerHostPaused = false
+        pendingPickerActivityRef = null
         val result = pendingResult
         pendingResult = null
         
@@ -326,21 +405,22 @@ class SafHandler(
                 return
             }
             
-            // Persist the permission so we can access this folder in the future
-            try {
-                val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or 
-                               Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                appContext.contentResolver.takePersistableUriPermission(treeUri, takeFlags)
-                savePersistedUri(treeUri, pendingPickMode)
-            } catch (e: Exception) {
-                result?.error("PERMISSION_ERROR", "Failed to persist permission: ${e.message}", null)
-                return
-            }
-            
             val mode = pendingPickMode
 
-            // Scan or copy files in background
+            // Persist permission and scan or copy files in background
             scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        appContext.contentResolver.takePersistableUriPermission(treeUri, takeFlags)
+                        savePersistedUri(treeUri, mode)
+                    }
+                } catch (e: Exception) {
+                    result?.error("PERMISSION_ERROR", "Failed to persist permission: ${e.message}", null)
+                    return@launch
+                }
+
                 try {
                     val books = when (mode) {
                         MODE_IMPORTED -> copyFilesFromUri(treeUri)
@@ -478,6 +558,67 @@ class SafHandler(
         return Triple(name, size, mtime)
     }
 
+    /**
+     * Copies [uri] into a same-directory unique temporary file, fsyncs it for crash durability,
+     * and atomically renames it to [finalDest]. If the rename falls back to copying and fails
+     * partway through, both the temp file and any partial [finalDest] are cleaned up.
+     */
+    private fun copyUriAtomicallyToFile(
+        uri: Uri,
+        finalDest: File,
+        throwOnUnavailable: Boolean = false
+    ): Boolean {
+        val parentDir = finalDest.parentFile ?: getBooksDirectory()
+        val tempFile = File(parentDir, "${finalDest.name}.tmp_${UUID.randomUUID()}")
+        try {
+            val input = appContext.contentResolver.openInputStream(uri)
+            if (input == null) {
+                if (throwOnUnavailable) {
+                    throw IllegalStateException("Unable to open URI stream. The file may no longer exist.")
+                }
+                return false
+            }
+            input.use { stream ->
+                FileOutputStream(tempFile).use { output ->
+                    stream.copyTo(output)
+                    output.fd.sync()
+                }
+            }
+            if (tempFile.length() == 0L) {
+                tempFile.delete()
+                if (throwOnUnavailable) {
+                    throw IllegalStateException("Copied 0 bytes from URI: stream is empty or still syncing.")
+                }
+                return false
+            }
+            if (!tempFile.renameTo(finalDest)) {
+                try {
+                    FileInputStream(tempFile).use { src ->
+                        FileOutputStream(finalDest).use { dst ->
+                            src.copyTo(dst)
+                            dst.fd.sync()
+                        }
+                    }
+                } catch (copyError: Exception) {
+                    if (finalDest.exists()) {
+                        finalDest.delete()
+                    }
+                    throw copyError
+                } finally {
+                    if (tempFile.exists()) {
+                        tempFile.delete()
+                    }
+                }
+            }
+            return true
+        } catch (e: Exception) {
+            if (tempFile.exists()) {
+                tempFile.delete()
+            }
+            throw e
+        }
+    }
+
     private fun copySingleDocumentToBooks(
         uri: Uri,
         displayName: String,
@@ -485,19 +626,12 @@ class SafHandler(
     ): Map<String, Any?>? {
         try {
             val destDir = getBooksDirectory()
-            val finalDest = getUniqueFile(destDir, displayName)
-            val tempFile = File(destDir, "${finalDest.name}.tmp_${System.currentTimeMillis()}")
-            appContext.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    input.copyTo(output)
-                }
-            }
-            if (tempFile.length() == 0L) {
-                tempFile.delete()
+            val fallbackName = if (extension.isNotEmpty()) "book.$extension" else "book"
+            val safeName = sanitizeFileName(displayName, fallback = fallbackName)
+            val finalDest = getUniqueFile(destDir, safeName)
+            if (!copyUriAtomicallyToFile(uri, finalDest)) {
                 return null
             }
-            tempFile.copyTo(finalDest, overwrite = true)
-            tempFile.delete()
 
             return mapOf(
                 "sourceType" to MODE_IMPORTED,
@@ -531,27 +665,33 @@ class SafHandler(
      * Checks if we have a valid persisted permission for the given URI.
      */
     private fun hasValidPermission(uri: Uri): Boolean {
-        // Check if URI or any parent tree URI has valid persisted permission
         val permissions = appContext.contentResolver.persistedUriPermissions
-        
-        // Direct match
-        if (permissions.any { it.uri == uri && it.isReadPermission }) {
+
+        // Direct match (exact tree URI or directly granted single document URI)
+        if (permissions.any { it.isReadPermission && it.uri == uri }) {
             return true
         }
-        
-        // Check if this is a document URI under a persisted tree
-        val uriString = uri.toString()
-        for (perm in permissions) {
-            if (perm.isReadPermission) {
-                val treeUriString = perm.uri.toString()
-                // SAF tree URIs use /tree/ and document URIs under them use /tree/.../document/
-                if (uriString.startsWith(treeUriString.replace("/tree/", "/tree/")) ||
-                    uriString.contains(perm.uri.lastPathSegment ?: "")) {
-                    return true
+
+        // Tree-rooted document URI: require matching scheme, authority, and exact tree ID
+        // against a root persisted tree permission (/tree/<treeId>).
+        if (DocumentsContract.isTreeUri(uri)) {
+            val targetTreeId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+            if (!targetTreeId.isNullOrEmpty()) {
+                return permissions.any { perm ->
+                    if (!perm.isReadPermission) return@any false
+                    if (perm.uri.scheme != uri.scheme || perm.uri.authority != uri.authority) {
+                        return@any false
+                    }
+                    val permSegments = perm.uri.pathSegments
+                    val isRootTreeGrant = permSegments.size == 2 && permSegments[0] == "tree"
+                    if (!isRootTreeGrant || !DocumentsContract.isTreeUri(perm.uri)) {
+                        return@any false
+                    }
+                    runCatching { DocumentsContract.getTreeDocumentId(perm.uri) }.getOrNull() == targetTreeId
                 }
             }
         }
-        
+
         return false
     }
     
@@ -560,33 +700,37 @@ class SafHandler(
      * Returns the number of removed entries.
      */
     private suspend fun cleanupStalePermissions(): Int = withContext(Dispatchers.IO) {
-        var removedCount = 0
-        val prefs = getPrefs()
-        val existingUris = prefs.getStringSet(PREFS_KEY_URIS, emptySet()) ?: emptySet()
-        val validPermissions = appContext.contentResolver.persistedUriPermissions
-            .filter { it.isReadPermission }
-            .map { it.uri.toString() }
-            .toSet()
-        
-        val staleUris = existingUris.filter { uriStr -> 
-            !validPermissions.contains(uriStr)
-        }
-        
-        if (staleUris.isNotEmpty()) {
-            val updated = existingUris.toMutableSet()
-            staleUris.forEach { 
-                updated.remove(it)
-                removedCount++
+        synchronized(prefsLock) {
+            val validPermissions = appContext.contentResolver.persistedUriPermissions
+                .filter { it.isReadPermission }
+                .map { it.uri.toString() }
+                .toSet()
+
+            var removedCount = 0
+            val prefs = getPrefs()
+            val existingUris = prefs.getStringSet(PREFS_KEY_URIS, emptySet()) ?: emptySet()
+            val staleUris = existingUris.filter { uriStr ->
+                !validPermissions.contains(uriStr)
             }
-            prefs.edit().putStringSet(PREFS_KEY_URIS, updated).apply()
-            
-            // Also clean up modes
-            val modes = JSONObject(prefs.getString(PREFS_KEY_URI_MODES, "{}"))
-            staleUris.forEach { modes.remove(it) }
-            prefs.edit().putString(PREFS_KEY_URI_MODES, modes.toString()).apply()
+
+            if (staleUris.isNotEmpty()) {
+                val updated = existingUris.toMutableSet()
+                staleUris.forEach {
+                    updated.remove(it)
+                    removedCount++
+                }
+
+                // Clean up both URI set and mode JSON atomically in one edit batch
+                val modes = parseUriModesJson(prefs.getString(PREFS_KEY_URI_MODES, "{}"))
+                staleUris.forEach { modes.remove(it) }
+                prefs.edit()
+                    .putStringSet(PREFS_KEY_URIS, updated)
+                    .putString(PREFS_KEY_URI_MODES, modes.toString())
+                    .apply()
+            }
+
+            removedCount
         }
-        
-        removedCount
     }
     
     /**
@@ -626,7 +770,9 @@ class SafHandler(
                 
                 if (extension in SUPPORTED_EXTENSIONS) {
                     try {
-                        val destFile = File(destDir, name)
+                        val fallbackName = if (extension.isNotEmpty()) "book.$extension" else "book"
+                        val safeName = sanitizeFileName(name, fallback = fallbackName)
+                        val destFile = File(destDir, safeName)
                         
                         // Skip if already copied (same name and size)
                         if (destFile.exists() && destFile.length() == file.length()) {
@@ -645,13 +791,11 @@ class SafHandler(
                         }
                         
                         // Handle duplicate filenames
-                        val finalDest = getUniqueFile(destDir, name)
+                        val finalDest = getUniqueFile(destDir, safeName)
                         
-                        // Copy file
-                        appContext.contentResolver.openInputStream(file.uri)?.use { input ->
-                            FileOutputStream(finalDest).use { output ->
-                                input.copyTo(output)
-                            }
+                        // Copy atomically via temp file + rename to avoid corrupt partial books
+                        if (!copyUriAtomicallyToFile(file.uri, finalDest)) {
+                            continue
                         }
                         
                         copiedBooks.add(
@@ -788,23 +932,42 @@ class SafHandler(
     // --- SharedPreferences helpers for persisted URIs ---
     
     private fun getPrefs() = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun parseUriModesJson(raw: String?): JSONObject {
+        if (raw.isNullOrBlank()) return JSONObject()
+        return runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+    }
     
     private fun savePersistedUri(uri: Uri, mode: String) {
-        val prefs = getPrefs()
-        val existing = prefs.getStringSet(PREFS_KEY_URIS, mutableSetOf()) ?: mutableSetOf()
-        val updated = existing.toMutableSet()
-        updated.add(uri.toString())
-        prefs.edit().putStringSet(PREFS_KEY_URIS, updated).apply()
-        saveUriMode(uri, mode)
+        synchronized(prefsLock) {
+            val prefs = getPrefs()
+            val existing = prefs.getStringSet(PREFS_KEY_URIS, emptySet()) ?: emptySet()
+            val updated = existing.toMutableSet()
+            val uriStr = uri.toString()
+            updated.add(uriStr)
+            val modes = parseUriModesJson(prefs.getString(PREFS_KEY_URI_MODES, "{}"))
+            modes.put(uriStr, mode)
+            prefs.edit()
+                .putStringSet(PREFS_KEY_URIS, updated)
+                .putString(PREFS_KEY_URI_MODES, modes.toString())
+                .apply()
+        }
     }
     
     private fun removePersistedUri(uri: Uri) {
-        val prefs = getPrefs()
-        val existing = prefs.getStringSet(PREFS_KEY_URIS, mutableSetOf()) ?: mutableSetOf()
-        val updated = existing.toMutableSet()
-        updated.remove(uri.toString())
-        prefs.edit().putStringSet(PREFS_KEY_URIS, updated).apply()
-        removeUriMode(uri)
+        synchronized(prefsLock) {
+            val prefs = getPrefs()
+            val existing = prefs.getStringSet(PREFS_KEY_URIS, emptySet()) ?: emptySet()
+            val updated = existing.toMutableSet()
+            val uriStr = uri.toString()
+            updated.remove(uriStr)
+            val modes = parseUriModesJson(prefs.getString(PREFS_KEY_URI_MODES, "{}"))
+            modes.remove(uriStr)
+            prefs.edit()
+                .putStringSet(PREFS_KEY_URIS, updated)
+                .putString(PREFS_KEY_URI_MODES, modes.toString())
+                .apply()
+        }
         
         // Also release the system permission
         try {
@@ -817,31 +980,30 @@ class SafHandler(
     }
     
     private fun getPersistedFolderUris(): List<Uri> {
-        val prefs = getPrefs()
-        val uriStrings = prefs.getStringSet(PREFS_KEY_URIS, emptySet()) ?: emptySet()
+        val uriStrings = synchronized(prefsLock) {
+            val prefs = getPrefs()
+            (prefs.getStringSet(PREFS_KEY_URIS, emptySet()) ?: emptySet()).toList()
+        }
         return uriStrings.mapNotNull { 
             try { Uri.parse(it) } catch (e: Exception) { null }
         }
     }
 
     private fun saveUriMode(uri: Uri, mode: String) {
-        val prefs = getPrefs()
-        val modes = JSONObject(prefs.getString(PREFS_KEY_URI_MODES, "{}"))
-        modes.put(uri.toString(), mode)
-        prefs.edit().putString(PREFS_KEY_URI_MODES, modes.toString()).apply()
-    }
-
-    private fun removeUriMode(uri: Uri) {
-        val prefs = getPrefs()
-        val modes = JSONObject(prefs.getString(PREFS_KEY_URI_MODES, "{}"))
-        modes.remove(uri.toString())
-        prefs.edit().putString(PREFS_KEY_URI_MODES, modes.toString()).apply()
+        synchronized(prefsLock) {
+            val prefs = getPrefs()
+            val modes = parseUriModesJson(prefs.getString(PREFS_KEY_URI_MODES, "{}"))
+            modes.put(uri.toString(), mode)
+            prefs.edit().putString(PREFS_KEY_URI_MODES, modes.toString()).apply()
+        }
     }
 
     private fun getPersistedUriModes(): Map<String, String> {
-        val prefs = getPrefs()
-        val raw = prefs.getString(PREFS_KEY_URI_MODES, "{}") ?: "{}"
-        val obj = JSONObject(raw)
+        val raw = synchronized(prefsLock) {
+            val prefs = getPrefs()
+            prefs.getString(PREFS_KEY_URI_MODES, "{}")
+        }
+        val obj = parseUriModesJson(raw)
         val map = mutableMapOf<String, String>()
         val keys = obj.keys()
         while (keys.hasNext()) {
@@ -911,35 +1073,12 @@ class SafHandler(
                 return@withContext cachedFile.absolutePath
             }
 
-            // Cache miss — copy to atomic temporary file first to prevent concurrent readers from seeing 0-byte/truncated files
-            val tempFile = File(cacheDir, "$cacheKey.tmp_${System.currentTimeMillis()}")
-            try {
-                if (force && cachedFile.exists()) {
-                    cachedFile.delete()
-                }
-                val input = appContext.contentResolver.openInputStream(uri)
-                    ?: throw IllegalStateException("Unable to open URI stream. The file may no longer exist.")
-                input.use { stream ->
-                    FileOutputStream(tempFile).use { output ->
-                        stream.copyTo(output)
-                    }
-                }
-                if (tempFile.length() == 0L) {
-                    tempFile.delete()
-                    throw IllegalStateException("Copied 0 bytes from URI: stream is empty or still syncing.")
-                }
-                if (cachedFile.exists()) {
-                    cachedFile.delete()
-                }
-                if (!tempFile.renameTo(cachedFile)) {
-                    tempFile.copyTo(cachedFile, overwrite = true)
-                    tempFile.delete()
-                }
-            } catch (e: Exception) {
-                if (tempFile.exists()) tempFile.delete()
-                throw e
+            // Cache miss — copy atomically via a unique temp file + fsync + rename
+            if (force && cachedFile.exists()) {
+                cachedFile.delete()
             }
-            
+            copyUriAtomicallyToFile(uri, cachedFile, throwOnUnavailable = true)
+
             cachedFile.absolutePath
         }
 
@@ -988,8 +1127,26 @@ class SafHandler(
         }
     }
 
-    private fun sanitizeFileName(name: String): String {
-        return name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+    private fun sanitizeFileName(name: String, fallback: String = "book"): String {
+        val cleaned = name
+            .replace(CONTROL_CHARS_REGEX, "")
+            .replace(ILLEGAL_FILENAME_CHARS_REGEX, "_")
+            .trim()
+
+        if (cleaned.isEmpty() || cleaned == "." || cleaned == ".." || DOTS_ONLY_REGEX.matches(cleaned)) {
+            return fallback
+        }
+
+        val maxLen = 200
+        if (cleaned.length <= maxLen) return cleaned
+
+        val dotIdx = cleaned.lastIndexOf('.')
+        if (dotIdx > 0 && cleaned.length - dotIdx <= 16) {
+            val ext = cleaned.substring(dotIdx)
+            val stem = cleaned.substring(0, (maxLen - ext.length).coerceAtLeast(1))
+            return "$stem$ext"
+        }
+        return cleaned.substring(0, maxLen)
     }
     
     /**
@@ -1005,9 +1162,51 @@ class SafHandler(
     }
 
     /**
-     * Clears the in-flight picker flag if an Activity resumed without receiving a result.
+     * Marks that the Activity which launched an in-flight picker has paused.
      */
-    fun clearPickerInFlightIfIdle() {
+    fun onHostActivityPaused(activity: Activity) {
+        if (pendingResult != null && pendingPickerActivityRef?.get() === activity) {
+            pickerHostPaused = true
+        }
+    }
+
+    /**
+     * Releases any pending picker result if the launching Activity is permanently destroyed
+     * without delivering [handleActivityResult], preventing permanent `PICKER_BUSY` wedging.
+     */
+    fun onHostActivityDestroyed(activity: Activity, isChangingConfigurations: Boolean) {
+        if (!isChangingConfigurations && pendingResult != null && pendingPickerActivityRef?.get() === activity) {
+            val stale = pendingResult
+            pendingResult = null
+            pendingPickerActivityRef = null
+            pickerHostPaused = false
+            isPickerInFlight = false
+            stale?.success(emptyList<Map<String, Any?>>())
+        }
+    }
+
+    private fun cancelPendingPickerIfStale(resumedActivity: Activity? = null) {
+        val stale = pendingResult ?: return
+        val launchingActivity = pendingPickerActivityRef?.get()
+        val hostGone = launchingActivity == null || launchingActivity.isFinishing || launchingActivity.isDestroyed
+        val differentHostResumed = resumedActivity != null && launchingActivity !== resumedActivity
+        val sameHostResumedWithoutResult =
+            resumedActivity != null && launchingActivity === resumedActivity && pickerHostPaused
+        if (hostGone || differentHostResumed || sameHostResumedWithoutResult) {
+            pendingResult = null
+            pendingPickerActivityRef = null
+            pickerHostPaused = false
+            isPickerInFlight = false
+            stale.success(emptyList<Map<String, Any?>>())
+        }
+    }
+
+    /**
+     * Clears the in-flight picker flag (and releases any orphaned pending result) if an
+     * Activity resumed without receiving a result.
+     */
+    fun clearPickerInFlightIfIdle(resumedActivity: Activity? = null) {
+        cancelPendingPickerIfStale(resumedActivity)
         if (pendingResult == null) {
             isPickerInFlight = false
         }

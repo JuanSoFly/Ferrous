@@ -5,6 +5,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/models/app_dimension.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 import 'package:ferrous/data/services/tts_coordinator.dart';
 import 'package:ferrous/features/bubbles/controllers/bubble_session_controller.dart';
 import 'package:ferrous/features/bubbles/models/bubble_book_slot.dart';
@@ -69,10 +70,11 @@ class _ParkedBubblesBannerContent extends StatelessWidget {
   Widget build(BuildContext context) {
     final isTtsPlaying = context.select<TtsCoordinator, bool>((t) => t.isPlaying);
     final isEInk = context.select<AppTheme, bool>((t) => t == AppTheme.eInk);
+    final ambiance = isEInk ? AppAmbianceTheme.eInk : context.ambiance;
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
     final onSurface = theme.colorScheme.onSurface;
+    final bool isConsole = ambiance.appTheme == AppTheme.console;
 
     final isTopHud = navStyle == DimensionNavStyle.topTerminalHud;
     final isFloating = navStyle == DimensionNavStyle.floatingIslandDock;
@@ -104,50 +106,46 @@ class _ParkedBubblesBannerContent extends StatelessWidget {
       outerPadding = const EdgeInsets.fromLTRB(24, 0, 24, 8);
       innerPadding = const EdgeInsets.fromLTRB(12, 4, 6, 4);
       decoration = BoxDecoration(
-        color: (isDark
-                ? theme.colorScheme.surfaceContainerHigh
-                : theme.colorScheme.surface)
-            .withValues(alpha: 0.96),
-        borderRadius: BorderRadius.circular(22),
+        color: ambiance.preserveTrueBlackOled
+            ? Colors.black
+            : ambiance.surface.primarySurface.withValues(alpha: 0.97),
+        borderRadius: BorderRadius.circular(ambiance.radius.pill),
         border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.12)
-              : Colors.black.withValues(alpha: 0.08),
-          width: 1.0,
+          color: isConsole
+              ? ambiance.surface.activeBorderColor
+              : ambiance.surface.borderColor,
+          width: ambiance.surface.structuralBorderWidth,
         ),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: isDark
-                ? Colors.black.withValues(alpha: 0.30)
-                : Colors.black.withValues(alpha: 0.08),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        boxShadow: ambiance.shadows.cardShadow,
       );
     } else if (isTopHud) {
       outerPadding = const EdgeInsets.fromLTRB(14, 8, 14, 4);
       innerPadding = const EdgeInsets.fromLTRB(10, 4, 4, 4);
       decoration = BoxDecoration(
-        color: theme.colorScheme.surface,
+        color: ambiance.preserveTrueBlackOled
+            ? Colors.black
+            : ambiance.surface.primarySurface,
+        borderRadius: BorderRadius.circular(ambiance.radius.badge),
         border: Border.all(
-          color: primary.withValues(alpha: 0.4),
-          width: 1.0,
+          color: ambiance.surface.activeBorderColor.withValues(alpha: 0.65),
+          width: ambiance.surface.hairlineBorderWidth,
         ),
       );
     } else {
       outerPadding = EdgeInsets.zero;
       innerPadding = const EdgeInsets.fromLTRB(14, 4, 6, 4);
       decoration = BoxDecoration(
-        color: theme.colorScheme.surface,
+        color: ambiance.preserveTrueBlackOled
+            ? Colors.black
+            : ambiance.surface.primarySurface,
         border: Border(
           top: BorderSide(
-            color: isRibbon
-                ? primary.withValues(alpha: 0.25)
-                : isDark
-                    ? Colors.white.withValues(alpha: 0.08)
-                    : Colors.black.withValues(alpha: 0.06),
-            width: isRibbon ? 1.0 : 0.5,
+            color: isConsole
+                ? ambiance.surface.activeBorderColor
+                : ambiance.surface.dividerColor,
+            width: isRibbon
+                ? ambiance.surface.structuralBorderWidth
+                : ambiance.surface.hairlineBorderWidth,
           ),
         ),
       );

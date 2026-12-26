@@ -57,10 +57,17 @@ data class BubbleHeadState(
     val isEInk: Boolean = false,
     val accentColor: Int = DEFAULT_ACCENT_COLOR,
     val autoTuckEnabled: Boolean = true,
+    val themeName: String? = null,
+    val surfaceColor: Int? = null,
+    val borderColor: Int? = null,
+    val cornerStyle: String? = null,
 ) {
     companion object {
         const val DEFAULT_ACCENT_COLOR: Int = 0xFFE0623A.toInt()
     }
+
+    val isSharpCorners: Boolean
+        get() = cornerStyle == "sharp" || themeName == "console" || isEInk
 }
 
 /**
@@ -214,6 +221,7 @@ class BubbleHeadView(
     // Reusable drawing primitives (zero allocations in onDraw)
     private val clipPath = Path()
     private val coverRect = RectF()
+    private val ringRect = RectF()
     private val coverBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -806,6 +814,8 @@ class BubbleHeadView(
         super.onDraw(canvas)
         val cx = width / 2f
         val cy = height / 2f
+        val sharpSquare = state.cornerStyle == "sharp" || state.themeName == "console"
+        val sharpRadius = 4f * density
 
         coverRect.set(
             cx - headRadiusPx,
@@ -814,14 +824,28 @@ class BubbleHeadView(
             cy + headRadiusPx,
         )
 
-        // Subtle elevation shadow (omitted in E-Ink mode for crisp flat paper contrast)
-        if (!state.isEInk) {
-            canvas.drawCircle(cx, cy + 2.5f * density, headRadiusPx + 1f * density, shadowPaint)
+        // Subtle elevation shadow (omitted in E-Ink & Console CRT for crisp flat contrast)
+        if (!state.isEInk && state.themeName != "console") {
+            if (sharpSquare) {
+                ringRect.set(
+                    coverRect.left,
+                    coverRect.top + 2.5f * density,
+                    coverRect.right,
+                    coverRect.bottom + 2.5f * density,
+                )
+                canvas.drawRoundRect(ringRect, sharpRadius, sharpRadius, shadowPaint)
+            } else {
+                canvas.drawCircle(cx, cy + 2.5f * density, headRadiusPx + 1f * density, shadowPaint)
+            }
         }
 
-        // Clipped circular book cover or deterministic title-hash monogram
+        // Clipped circular or sharp-square book cover / monogram
         clipPath.reset()
-        clipPath.addCircle(cx, cy, headRadiusPx, Path.Direction.CW)
+        if (sharpSquare) {
+            clipPath.addRoundRect(coverRect, sharpRadius, sharpRadius, Path.Direction.CW)
+        } else {
+            clipPath.addCircle(cx, cy, headRadiusPx, Path.Direction.CW)
+        }
 
         val saveCount = canvas.save()
         canvas.clipPath(clipPath)
@@ -834,15 +858,36 @@ class BubbleHeadView(
         }
         canvas.restoreToCount(saveCount)
 
-        // Outer circular ring
+        // Outer ring themed per AppAmbianceTheme tokens
         if (state.isEInk) {
             ringPaint.color = COLOR_EINK_INK
             ringPaint.strokeWidth = 1.5f * density
+        } else if (state.themeName == "console") {
+            ringPaint.color = state.accentColor
+            ringPaint.strokeWidth = 1.75f * density
+        } else if (state.themeName == "oledMidnight") {
+            ringPaint.color = state.accentColor
+            ringPaint.strokeWidth = 1.5f * density
+        } else if (state.borderColor != null) {
+            ringPaint.color = state.borderColor!!
+            ringPaint.strokeWidth = 2f * density
         } else {
             ringPaint.color = 0xE6FFFFFF.toInt()
             ringPaint.strokeWidth = 2f * density
         }
-        canvas.drawCircle(cx, cy, headRadiusPx - ringPaint.strokeWidth / 2f, ringPaint)
+
+        val inset = ringPaint.strokeWidth / 2f
+        if (sharpSquare) {
+            ringRect.set(
+                coverRect.left + inset,
+                coverRect.top + inset,
+                coverRect.right - inset,
+                coverRect.bottom - inset,
+            )
+            canvas.drawRoundRect(ringRect, sharpRadius, sharpRadius, ringPaint)
+        } else {
+            canvas.drawCircle(cx, cy, headRadiusPx - inset, ringPaint)
+        }
 
         // Top-right count badge (only when > 1 book open)
         if (state.count > 1) {
@@ -861,6 +906,16 @@ class BubbleHeadView(
             fallbackBgPaint.color = COLOR_EINK_PLACEHOLDER
             canvas.drawRect(coverRect, fallbackBgPaint)
             monogramPaint.color = COLOR_EINK_INK
+        } else if (state.themeName == "console" || state.themeName == "oledMidnight") {
+            fallbackBgPaint.shader = null
+            fallbackBgPaint.color = Color.BLACK
+            canvas.drawRect(coverRect, fallbackBgPaint)
+            monogramPaint.color = state.accentColor
+        } else if (state.themeName == "nord" && state.surfaceColor != null) {
+            fallbackBgPaint.shader = null
+            fallbackBgPaint.color = state.surfaceColor!!
+            canvas.drawRect(coverRect, fallbackBgPaint)
+            monogramPaint.color = state.accentColor
         } else {
             val idx = if (state.title.isEmpty()) {
                 0

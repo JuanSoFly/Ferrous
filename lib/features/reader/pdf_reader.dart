@@ -8,6 +8,7 @@ import 'package:ferrous/data/services/tts_service.dart';
 import 'package:ferrous/features/reader/models/reader_host_context.dart';
 import 'package:ferrous/features/reader/reading_mode_sheet.dart';
 import 'package:ferrous/features/reader/widgets/pdf_toc_sheet.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 import 'controllers/pdf_page_controller.dart';
 import 'controllers/pdf_tts_controller.dart';
@@ -226,12 +227,11 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> with WidgetsBindingOb
   }
 
   void _openTableOfContents() {
-    showModalBottomSheet<void>(
+    showAmbianceModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      showDragHandle: true,
-      backgroundColor: Colors.transparent,
+      wrapInFrame: false,
       builder: (context) {
         return PdfTableOfContentsSheet(
           pageController: _pageController,

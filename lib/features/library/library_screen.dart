@@ -17,6 +17,10 @@ import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/features/library/widgets/book_cover_shimmer.dart';
 import 'package:ferrous/core/models/book_format.dart';
 import 'package:ferrous/core/constants/app_constants.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/features/library/widgets/book_view_items.dart';
 import 'package:ferrous/features/reader/reader_screen.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
@@ -71,8 +75,9 @@ class _LibraryViewState extends State<_LibraryView> {
     final theme = Theme.of(context);
     final dimensionState = context.watch<DimensionState>();
     final dimensionConfig = dimensionState.config;
-    final currentTheme = context.watch<AppTheme>();
-    final isEInk = currentTheme == AppTheme.eInk;
+    final ambiance = context.ambiance;
+    final isEInk = ambiance.isEInk;
+    final isConsole = ambiance.appTheme == AppTheme.console;
 
     final syncRevision = dimensionState.themeLayoutSyncRevision;
     if (_lastThemeSyncRevision == null) {
@@ -93,15 +98,13 @@ class _LibraryViewState extends State<_LibraryView> {
 
     final hasActiveSearch = _searchController.text.isNotEmpty || state.searchQuery.isNotEmpty;
 
-    final searchRadius = isEInk
-        ? BorderRadius.circular(2)
-        : (dimensionConfig.cardRadius <= 0
-            ? BorderRadius.zero
-            : BorderRadius.circular(dimensionConfig.cardRadius.clamp(4.0, 24.0)));
+    final double resolvedSearchRadius =
+        ambiance.radius.resolveWithDimension(dimensionConfig.cardRadius);
+    final searchRadius = BorderRadius.circular(resolvedSearchRadius);
 
     final searchHint = isEInk
         ? 'Search library...'
-        : (dimensionConfig.isMonospace
+        : ((dimensionConfig.isMonospace || isConsole)
             ? '> search library_'
             : (dimensionConfig.isSerif ? 'Search catalog...' : 'Search library...'));
 
@@ -131,17 +134,15 @@ class _LibraryViewState extends State<_LibraryView> {
           title: Container(
             height: 44,
             decoration: BoxDecoration(
-              color: isEInk ? const Color(0xFFE0DCD3) : theme.colorScheme.surfaceContainer,
+              color: ambiance.surface.secondarySurface,
               borderRadius: searchRadius,
               border: Border.all(
                 color: isEInk
-                    ? const Color(0xFF1A1A18)
-                    : (dimensionConfig.cardBorderWidth > 1
-                        ? theme.colorScheme.primary.withValues(alpha: 0.35)
-                        : (theme.brightness == Brightness.dark
-                            ? Colors.white.withValues(alpha: 0.08)
-                            : Colors.black.withValues(alpha: 0.05))),
-                width: isEInk ? 1.5 : (dimensionConfig.cardBorderWidth > 1 ? 1.5 : 1),
+                    ? EInkTokens.carbonInk
+                    : (isConsole || dimensionConfig.cardBorderWidth > 1
+                        ? ambiance.surface.activeBorderColor.withValues(alpha: 0.6)
+                        : ambiance.surface.borderColor),
+                width: ambiance.surface.structuralBorderWidth,
               ),
             ),
             padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -149,7 +150,7 @@ class _LibraryViewState extends State<_LibraryView> {
               children: [
                 Icon(
                   DimensionIcons.search(dimensionConfig.iconStyle),
-                  color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary,
+                  color: isEInk ? EInkTokens.carbonInk : theme.colorScheme.primary,
                   size: 18,
                 ),
                 const SizedBox(width: 8),
@@ -157,38 +158,29 @@ class _LibraryViewState extends State<_LibraryView> {
                   child: TextField(
                     controller: _searchController,
                     decoration: InputDecoration(
+                      filled: false,
                       hintText: searchHint,
-                      hintStyle: isEInk
-                          ? (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
-                              color: const Color(0xFF1A1A18).withValues(alpha: 0.7),
-                              fontSize: 14,
-                            )
-                          : (dimensionConfig.isMonospace
-                              ? _baseFiraCode.copyWith(
-                                  color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
-                                  fontSize: 13,
-                                )
-                              : TextStyle(
-                                  fontFamily: dimensionConfig.isSerif ? 'serif' : null,
-                                  color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
-                                  fontSize: 14,
-                                )),
+                      hintStyle: (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+                        fontFamily: (dimensionConfig.isMonospace || isConsole)
+                            ? _baseFiraCode.fontFamily
+                            : (dimensionConfig.isSerif ? 'serif' : null),
+                        color: isEInk
+                            ? EInkTokens.carbonInk.withValues(alpha: 0.65)
+                            : theme.colorScheme.onSurface.withValues(alpha: 0.55),
+                        fontSize: (dimensionConfig.isMonospace || isConsole) ? 13 : 14,
+                      ),
                       border: InputBorder.none,
                       enabledBorder: InputBorder.none,
                       focusedBorder: InputBorder.none,
                       contentPadding: const EdgeInsets.symmetric(vertical: 10),
                     ),
-                    style: isEInk
-                        ? (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
-                            fontSize: 14,
-                            color: const Color(0xFF1A1A18),
-                          )
-                        : (dimensionConfig.isMonospace
-                            ? _baseFiraCode.copyWith(fontSize: 13)
-                            : TextStyle(
-                                fontFamily: dimensionConfig.isSerif ? 'serif' : null,
-                                fontSize: 14,
-                              )),
+                    style: (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+                      fontFamily: (dimensionConfig.isMonospace || isConsole)
+                          ? _baseFiraCode.fontFamily
+                          : (dimensionConfig.isSerif ? 'serif' : null),
+                      fontSize: (dimensionConfig.isMonospace || isConsole) ? 13 : 14,
+                      color: isEInk ? EInkTokens.carbonInk : theme.colorScheme.onSurface,
+                    ),
                     onChanged: (value) => controller.setSearchQuery(value),
                   ),
                 ),
@@ -201,7 +193,9 @@ class _LibraryViewState extends State<_LibraryView> {
                     },
                     child: Icon(
                       CupertinoIcons.clear_thick_circled,
-                      color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
+                      color: isEInk
+                          ? EInkTokens.carbonInk
+                          : theme.colorScheme.onSurface.withValues(alpha: 0.6),
                       size: 18,
                     ),
                   ),
@@ -246,69 +240,65 @@ class _LibraryViewState extends State<_LibraryView> {
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
               child: Container(
                 height: 36,
-                padding: isEInk ? EdgeInsets.zero : const EdgeInsets.all(2),
+                padding: (isEInk || isConsole) ? EdgeInsets.zero : const EdgeInsets.all(2),
                 decoration: BoxDecoration(
-                  color: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.surfaceContainer,
-                  borderRadius: isEInk
-                      ? BorderRadius.circular(2)
-                      : (dimensionConfig.cardRadius <= 0
-                          ? BorderRadius.zero
-                          : BorderRadius.circular(AppRadius.sm)),
-                  border: isEInk
-                      ? Border.all(color: const Color(0xFF1A1A18), width: 1.5)
-                      : null,
+                  color: ambiance.surface.secondarySurface,
+                  borderRadius: BorderRadius.circular(
+                    ambiance.radius.resolveWithDimension(AppRadius.sm),
+                  ),
+                  border: Border.all(
+                    color: isEInk
+                        ? EInkTokens.carbonInk
+                        : ambiance.surface.borderColor,
+                    width: isEInk ? 1.5 : ambiance.surface.hairlineBorderWidth,
+                  ),
                 ),
                 child: TabBar(
                   indicatorSize: TabBarIndicatorSize.tab,
                   indicator: BoxDecoration(
-                    color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary,
-                    borderRadius: isEInk
+                    color: isEInk ? EInkTokens.carbonInk : theme.colorScheme.primary,
+                    borderRadius: (isEInk || isConsole)
                         ? BorderRadius.zero
-                        : (dimensionConfig.cardRadius <= 0
-                            ? BorderRadius.zero
-                            : BorderRadius.circular(AppRadius.xs)),
+                        : BorderRadius.circular(
+                            (ambiance.radius.resolveWithDimension(AppRadius.sm) - 2)
+                                .clamp(2.0, 14.0),
+                          ),
                   ),
-                  labelColor: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.onPrimary,
-                  unselectedLabelColor: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.onSurfaceVariant,
-                  labelStyle: isEInk
-                      ? (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13,
-                        )
-                      : (dimensionConfig.isMonospace
-                          ? _baseFiraCode.copyWith(fontWeight: FontWeight.bold, fontSize: 12)
-                          : TextStyle(
-                              fontFamily: dimensionConfig.isSerif ? 'serif' : null,
-                              fontWeight: FontWeight.w600,
-                              fontSize: 13,
-                            )),
-                  unselectedLabelStyle: isEInk
-                      ? (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
-                          fontWeight: FontWeight.w500,
-                          fontSize: 13,
-                        )
-                      : (dimensionConfig.isMonospace
-                          ? _baseFiraCode.copyWith(fontWeight: FontWeight.w500, fontSize: 12)
-                          : TextStyle(
-                              fontFamily: dimensionConfig.isSerif ? 'serif' : null,
-                              fontWeight: FontWeight.w500,
-                              fontSize: 13,
-                            )),
+                  labelColor: isEInk ? EInkTokens.paperSurface : theme.colorScheme.onPrimary,
+                  unselectedLabelColor: isEInk
+                      ? EInkTokens.carbonInk
+                      : theme.colorScheme.onSurface.withValues(alpha: 0.72),
+                  labelStyle: (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+                    fontFamily: (dimensionConfig.isMonospace || isConsole)
+                        ? _baseFiraCode.fontFamily
+                        : (dimensionConfig.isSerif ? 'serif' : null),
+                    fontWeight: FontWeight.bold,
+                    fontSize: (dimensionConfig.isMonospace || isConsole) ? 12 : 13,
+                  ),
+                  unselectedLabelStyle: (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+                    fontFamily: (dimensionConfig.isMonospace || isConsole)
+                        ? _baseFiraCode.fontFamily
+                        : (dimensionConfig.isSerif ? 'serif' : null),
+                    fontWeight: FontWeight.w500,
+                    fontSize: (dimensionConfig.isMonospace || isConsole) ? 12 : 13,
+                  ),
                   dividerColor: Colors.transparent,
                   tabs: [
-                    Tab(text: isEInk ? "Books" : (dimensionConfig.isMonospace ? "[BOOKS]" : "Books")),
-                    Tab(text: isEInk ? "Collections" : (dimensionConfig.isMonospace ? "[COLLECTIONS]" : "Collections")),
+                    Tab(text: (dimensionConfig.isMonospace || isConsole) && !isEInk ? "[BOOKS]" : "Books"),
+                    Tab(text: (dimensionConfig.isMonospace || isConsole) && !isEInk ? "[COLLECTIONS]" : "Collections"),
                   ],
                 ),
               ),
             ),
           ),
         ),
-        body: TabBarView(
-          children: [
-            _buildBooksTab(context, state, controller),
-            const CollectionsTab(),
-          ],
+        body: AmbianceViewportBackdrop(
+          child: TabBarView(
+            children: [
+              _buildBooksTab(context, state, controller),
+              const CollectionsTab(),
+            ],
+          ),
         ),
       ),
     ),
@@ -646,19 +636,24 @@ class _LibraryViewState extends State<_LibraryView> {
     required bool isEInk,
   }) {
     final theme = Theme.of(context);
-    final pillStyle = isEInk
-        ? (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
-            fontWeight: FontWeight.w700,
-            color: const Color(0xFF1A1A18),
-            fontSize: 13,
-          )
-        : theme.textTheme.bodyMedium?.copyWith(
-            fontWeight: FontWeight.w600,
-            color: theme.colorScheme.onSurface,
-          );
+    final ambiance = context.ambiance;
+    final pillRadius = ambiance.radius.pill;
+    final pillDuration = ambiance.motion.effectiveDuration(
+      context,
+      ambiance.motion.microDuration,
+    );
+    final pillStyle = (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+      fontWeight: isEInk ? FontWeight.w700 : FontWeight.w600,
+      color: isEInk ? EInkTokens.carbonInk : theme.colorScheme.onSurface,
+      fontSize: 13,
+    );
     final pillBorderColor = isEInk
-        ? const Color(0xFF1A1A18)
-        : theme.colorScheme.outlineVariant.withValues(alpha: 0.3);
+        ? EInkTokens.carbonInk
+        : ambiance.surface.borderColor;
+    final pillBg = isEInk
+        ? EInkTokens.paperSurface
+        : ambiance.surface.primarySurface;
+    final primaryColor = isEInk ? EInkTokens.carbonInk : theme.colorScheme.primary;
 
     // Check if any filters are active
     final hasActiveFilters = state.selectedFormats.isNotEmpty ||
@@ -679,11 +674,16 @@ class _LibraryViewState extends State<_LibraryView> {
                 child: Row(
                   children: [
                     // Split Sort Trigger: label opens sheet, arrow toggles direction in one tap
-                    Container(
+                    AnimatedContainer(
+                      duration: pillDuration,
+                      curve: ambiance.motion.enterCurve,
                       decoration: BoxDecoration(
-                        color: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.surfaceContainerLow,
-                        borderRadius: BorderRadius.circular(isEInk ? 2 : 20),
-                        border: Border.all(color: pillBorderColor, width: 1.0),
+                        color: pillBg,
+                        borderRadius: BorderRadius.circular(pillRadius),
+                        border: Border.all(
+                          color: pillBorderColor,
+                          width: ambiance.surface.hairlineBorderWidth,
+                        ),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -691,7 +691,7 @@ class _LibraryViewState extends State<_LibraryView> {
                           InkWell(
                             onTap: () => _showSortBottomSheet(context, controller),
                             borderRadius: BorderRadius.horizontal(
-                              left: Radius.circular(isEInk ? 2 : 20),
+                              left: Radius.circular(pillRadius),
                             ),
                             child: Padding(
                               padding: EdgeInsets.fromLTRB(
@@ -706,7 +706,7 @@ class _LibraryViewState extends State<_LibraryView> {
                                   Icon(
                                     Icons.sort,
                                     size: 16,
-                                    color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary,
+                                    color: primaryColor,
                                   ),
                                   SizedBox(width: isEInk ? 4 : 6),
                                   Text(_getSortLabel(state.sortBy), style: pillStyle),
@@ -730,7 +730,7 @@ class _LibraryViewState extends State<_LibraryView> {
                                 controller.toggleSortOrder();
                               },
                               borderRadius: BorderRadius.horizontal(
-                                right: Radius.circular(isEInk ? 2 : 20),
+                                right: Radius.circular(pillRadius),
                               ),
                               child: Padding(
                                 padding: EdgeInsets.symmetric(
@@ -742,7 +742,7 @@ class _LibraryViewState extends State<_LibraryView> {
                                       ? Icons.arrow_upward
                                       : Icons.arrow_downward,
                                   size: 14,
-                                  color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary,
+                                  color: primaryColor,
                                 ),
                               ),
                             ),
@@ -754,23 +754,28 @@ class _LibraryViewState extends State<_LibraryView> {
                     // Filter Trigger
                     InkWell(
                       onTap: () => _showFilterDialog(context, state, controller),
-                      borderRadius: BorderRadius.circular(isEInk ? 2 : 20),
-                      child: Container(
-                        padding: EdgeInsets.symmetric(horizontal: isEInk ? 8 : 12, vertical: isEInk ? 5 : 6),
+                      borderRadius: BorderRadius.circular(pillRadius),
+                      child: AnimatedContainer(
+                        duration: pillDuration,
+                        curve: ambiance.motion.enterCurve,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: isEInk ? 8 : 12,
+                          vertical: isEInk ? 5 : 6,
+                        ),
                         decoration: BoxDecoration(
                           color: isEInk
-                              ? const Color(0xFFEAE6DF)
+                              ? EInkTokens.paperSurface
                               : (hasActiveFilters
-                                  ? theme.colorScheme.primary.withValues(alpha: 0.15)
-                                  : theme.colorScheme.surfaceContainerLow),
-                          borderRadius: BorderRadius.circular(isEInk ? 2 : 20),
+                                  ? primaryColor.withValues(alpha: 0.16)
+                                  : pillBg),
+                          borderRadius: BorderRadius.circular(pillRadius),
                           border: Border.all(
-                            color: isEInk
-                                ? const Color(0xFF1A1A18)
-                                : (hasActiveFilters
-                                    ? theme.colorScheme.primary
-                                    : theme.colorScheme.outlineVariant.withValues(alpha: 0.3)),
-                            width: 1.0,
+                            color: hasActiveFilters
+                                ? ambiance.surface.activeBorderColor
+                                : pillBorderColor,
+                            width: hasActiveFilters
+                                ? ambiance.surface.structuralBorderWidth
+                                : ambiance.surface.hairlineBorderWidth,
                           ),
                         ),
                         child: Row(
@@ -780,33 +785,43 @@ class _LibraryViewState extends State<_LibraryView> {
                               Icons.filter_alt,
                               size: 16,
                               color: isEInk
-                                  ? const Color(0xFF1A1A18)
-                                  : (hasActiveFilters ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant),
+                                  ? EInkTokens.carbonInk
+                                  : (hasActiveFilters
+                                      ? primaryColor
+                                      : theme.colorScheme.onSurface.withValues(alpha: 0.72)),
                             ),
                             SizedBox(width: isEInk ? 4 : 6),
                             Text(
                               'Filter',
-                              style: isEInk
-                                  ? pillStyle
-                                  : theme.textTheme.bodyMedium?.copyWith(
-                                      fontWeight: FontWeight.w600,
-                                      color: hasActiveFilters ? theme.colorScheme.primary : theme.colorScheme.onSurface,
-                                    ),
+                              style: pillStyle.copyWith(
+                                color: isEInk
+                                    ? EInkTokens.carbonInk
+                                    : (hasActiveFilters
+                                        ? primaryColor
+                                        : theme.colorScheme.onSurface),
+                              ),
                             ),
                             if (hasActiveFilters) ...[
                               const SizedBox(width: 4),
                               Container(
                                 padding: const EdgeInsets.all(4),
                                 decoration: BoxDecoration(
-                                  color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary,
-                                  shape: isEInk ? BoxShape.rectangle : BoxShape.circle,
-                                  borderRadius: isEInk ? BorderRadius.circular(2) : null,
+                                  color: primaryColor,
+                                  shape: (isEInk || ambiance.appTheme == AppTheme.console)
+                                      ? BoxShape.rectangle
+                                      : BoxShape.circle,
+                                  borderRadius:
+                                      (isEInk || ambiance.appTheme == AppTheme.console)
+                                          ? BorderRadius.circular(2)
+                                          : null,
                                 ),
                                 child: Text(
                                   '${(state.selectedFormats.length + (state.filterNoAuthor ? 1 : 0) + (state.filterNoCollection ? 1 : 0) + (state.filterUnread ? 1 : 0))}',
                                   style: TextStyle(
                                     fontSize: 9,
-                                    color: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.onPrimary,
+                                    color: isEInk
+                                        ? EInkTokens.paperSurface
+                                        : theme.colorScheme.onPrimary,
                                     fontWeight: FontWeight.bold,
                                   ),
                                 ),
@@ -820,13 +835,21 @@ class _LibraryViewState extends State<_LibraryView> {
                     // View Trigger
                     InkWell(
                       onTap: () => _showViewModeBottomSheet(context, controller),
-                      borderRadius: BorderRadius.circular(isEInk ? 2 : 20),
-                      child: Container(
-                        padding: EdgeInsets.symmetric(horizontal: isEInk ? 8 : 12, vertical: isEInk ? 5 : 6),
+                      borderRadius: BorderRadius.circular(pillRadius),
+                      child: AnimatedContainer(
+                        duration: pillDuration,
+                        curve: ambiance.motion.enterCurve,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: isEInk ? 8 : 12,
+                          vertical: isEInk ? 5 : 6,
+                        ),
                         decoration: BoxDecoration(
-                          color: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.surfaceContainerLow,
-                          borderRadius: BorderRadius.circular(isEInk ? 2 : 20),
-                          border: Border.all(color: pillBorderColor, width: 1.0),
+                          color: pillBg,
+                          borderRadius: BorderRadius.circular(pillRadius),
+                          border: Border.all(
+                            color: pillBorderColor,
+                            width: ambiance.surface.hairlineBorderWidth,
+                          ),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -834,7 +857,7 @@ class _LibraryViewState extends State<_LibraryView> {
                             Icon(
                               state.viewMode.icon,
                               size: 16,
-                              color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary,
+                              color: primaryColor,
                             ),
                             SizedBox(width: isEInk ? 4 : 6),
                             Text('View', style: pillStyle),
@@ -850,16 +873,13 @@ class _LibraryViewState extends State<_LibraryView> {
           SizedBox(width: isEInk ? 6 : 8),
           Text(
             '$displayedBookCount books',
-            style: isEInk
-                ? (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
-                    color: const Color(0xFF3D3C38),
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  )
-                : theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
-                    fontWeight: FontWeight.w500,
-                  ),
+            style: (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+              color: isEInk
+                  ? EInkTokens.secondaryInk
+                  : theme.colorScheme.onSurface.withValues(alpha: 0.65),
+              fontSize: 12,
+              fontWeight: isEInk ? FontWeight.w600 : FontWeight.w500,
+            ),
           ),
         ],
       ),
@@ -867,39 +887,40 @@ class _LibraryViewState extends State<_LibraryView> {
   }
 
   void _showFilterDialog(BuildContext context, LibraryState state, LibraryController controller) {
-    // Get all book IDs that are in collections
     final collectionRepo = context.read<CollectionRepository>();
     final collections = collectionRepo.getAllCollections();
     final bookIdsInCollections = collections.expand((c) => c.bookIds).toSet();
 
-    final currentTheme = context.read<AppTheme>();
-    final isEInk = currentTheme == AppTheme.eInk;
-
-    // Local temp states
     Set<String> tempSelectedFormats = Set<String>.from(state.selectedFormats);
     bool tempFilterNoAuthor = state.filterNoAuthor;
     bool tempFilterNoCollection = state.filterNoCollection;
     bool tempFilterUnread = state.filterUnread;
 
-    // The format options based on what extensions the reading app uses
     final formats = BookFormat.values
         .where((f) => f != BookFormat.unknown)
         .map((f) => f.formatString)
         .toList();
 
-    showDialog(
+    showAmbianceDialog<void>(
       context: context,
-      barrierColor: isEInk ? const Color(0x331A1A18) : null,
-      builder: (context) {
-        final theme = Theme.of(context);
+      builder: (dialogCtx) {
+        final theme = Theme.of(dialogCtx);
+        final ambiance = dialogCtx.ambiance;
+        final isEInk = ambiance.isEInk;
+        final primary = isEInk ? EInkTokens.carbonInk : theme.colorScheme.primary;
+        final onPrimary = isEInk ? EInkTokens.paperSurface : theme.colorScheme.onPrimary;
+        final controlRadius = BorderRadius.circular(ambiance.radius.control);
+
         return StatefulBuilder(
-          builder: (context, setModalState) {
-            // Dynamic calculation of matching book count
+          builder: (dialogCtx, setModalState) {
             final tempFilteredList = state.books.where((book) {
-              if (tempSelectedFormats.isNotEmpty && !tempSelectedFormats.contains(book.format.toLowerCase())) {
+              if (tempSelectedFormats.isNotEmpty &&
+                  !tempSelectedFormats.contains(book.format.toLowerCase())) {
                 return false;
               }
-              if (tempFilterNoAuthor && !(book.author.isEmpty || book.author.toLowerCase() == 'unknown author')) {
+              if (tempFilterNoAuthor &&
+                  !(book.author.isEmpty ||
+                      book.author.toLowerCase() == 'unknown author')) {
                 return false;
               }
               if (tempFilterNoCollection && bookIdsInCollections.contains(book.id)) {
@@ -912,347 +933,161 @@ class _LibraryViewState extends State<_LibraryView> {
             }).toList();
             final matchCount = tempFilteredList.length;
 
-            // Color palette dynamically resolved from current theme to support Ferrous, Console, Sepia, and Light modes
-            final dialogBgColor = theme.colorScheme.surface;
-            final buttonUnselectedColor = theme.colorScheme.surfaceContainerHigh;
-            final buttonSelectedColor = theme.colorScheme.primaryContainer;
-            final actionTextColor = theme.colorScheme.primary;
-            final onSurface = theme.colorScheme.onSurface;
-            final onSurfaceVariant = theme.colorScheme.onSurfaceVariant;
-            final onPrimaryContainer = theme.colorScheme.onPrimaryContainer;
-
-            Widget formatButton(String label, String formatValue) {
-              final isSelected = tempSelectedFormats.contains(formatValue);
-              if (isEInk) {
-                return InkWell(
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    setModalState(() {
-                      if (isSelected) {
-                        tempSelectedFormats.remove(formatValue);
-                      } else {
-                        tempSelectedFormats.add(formatValue);
-                      }
-                    });
-                  },
-                  borderRadius: BorderRadius.circular(2),
-                  child: Container(
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: isSelected ? const Color(0xFF1A1A18) : const Color(0xFFE0DCD3),
-                      borderRadius: BorderRadius.circular(2),
-                      border: Border.all(
-                        color: const Color(0xFF1A1A18),
-                        width: isSelected ? 1.5 : 1.0,
-                      ),
-                    ),
-                    child: Text(
-                      label.toUpperCase(),
-                      style: GoogleFonts.robotoSlab(
-                        color: isSelected ? const Color(0xFFEAE6DF) : const Color(0xFF1A1A18),
-                        fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                );
-              }
+            Widget filterChip({
+              required String label,
+              required bool isSelected,
+              required VoidCallback onTap,
+              EdgeInsetsGeometry? padding,
+              bool centered = false,
+            }) {
+              final bg = isSelected
+                  ? primary
+                  : ambiance.surface.secondarySurface;
+              final fg = isSelected
+                  ? onPrimary
+                  : (isEInk ? EInkTokens.carbonInk : theme.colorScheme.onSurface);
+              final border = isSelected
+                  ? primary
+                  : (isEInk ? EInkTokens.carbonInk : ambiance.surface.borderColor);
 
               return InkWell(
                 onTap: () {
-                  setModalState(() {
-                    if (isSelected) {
-                      tempSelectedFormats.remove(formatValue);
-                    } else {
-                      tempSelectedFormats.add(formatValue);
-                    }
-                  });
+                  HapticFeedback.selectionClick();
+                  onTap();
                 },
-                child: Container(
-                  alignment: Alignment.center,
+                borderRadius: controlRadius,
+                child: AnimatedContainer(
+                  duration: ambiance.motion.effectiveDuration(
+                    dialogCtx,
+                    ambiance.motion.microDuration,
+                  ),
+                  alignment: centered ? Alignment.center : null,
+                  padding: padding,
                   decoration: BoxDecoration(
-                    color: isSelected ? buttonSelectedColor : buttonUnselectedColor,
-                    borderRadius: BorderRadius.circular(AppRadius.sm),
+                    color: bg,
+                    borderRadius: controlRadius,
                     border: Border.all(
-                      color: isSelected ? actionTextColor : onSurface.withValues(alpha: 0.08),
-                      width: isSelected ? 1.5 : 1,
-                    ),
-                  ),
-                  child: Text(
-                    label.toUpperCase(),
-                    style: TextStyle(
-                      color: isSelected ? onPrimaryContainer : onSurfaceVariant,
-                      fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
-              );
-            }
-
-            Widget otherFilterButton(String label, bool isSelected, VoidCallback onTap) {
-              if (isEInk) {
-                return InkWell(
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    onTap();
-                  },
-                  borderRadius: BorderRadius.circular(2),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: isSelected ? const Color(0xFF1A1A18) : const Color(0xFFE0DCD3),
-                      borderRadius: BorderRadius.circular(2),
-                      border: Border.all(
-                        color: const Color(0xFF1A1A18),
-                        width: isSelected ? 1.5 : 1.0,
-                      ),
-                    ),
-                    child: Text(
-                      label,
-                      style: GoogleFonts.robotoSlab(
-                        color: isSelected ? const Color(0xFFEAE6DF) : const Color(0xFF1A1A18),
-                        fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ),
-                );
-              }
-
-              return InkWell(
-                onTap: onTap,
-                borderRadius: BorderRadius.circular(AppRadius.sm),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: isSelected ? buttonSelectedColor : buttonUnselectedColor,
-                    borderRadius: BorderRadius.circular(AppRadius.sm),
-                    border: Border.all(
-                      color: isSelected ? actionTextColor : onSurface.withValues(alpha: 0.08),
-                      width: isSelected ? 1.5 : 1,
+                      color: border,
+                      width: isSelected
+                          ? ambiance.surface.structuralBorderWidth
+                          : ambiance.surface.hairlineBorderWidth,
                     ),
                   ),
                   child: Text(
                     label,
-                    style: TextStyle(
-                      color: isSelected ? onPrimaryContainer : onSurfaceVariant,
-                      fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                      fontSize: 13,
+                    style: (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+                      color: fg,
+                      fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                      fontSize: centered ? 12 : 13,
                     ),
                   ),
                 ),
               );
             }
 
-            return Dialog(
-              backgroundColor: isEInk ? Colors.transparent : dialogBgColor,
-              elevation: isEInk ? 0 : 24,
-              insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-              shape: isEInk
-                  ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(2))
-                  : RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
-              child: Container(
-                decoration: isEInk
-                    ? const BoxDecoration(
-                        color: Color(0xFFEAE6DF),
-                        borderRadius: BorderRadius.all(Radius.circular(2)),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Color(0xFF1A1A18),
-                            offset: Offset(4, 4),
-                            blurRadius: 0,
+            return AmbianceDialogFrame(
+              title: const Text('Filter'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  GridView.count(
+                    shrinkWrap: true,
+                    crossAxisCount: 3,
+                    childAspectRatio: 2.3,
+                    crossAxisSpacing: 8,
+                    mainAxisSpacing: 8,
+                    physics: const NeverScrollableScrollPhysics(),
+                    children: formats.map((f) {
+                      final isSelected = tempSelectedFormats.contains(f);
+                      return filterChip(
+                        label: f.toUpperCase(),
+                        isSelected: isSelected,
+                        centered: true,
+                        onTap: () => setModalState(() {
+                          if (isSelected) {
+                            tempSelectedFormats.remove(f);
+                          } else {
+                            tempSelectedFormats.add(f);
+                          }
+                        }),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 16),
+                  const AmbianceDivider(),
+                  const SizedBox(height: 16),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      filterChip(
+                        label: 'No author',
+                        isSelected: tempFilterNoAuthor,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                        onTap: () => setModalState(
+                          () => tempFilterNoAuthor = !tempFilterNoAuthor,
+                        ),
+                      ),
+                      filterChip(
+                        label: 'No collection',
+                        isSelected: tempFilterNoCollection,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                        onTap: () => setModalState(
+                          () => tempFilterNoCollection = !tempFilterNoCollection,
+                        ),
+                      ),
+                      filterChip(
+                        label: 'Unread',
+                        isSelected: tempFilterUnread,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                        onTap: () => setModalState(
+                          () => tempFilterUnread = !tempFilterUnread,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  const AmbianceDivider(),
+                  const SizedBox(height: 14),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        '$matchCount ${matchCount == 1 ? 'match' : 'matches'}',
+                        style: (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                        ),
+                      ),
+                      Row(
+                        children: [
+                          AmbianceActionButton(
+                            label: 'Cancel',
+                            compact: true,
+                            onPressed: () => Navigator.pop(dialogCtx),
+                          ),
+                          const SizedBox(width: 8),
+                          AmbianceActionButton(
+                            label: 'Apply',
+                            isPrimary: true,
+                            compact: true,
+                            onPressed: () {
+                              controller.applyFilters(
+                                selectedFormats: tempSelectedFormats,
+                                filterNoAuthor: tempFilterNoAuthor,
+                                filterNoCollection: tempFilterNoCollection,
+                                filterUnread: tempFilterUnread,
+                                bookIdsInCollections: bookIdsInCollections,
+                              );
+                              Navigator.pop(dialogCtx);
+                            },
                           ),
                         ],
-                        border: Border.fromBorderSide(
-                          BorderSide(color: Color(0xFF1A1A18), width: 2.0),
-                        ),
-                      )
-                    : null,
-                padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
-                width: double.infinity,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Filter',
-                      style: isEInk
-                          ? GoogleFonts.robotoSlab(
-                              color: const Color(0xFF1A1A18),
-                              fontSize: 18,
-                              fontWeight: FontWeight.w700,
-                            )
-                          : TextStyle(
-                              color: onSurface,
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
-                            ),
-                    ),
-                    const SizedBox(height: 14),
-                    Divider(
-                      color: isEInk ? const Color(0xFF1A1A18) : onSurface.withValues(alpha: 0.12),
-                      height: 1,
-                      thickness: isEInk ? 1.5 : 1,
-                    ),
-                    const SizedBox(height: 16),
-                    
-                    // Formats Grid
-                    GridView.count(
-                      shrinkWrap: true,
-                      crossAxisCount: 3,
-                      childAspectRatio: 2.3,
-                      crossAxisSpacing: 8,
-                      mainAxisSpacing: 8,
-                      physics: const NeverScrollableScrollPhysics(),
-                      children: formats.map((f) => formatButton(f, f)).toList(),
-                    ),
-
-                    const SizedBox(height: 18),
-                    Divider(
-                      color: isEInk ? const Color(0xFF9E9A90) : onSurface.withValues(alpha: 0.12),
-                      height: 1,
-                      thickness: 1,
-                    ),
-                    const SizedBox(height: 18),
-
-                    // Other Filters (No author, No collection, Unread)
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        otherFilterButton(
-                          'No author',
-                          tempFilterNoAuthor,
-                          () => setModalState(() => tempFilterNoAuthor = !tempFilterNoAuthor),
-                        ),
-                        otherFilterButton(
-                          'No collection',
-                          tempFilterNoCollection,
-                          () => setModalState(() => tempFilterNoCollection = !tempFilterNoCollection),
-                        ),
-                        otherFilterButton(
-                          'Unread',
-                          tempFilterUnread,
-                          () => setModalState(() => tempFilterUnread = !tempFilterUnread),
-                        ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 20),
-                    Divider(
-                      color: isEInk ? const Color(0xFF9E9A90) : onSurface.withValues(alpha: 0.12),
-                      height: 1,
-                      thickness: 1,
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Bottom Action Bar
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          '$matchCount ${matchCount == 1 ? 'match' : 'matches'}',
-                          style: isEInk
-                              ? GoogleFonts.robotoSlab(
-                                  color: const Color(0xFF1A1A18),
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w700,
-                                )
-                              : TextStyle(
-                                  color: onSurface,
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                        ),
-                        Row(
-                          children: [
-                            if (isEInk) ...[
-                              InkWell(
-                                onTap: () => Navigator.pop(context),
-                                borderRadius: BorderRadius.circular(2),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFEAE6DF),
-                                    borderRadius: BorderRadius.circular(2),
-                                    border: Border.all(color: const Color(0xFF1A1A18), width: 1.0),
-                                  ),
-                                  child: Text(
-                                    'Cancel',
-                                    style: GoogleFonts.robotoSlab(
-                                      color: const Color(0xFF1A1A18),
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              InkWell(
-                                onTap: () {
-                                  controller.applyFilters(
-                                    selectedFormats: tempSelectedFormats,
-                                    filterNoAuthor: tempFilterNoAuthor,
-                                    filterNoCollection: tempFilterNoCollection,
-                                    filterUnread: tempFilterUnread,
-                                    bookIdsInCollections: bookIdsInCollections,
-                                  );
-                                  Navigator.pop(context);
-                                },
-                                borderRadius: BorderRadius.circular(2),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF1A1A18),
-                                    borderRadius: BorderRadius.circular(2),
-                                    border: Border.all(color: const Color(0xFF1A1A18), width: 1.5),
-                                  ),
-                                  child: Text(
-                                    'Apply',
-                                    style: GoogleFonts.robotoSlab(
-                                      color: const Color(0xFFEAE6DF),
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ] else ...[
-                              TextButton(
-                                onPressed: () => Navigator.pop(context),
-                                child: Text(
-                                  'Cancel',
-                                  style: TextStyle(
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              FilledButton(
-                                style: FilledButton.styleFrom(
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
-                                ),
-                                onPressed: () {
-                                  controller.applyFilters(
-                                    selectedFormats: tempSelectedFormats,
-                                    filterNoAuthor: tempFilterNoAuthor,
-                                    filterNoCollection: tempFilterNoCollection,
-                                    filterUnread: tempFilterUnread,
-                                    bookIdsInCollections: bookIdsInCollections,
-                                  );
-                                  Navigator.pop(context);
-                                },
-                                child: const Text('Apply'),
-                              ),
-                            ],
-                          ],
-                        )
-                      ],
-                    ),
-                  ],
-                ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             );
           },
@@ -1262,120 +1097,109 @@ class _LibraryViewState extends State<_LibraryView> {
   }
 
   void _showSortBottomSheet(BuildContext context, LibraryController controller) {
-    final theme = Theme.of(context);
-    final currentTheme = context.read<AppTheme>();
-    final isEInk = currentTheme == AppTheme.eInk;
-
-    showModalBottomSheet(
+    showAmbianceModalBottomSheet<void>(
       context: context,
-      backgroundColor: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.surface,
-      elevation: isEInk ? 0 : 4,
-      showDragHandle: !isEInk,
-      barrierColor: isEInk ? const Color(0x331A1A18) : null,
-      clipBehavior: isEInk ? Clip.antiAlias : Clip.none,
-      shape: isEInk
-          ? const RoundedRectangleBorder(
-              borderRadius: BorderRadius.zero,
-              side: BorderSide(color: Color(0xFF1A1A18), width: 2.0),
-            )
-          : const RoundedRectangleBorder(
-              borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
-            ),
       builder: (ctx) {
+        final theme = Theme.of(ctx);
+        final ambiance = ctx.ambiance;
+        final isEInk = ambiance.isEInk;
+        final primary = isEInk ? EInkTokens.carbonInk : theme.colorScheme.primary;
+
         return StateNotifierBuilder<LibraryState>(
           stateNotifier: controller,
           builder: (ctx, liveState, _) {
             final isAscending = liveState.sortOrder == SortOrder.ascending;
             return SafeArea(
+              top: false,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Container(
-                    padding: EdgeInsets.fromLTRB(isEInk ? 16 : 20, isEInk ? 12 : 4, isEInk ? 16 : 12, isEInk ? 12 : 8),
-                    decoration: isEInk
-                        ? const BoxDecoration(
-                            color: Color(0xFFEAE6DF),
-                            border: Border(
-                              bottom: BorderSide(color: Color(0xFF1A1A18), width: 1.5),
-                            ),
-                          )
-                        : null,
+                    padding: EdgeInsets.fromLTRB(
+                      isEInk ? 16 : 20,
+                      isEInk ? 12 : 4,
+                      isEInk ? 16 : 16,
+                      12,
+                    ),
+                    decoration: BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(
+                          color: isEInk
+                              ? EInkTokens.carbonInk
+                              : ambiance.surface.dividerColor,
+                          width: isEInk ? 1.5 : ambiance.surface.hairlineBorderWidth,
+                        ),
+                      ),
+                    ),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
                           'Sort by',
-                          style: isEInk
-                              ? (theme.textTheme.titleMedium ?? const TextStyle()).copyWith(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 18,
-                                  color: const Color(0xFF1A1A18),
-                                )
-                              : theme.textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 18,
-                                ),
-                        ),
-                        if (isEInk)
-                          InkWell(
-                            key: const ValueKey('sort_sheet_direction_toggle'),
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              controller.toggleSortOrder();
-                            },
-                            borderRadius: BorderRadius.circular(2),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFE0DCD3),
-                                borderRadius: BorderRadius.circular(2),
-                                border: Border.all(color: const Color(0xFF1A1A18), width: 1.0),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    isAscending ? Icons.arrow_upward : Icons.arrow_downward,
-                                    size: 14,
-                                    color: const Color(0xFF1A1A18),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    isAscending ? 'Ascending' : 'Descending',
-                                    style: (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 12,
-                                      color: const Color(0xFF1A1A18),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          )
-                        else
-                          TextButton.icon(
-                            key: const ValueKey('sort_sheet_direction_toggle'),
-                            icon: Icon(
-                              isAscending ? Icons.arrow_upward : Icons.arrow_downward,
-                              size: 16,
-                            ),
-                            label: Text(
-                              isAscending ? 'Ascending' : 'Descending',
-                              style: const TextStyle(fontWeight: FontWeight.bold),
-                            ),
-                            onPressed: () {
-                              HapticFeedback.selectionClick();
-                              controller.toggleSortOrder();
-                            },
+                          style: (theme.textTheme.titleMedium ?? const TextStyle())
+                              .copyWith(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 18,
+                            color: isEInk
+                                ? EInkTokens.carbonInk
+                                : theme.colorScheme.onSurface,
                           ),
+                        ),
+                        InkWell(
+                          key: const ValueKey('sort_sheet_direction_toggle'),
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            controller.toggleSortOrder();
+                          },
+                          borderRadius: BorderRadius.circular(ambiance.radius.control),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: ambiance.surface.secondarySurface,
+                              borderRadius:
+                                  BorderRadius.circular(ambiance.radius.control),
+                              border: Border.all(
+                                color: isEInk
+                                    ? EInkTokens.carbonInk
+                                    : ambiance.surface.borderColor,
+                                width: ambiance.surface.hairlineBorderWidth,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  isAscending
+                                      ? Icons.arrow_upward
+                                      : Icons.arrow_downward,
+                                  size: 14,
+                                  color: primary,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  isAscending ? 'Ascending' : 'Descending',
+                                  style: (theme.textTheme.bodySmall ??
+                                          const TextStyle())
+                                      .copyWith(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 12,
+                                    color: primary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                   ),
-                  if (!isEInk) const Divider(height: 1),
                   Flexible(
                     child: ListView(
                       shrinkWrap: true,
-                      physics: isEInk ? const ClampingScrollPhysics() : const NeverScrollableScrollPhysics(),
+                      physics: const ClampingScrollPhysics(),
                       children: SortType.values.map((type) {
                         final isSelected = liveState.sortBy == type;
                         void handleTap() {
@@ -1402,41 +1226,73 @@ class _LibraryViewState extends State<_LibraryView> {
                             onTap: handleTap,
                           );
                         }
-                        return ListTile(
-                          leading: Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: isSelected
-                                  ? theme.colorScheme.primary.withValues(alpha: 0.15)
-                                  : theme.colorScheme.surfaceContainer,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Icon(
-                              _getSortIcon(type),
-                              size: 18,
-                              color: isSelected ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant,
+                        final isConsole = ambiance.appTheme == AppTheme.console;
+                        final label = _getSortLabel(type);
+                        return DecoratedBox(
+                          decoration: BoxDecoration(
+                            border: Border(
+                              left: BorderSide(
+                                color: isSelected ? primary : Colors.transparent,
+                                width: 3.0,
+                              ),
                             ),
                           ),
-                          title: Text(
-                            _getSortLabel(type),
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                              color: isSelected ? theme.colorScheme.primary : theme.colorScheme.onSurface,
+                          child: ListTile(
+                            tileColor: isSelected
+                                ? primary.withValues(alpha: 0.08)
+                                : Colors.transparent,
+                            leading: Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: isSelected
+                                    ? primary.withValues(alpha: 0.16)
+                                    : ambiance.surface.secondarySurface,
+                                borderRadius: BorderRadius.circular(
+                                  ambiance.radius.control,
+                                ),
+                                border: Border.all(
+                                  color: isSelected
+                                      ? ambiance.surface.activeBorderColor
+                                      : ambiance.surface.borderColor,
+                                  width: ambiance.surface.hairlineBorderWidth,
+                                ),
+                              ),
+                              child: Icon(
+                                _getSortIcon(type),
+                                size: 18,
+                                color: isSelected
+                                    ? primary
+                                    : theme.colorScheme.onSurface
+                                        .withValues(alpha: 0.72),
+                              ),
                             ),
+                            title: Text(
+                              isConsole ? label.toUpperCase() : label,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontWeight: isSelected
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: isSelected
+                                    ? primary
+                                    : theme.colorScheme.onSurface,
+                              ),
+                            ),
+                            trailing: isSelected
+                                ? Icon(
+                                    isAscending
+                                        ? Icons.arrow_upward
+                                        : Icons.arrow_downward,
+                                    color: primary,
+                                    size: 20,
+                                  )
+                                : null,
+                            onTap: handleTap,
                           ),
-                          trailing: isSelected
-                              ? Icon(
-                                  isAscending ? Icons.arrow_upward : Icons.arrow_downward,
-                                  color: theme.colorScheme.primary,
-                                  size: 20,
-                                )
-                              : null,
-                          onTap: handleTap,
                         );
                       }).toList(),
                     ),
                   ),
-                  SizedBox(height: isEInk ? 8 : 12),
+                  const SizedBox(height: 10),
                 ],
               ),
             );
@@ -1481,67 +1337,61 @@ class _LibraryViewState extends State<_LibraryView> {
   }
 
   void _showViewModeBottomSheet(BuildContext context, LibraryController controller) {
-    final theme = Theme.of(context);
-    final currentTheme = context.read<AppTheme>();
     final dimensionConfig = context.read<DimensionState>().config;
-    final isEInk = currentTheme == AppTheme.eInk;
 
-    showModalBottomSheet(
+    showAmbianceModalBottomSheet<void>(
       context: context,
-      backgroundColor: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.surface,
-      elevation: isEInk ? 0 : 4,
-      showDragHandle: !isEInk,
-      barrierColor: isEInk ? const Color(0x331A1A18) : null,
-      clipBehavior: isEInk ? Clip.antiAlias : Clip.none,
-      shape: isEInk
-          ? const RoundedRectangleBorder(
-              borderRadius: BorderRadius.zero,
-              side: BorderSide(color: Color(0xFF1A1A18), width: 2.0),
-            )
-          : const RoundedRectangleBorder(
-              borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
-            ),
       builder: (ctx) {
+        final theme = Theme.of(ctx);
+        final ambiance = ctx.ambiance;
+        final isEInk = ambiance.isEInk;
+        final primary = isEInk ? EInkTokens.carbonInk : theme.colorScheme.primary;
+
         return StateNotifierBuilder<LibraryState>(
           stateNotifier: controller,
           builder: (ctx, liveState, _) {
             return SafeArea(
+              top: false,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Container(
-                    padding: EdgeInsets.fromLTRB(isEInk ? 16 : 20, isEInk ? 12 : 4, isEInk ? 16 : 12, isEInk ? 12 : 8),
-                    decoration: isEInk
-                        ? const BoxDecoration(
-                            color: Color(0xFFEAE6DF),
-                            border: Border(
-                              bottom: BorderSide(color: Color(0xFF1A1A18), width: 1.5),
-                            ),
-                          )
-                        : null,
+                    padding: EdgeInsets.fromLTRB(
+                      isEInk ? 16 : 20,
+                      isEInk ? 12 : 4,
+                      isEInk ? 16 : 16,
+                      12,
+                    ),
+                    decoration: BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(
+                          color: isEInk
+                              ? EInkTokens.carbonInk
+                              : ambiance.surface.dividerColor,
+                          width: isEInk ? 1.5 : ambiance.surface.hairlineBorderWidth,
+                        ),
+                      ),
+                    ),
                     child: Row(
                       children: [
                         Text(
                           'View',
-                          style: isEInk
-                              ? (theme.textTheme.titleMedium ?? const TextStyle()).copyWith(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 18,
-                                  color: const Color(0xFF1A1A18),
-                                )
-                              : theme.textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 18,
-                                ),
+                          style: (theme.textTheme.titleMedium ?? const TextStyle())
+                              .copyWith(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 18,
+                            color: isEInk
+                                ? EInkTokens.carbonInk
+                                : theme.colorScheme.onSurface,
+                          ),
                         ),
                       ],
                     ),
                   ),
-                  if (!isEInk) const Divider(height: 1),
                   Flexible(
                     child: ListView(
                       shrinkWrap: true,
-                      physics: isEInk ? const ClampingScrollPhysics() : null,
+                      physics: const ClampingScrollPhysics(),
                       children: BookViewMode.values.map((mode) {
                         final isSelected = liveState.viewMode == mode;
                         final label = mode.labelForDimension(dimensionConfig);
@@ -1557,41 +1407,73 @@ class _LibraryViewState extends State<_LibraryView> {
                             },
                           );
                         }
-                        return ListTile(
-                          leading: Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: isSelected
-                                  ? theme.colorScheme.primary.withValues(alpha: 0.15)
-                                  : theme.colorScheme.surfaceContainer,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Icon(
-                              mode.icon,
-                              size: 18,
-                              color: isSelected ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant,
+                        final isConsole = ambiance.appTheme == AppTheme.console;
+                        return DecoratedBox(
+                          decoration: BoxDecoration(
+                            border: Border(
+                              left: BorderSide(
+                                color: isSelected ? primary : Colors.transparent,
+                                width: 3.0,
+                              ),
                             ),
                           ),
-                          title: Text(
-                            label,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                              color: isSelected ? theme.colorScheme.primary : theme.colorScheme.onSurface,
+                          child: ListTile(
+                            tileColor: isSelected
+                                ? primary.withValues(alpha: 0.08)
+                                : Colors.transparent,
+                            leading: Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: isSelected
+                                    ? primary.withValues(alpha: 0.16)
+                                    : ambiance.surface.secondarySurface,
+                                borderRadius: BorderRadius.circular(
+                                  ambiance.radius.control,
+                                ),
+                                border: Border.all(
+                                  color: isSelected
+                                      ? ambiance.surface.activeBorderColor
+                                      : ambiance.surface.borderColor,
+                                  width: ambiance.surface.hairlineBorderWidth,
+                                ),
+                              ),
+                              child: Icon(
+                                mode.icon,
+                                size: 18,
+                                color: isSelected
+                                    ? primary
+                                    : theme.colorScheme.onSurface
+                                        .withValues(alpha: 0.72),
+                              ),
                             ),
+                            title: Text(
+                              isConsole ? label.toUpperCase() : label,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontWeight: isSelected
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: isSelected
+                                    ? primary
+                                    : theme.colorScheme.onSurface,
+                              ),
+                            ),
+                            trailing: isSelected
+                                ? AmbianceSelectionCheckbox(
+                                    isSelected: true,
+                                    ambianceOverride: ambiance,
+                                  )
+                                : null,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              controller.setViewMode(mode);
+                              Navigator.pop(ctx);
+                            },
                           ),
-                          trailing: isSelected
-                              ? Icon(Icons.check_circle, color: theme.colorScheme.primary, size: 20)
-                              : null,
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            controller.setViewMode(mode);
-                            Navigator.pop(ctx);
-                          },
                         );
                       }).toList(),
                     ),
                   ),
-                  SizedBox(height: isEInk ? 8 : 12),
+                  const SizedBox(height: 10),
                 ],
               ),
             );
@@ -1913,191 +1795,60 @@ class _LibraryViewState extends State<_LibraryView> {
     final count = state.selectedCount;
     if (count == 0) return;
 
-    final theme = Theme.of(context);
-    final currentTheme = context.read<AppTheme>();
-    final isEInk = currentTheme == AppTheme.eInk;
-
     final selectedBooks = state.books.where((b) => state.selectedBookIds.contains(b.id)).toList();
     final hasImportedBooks = selectedBooks.any((b) => b.sourceType == BookSourceType.imported && b.filePath.isNotEmpty);
     final hasLinkedBooks = selectedBooks.any((b) => b.sourceType == BookSourceType.linked && b.sourceUri != null && b.sourceUri!.isNotEmpty);
 
     bool deletePhysicalFiles = hasImportedBooks;
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAmbianceDialog<bool>(
       context: context,
-      barrierColor: isEInk ? const Color(0xFF1A1A18).withValues(alpha: 0.14) : null,
       builder: (dialogCtx) {
+        final ambiance = dialogCtx.ambiance;
+        final isEInk = ambiance.isEInk;
         return StatefulBuilder(
           builder: (dialogCtx, setDialogState) {
-            if (isEInk) {
-              return Center(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 24.0),
-                  child: Material(
-                    color: Colors.transparent,
-                    child: Container(
-                      constraints: const BoxConstraints(maxWidth: 400),
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFEAE6DF),
-                        borderRadius: BorderRadius.all(Radius.circular(2)),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Color(0xFF1A1A18),
-                            offset: Offset(4, 4),
-                            blurRadius: 0,
-                          ),
-                        ],
-                        border: Border.fromBorderSide(
-                          BorderSide(color: Color(0xFF1A1A18), width: 1.5),
-                        ),
-                      ),
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(8),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFE0DCD3),
-                                  borderRadius: BorderRadius.circular(2),
-                                  border: Border.all(color: const Color(0xFF1A1A18), width: 1.0),
-                                ),
-                                child: const Icon(Icons.delete_outline, color: Color(0xFF1A1A18), size: 24),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  'Delete $count Books',
-                                  style: GoogleFonts.robotoSlab(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 18,
-                                    color: const Color(0xFF1A1A18),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 16),
-                          Text(
-                            'Are you sure you want to remove $count selected books from your library?',
-                            style: GoogleFonts.robotoSlab(
-                              color: const Color(0xFF1A1A18),
-                              fontSize: 14,
-                              height: 1.4,
-                            ),
-                          ),
-                          if (hasImportedBooks || hasLinkedBooks) ...[
-                            const SizedBox(height: 16),
-                            InkWell(
-                              onTap: () {
-                                setDialogState(() {
-                                  deletePhysicalFiles = !deletePhysicalFiles;
-                                });
-                              },
-                              borderRadius: BorderRadius.circular(2),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 4.0),
-                                child: Row(
-                                  children: [
-                                    Container(
-                                      width: 20,
-                                      height: 20,
-                                      decoration: BoxDecoration(
-                                        color: deletePhysicalFiles ? const Color(0xFF1A1A18) : const Color(0xFFEAE6DF),
-                                        borderRadius: BorderRadius.circular(2),
-                                        border: Border.all(color: const Color(0xFF1A1A18), width: 1.5),
-                                      ),
-                                      child: deletePhysicalFiles
-                                          ? const Icon(Icons.check, size: 15, color: Color(0xFFEAE6DF))
-                                          : null,
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Text(
-                                        'Also delete files from device',
-                                        style: GoogleFonts.robotoSlab(
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 13,
-                                          color: const Color(0xFF1A1A18),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                          const SizedBox(height: 20),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.end,
-                            children: [
-                              TextButton(
-                                onPressed: () => Navigator.of(dialogCtx).pop(false),
-                                child: Text(
-                                  'Cancel',
-                                  style: GoogleFonts.robotoSlab(
-                                    fontWeight: FontWeight.bold,
-                                    color: const Color(0xFF1A1A18),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              ElevatedButton(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFF1A1A18),
-                                  foregroundColor: const Color(0xFFEAE6DF),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(2)),
-                                ),
-                                onPressed: () => Navigator.of(dialogCtx).pop(true),
-                                child: const Text('Delete'),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
+            return AmbianceDialogFrame(
+              title: Row(
+                children: [
+                  Icon(
+                    Icons.delete_outline,
+                    color: isEInk
+                        ? EInkTokens.carbonInk
+                        : Theme.of(dialogCtx).colorScheme.error,
+                    size: 22,
                   ),
-                ),
-              );
-            }
-
-            return AlertDialog(
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
-              title: Text('Delete $count Books?'),
+                  const SizedBox(width: 10),
+                  Expanded(child: Text('Delete $count Books?')),
+                ],
+              ),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Are you sure you want to remove $count selected books from your library?'),
+                  Text(
+                    'Are you sure you want to remove $count selected books from your library?',
+                  ),
                   if (hasImportedBooks || hasLinkedBooks) ...[
                     const SizedBox(height: 16),
                     InkWell(
-                      onTap: () {
-                        setDialogState(() {
-                          deletePhysicalFiles = !deletePhysicalFiles;
-                        });
-                      },
-                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => setDialogState(
+                        () => deletePhysicalFiles = !deletePhysicalFiles,
+                      ),
+                      borderRadius: BorderRadius.circular(ambiance.radius.control),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 4.0),
                         child: Row(
                           children: [
-                            Checkbox(
-                              value: deletePhysicalFiles,
-                              onChanged: (val) {
-                                setDialogState(() {
-                                  deletePhysicalFiles = val ?? false;
-                                });
-                              },
+                            AmbianceSelectionCheckbox(
+                              isSelected: deletePhysicalFiles,
+                              ambianceOverride: ambiance,
                             ),
-                            const SizedBox(width: 4),
+                            const SizedBox(width: 10),
                             const Expanded(
                               child: Text(
                                 'Also delete files from device',
-                                style: TextStyle(fontWeight: FontWeight.w500),
+                                style: TextStyle(fontWeight: FontWeight.w600),
                               ),
                             ),
                           ],
@@ -2108,17 +1859,18 @@ class _LibraryViewState extends State<_LibraryView> {
                 ],
               ),
               actions: [
-                TextButton(
+                AmbianceActionButton(
+                  label: 'Cancel',
+                  compact: true,
                   onPressed: () => Navigator.of(dialogCtx).pop(false),
-                  child: const Text('Cancel'),
                 ),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: theme.colorScheme.error,
-                    foregroundColor: theme.colorScheme.onError,
-                  ),
+                AmbianceActionButton(
+                  label: 'Delete',
+                  icon: Icons.delete_outline,
+                  isPrimary: true,
+                  isDestructive: true,
+                  compact: true,
                   onPressed: () => Navigator.of(dialogCtx).pop(true),
-                  child: const Text('Delete'),
                 ),
               ],
             );

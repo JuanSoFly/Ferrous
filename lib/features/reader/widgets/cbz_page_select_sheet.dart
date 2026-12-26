@@ -4,6 +4,9 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 import '../controllers/cbz_page_controller.dart';
 import '../services/cbz_thumbnail_service.dart';
@@ -14,6 +17,7 @@ bool isEInkActive(BuildContext context) {
     final theme = Provider.of<AppTheme>(context, listen: false);
     if (theme == AppTheme.eInk) return true;
   } catch (_) {}
+  if (context.ambiance.isEInk) return true;
   final themeData = Theme.of(context);
   return themeData.scaffoldBackgroundColor == const Color(0xFFEAE6DF) &&
       themeData.colorScheme.primary == const Color(0xFF1A1A18);
@@ -26,22 +30,11 @@ Future<void> showCbzPageSelectSheet(
 }) {
   final eInk = isEInkActive(context);
 
-  return showModalBottomSheet<void>(
+  return showAmbianceModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: !eInk,
-    barrierColor: eInk ? const Color(0x331A1A18) : Colors.black54,
-    backgroundColor: eInk ? const Color(0xFFEAE6DF) : Theme.of(context).colorScheme.surface,
-    elevation: 0,
-    shape: eInk
-        ? const RoundedRectangleBorder(
-            borderRadius: BorderRadius.vertical(top: Radius.circular(2)),
-            side: BorderSide(color: Color(0xFF1A1A18), width: 1.0),
-          )
-        : const RoundedRectangleBorder(
-            borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-          ),
     builder: (ctx) => CbzPageSelectSheet(
       pageController: pageController,
       isEInk: eInk,
@@ -98,13 +91,14 @@ class _CbzPageSelectSheetState extends State<CbzPageSelectSheet> {
     final maxScroll = _gridScrollController.position.maxScrollExtent;
     final clamped = targetOffset.clamp(0.0, maxScroll);
 
-    if (widget.isEInk) {
+    final ambiance = context.ambiance;
+    if (widget.isEInk || ambiance.motion.shouldDisableMotion(context)) {
       _gridScrollController.jumpTo(clamped);
     } else {
       _gridScrollController.animateTo(
         clamped,
-        duration: const Duration(milliseconds: 250),
-        curve: Curves.easeOutCubic,
+        duration: ambiance.motion.enterDuration,
+        curve: ambiance.motion.enterCurve,
       );
     }
   }
@@ -136,16 +130,17 @@ class _CbzPageSelectSheetState extends State<CbzPageSelectSheet> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isEInk = widget.isEInk;
+    final ambiance = context.ambiance;
+    final isEInk = widget.isEInk || ambiance.isEInk;
     final totalPages = widget.pageController.pageCount;
     final currentPage = widget.pageController.pageIndex;
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
 
     // Tokens
-    final containerBg = isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.surface;
-    final textInk = isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.onSurface;
-    final dividerColor = isEInk ? const Color(0xFF9E9A90) : theme.colorScheme.outlineVariant;
-    final recessedBg = isEInk ? const Color(0xFFE0DCD3) : theme.colorScheme.surfaceContainerHigh;
+    final containerBg = isEInk ? EInkTokens.paperSurface : Colors.transparent;
+    final textInk = isEInk ? EInkTokens.carbonInk : theme.colorScheme.onSurface;
+    final dividerColor = isEInk ? EInkTokens.hairlineInk : ambiance.surface.dividerColor;
+    final recessedBg = isEInk ? EInkTokens.paperSecondary : ambiance.surface.secondarySurface;
 
     return Container(
       color: containerBg,
@@ -382,16 +377,11 @@ class _GoButtonState extends State<_GoButton> {
       );
     }
 
-    return FilledButton(
+    return AmbianceActionButton(
+      label: 'Go',
+      isPrimary: true,
+      compact: true,
       onPressed: widget.onPressed,
-      style: FilledButton.styleFrom(
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(6.0),
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
-        minimumSize: const Size(0, 30),
-      ),
-      child: const Text('Go', style: TextStyle(fontSize: 12)),
     );
   }
 }

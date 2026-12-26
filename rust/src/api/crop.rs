@@ -16,25 +16,40 @@ pub fn detect_pdf_whitespace(path: String, page_index: u32) -> Result<CropMargin
     with_pdfium(|pdfium| {
         let doc = load_pdf_document(pdfium, &path)?;
 
+        let page_idx = u16::try_from(page_index)
+            .map_err(|_| anyhow::anyhow!("Page index out of range: {}", page_index))?;
         let page = doc
             .pages()
-            .get(page_index as u16)
+            .get(page_idx)
             .map_err(|e| anyhow::anyhow!("Failed to get page: {:?}", e))?;
 
-        let width = 500;
-        let scale = width as f32 / page.width().value;
-        let height = (page.height().value * scale) as i32;
+        let page_w = page.width().value;
+        let page_h = page.height().value;
+        if !page_w.is_finite() || !page_h.is_finite() || page_w <= 0.0 || page_h <= 0.0 {
+            return Err(anyhow::anyhow!(
+                "Invalid PDF page dimensions: {}x{}",
+                page_w,
+                page_h
+            ));
+        }
 
         let bitmap = page
             .render_with_config(
                 &PdfRenderConfig::new()
-                    .set_target_width(width)
-                    .set_target_height(height),
+                    .set_target_width(500)
+                    .set_maximum_height(4000),
             )
             .map_err(|e| anyhow::anyhow!("Failed to render page: {:?}", e))?;
 
         let img = bitmap.as_image();
         let (w, h) = img.dimensions();
+        if w == 0 || h == 0 {
+            return Err(anyhow::anyhow!(
+                "Rendered PDF page has zero dimensions: {}x{}",
+                w,
+                h
+            ));
+        }
 
         let mut top = 0;
         let mut bottom = h - 1;

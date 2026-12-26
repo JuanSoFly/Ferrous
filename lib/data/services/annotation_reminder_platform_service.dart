@@ -127,31 +127,6 @@ class AnnotationLaunchRequest {
   }
 }
 
-/// Outcome of an explicit "Send Test Notification" request.
-@immutable
-class AnnotationTestNotificationResult {
-  final bool sent;
-  final String? reason;
-
-  const AnnotationTestNotificationResult({
-    required this.sent,
-    this.reason,
-  });
-
-  factory AnnotationTestNotificationResult.fromMap(Map<dynamic, dynamic>? map) {
-    if (map == null) {
-      return const AnnotationTestNotificationResult(
-        sent: false,
-        reason: 'unsupported',
-      );
-    }
-    return AnnotationTestNotificationResult(
-      sent: (map['sent'] as bool?) ?? false,
-      reason: map['reason'] as String?,
-    );
-  }
-}
-
 /// Typed Dart wrapper over the `com.juansofly.ferrous/annotation_reminders`
 /// [MethodChannel]. Safely no-ops on non-Android platforms and in unit tests.
 class AnnotationReminderPlatformService {
@@ -300,31 +275,6 @@ class AnnotationReminderPlatformService {
         'AnnotationReminderPlatformService.recordAnnotationsViewedToday failed: ${e.message}',
       );
       return false;
-    }
-  }
-
-  Future<AnnotationTestNotificationResult> sendTestNotification() async {
-    if (!isSupported) {
-      return const AnnotationTestNotificationResult(
-        sent: false,
-        reason: 'unsupported',
-      );
-    }
-    try {
-      final map = await _channel.invokeMethod<Map<dynamic, dynamic>>(
-        'sendTestNotification',
-      );
-      return AnnotationTestNotificationResult.fromMap(map);
-    } on MissingPluginException {
-      return const AnnotationTestNotificationResult(
-        sent: false,
-        reason: 'unsupported',
-      );
-    } on PlatformException catch (e) {
-      return AnnotationTestNotificationResult(
-        sent: false,
-        reason: e.message ?? 'error',
-      );
     }
   }
 

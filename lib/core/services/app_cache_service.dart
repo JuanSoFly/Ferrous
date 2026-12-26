@@ -12,6 +12,66 @@ class AppCacheService {
   static const int defaultMaxTotalBytes = 50 * 1024 * 1024; // 50 MB
   static const Duration defaultMaxAge = Duration(hours: 24);
 
+  /// Optional test hook to override [getTemporaryDirectory].
+  @visibleForTesting
+  static Future<Directory> Function()? debugTempDirProvider;
+
+  static Future<Directory> _getTempDir() {
+    final provider = debugTempDirProvider;
+    if (provider != null) return provider();
+    return getTemporaryDirectory();
+  }
+
+  /// Sanitizes a DOCX book ID into a safe folder name shared between
+  /// [getDocxMediaDir] and [docxMediaKey].
+  static String sanitizeDocxBookId(String bookId) {
+    final safeId = bookId.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    return safeId.isEmpty ? 'default' : safeId;
+  }
+
+  /// Returns the canonical media retention key for a DOCX book, matching
+  /// the directory name returned by [getDocxMediaDir].
+  static String docxMediaKey(String bookId) =>
+      'docx_${sanitizeDocxBookId(bookId)}';
+
+  static String _baseName(String path) {
+    final normalized = path.replaceAll('\\', '/').replaceFirst(RegExp(r'/+$'), '');
+    final idx = normalized.lastIndexOf('/');
+    return idx == -1 ? normalized : normalized.substring(idx + 1);
+  }
+
+  /// Maps a child entry inside a managed media cache directory back to its
+  /// [BookFileResolver] media retention key.
+  static String? _mediaKeyForManagedEntry(
+    Directory parentDir,
+    FileSystemEntity entry,
+  ) {
+    final parentName = _baseName(parentDir.path);
+    final entryName = _baseName(entry.path);
+    if (entryName.isEmpty) return null;
+    switch (parentName) {
+      case 'docx_media':
+      case 'ferrous_docx_media':
+        return 'docx_$entryName';
+      case 'mobi_media':
+      case 'ferrous_mobi_media':
+        return 'mobi_$entryName';
+      case 'epub_media':
+        return 'epub_$entryName';
+      default:
+        return null;
+    }
+  }
+
+  static bool _isCacheEntryInUse(Directory parentDir, FileSystemEntity entry) {
+    if (BookFileResolver.isPathInUse(entry.path)) return true;
+    final mediaKey = _mediaKeyForManagedEntry(parentDir, entry);
+    if (mediaKey != null && BookFileResolver.isMediaInUse(mediaKey)) {
+      return true;
+    }
+    return false;
+  }
+
   /// Computes the exact djb2 64-bit hash matching Rust mobi.rs:
   /// `book_path.bytes().fold(5381u64, |h, b| (h << 5).wrapping_add(h).wrapping_add(b as u64))`
   static String mobiHash(String bookPath) {
@@ -27,7 +87,7 @@ class AppCacheService {
   static Future<Directory?> getMobiMediaDirForPath(String bookPath) async {
     final hash = mobiHash(bookPath);
     try {
-      final tempDir = await getTemporaryDirectory();
+      final tempDir = await _getTempDir();
       final androidDir = Directory('${tempDir.path}/mobi_media/$hash');
       if (await androidDir.exists()) return androidDir;
     } catch (_) {}
@@ -37,10 +97,21 @@ class AppCacheService {
 
     // Default to the standard tempDir location
     try {
-      final tempDir = await getTemporaryDirectory();
+      final tempDir = await _getTempDir();
       return Directory('${tempDir.path}/mobi_media/$hash');
     } catch (_) {
       return sysDir;
+    }
+  }
+
+  /// Returns the managed temporary media cache directory for a DOCX book.
+  static Future<Directory?> getDocxMediaDir(String bookId) async {
+    final folderName = sanitizeDocxBookId(bookId);
+    try {
+      final tempDir = await _getTempDir();
+      return Directory('${tempDir.path}/docx_media/$folderName');
+    } catch (_) {
+      return Directory('${Directory.systemTemp.path}/ferrous_docx_media/$folderName');
     }
   }
 
@@ -48,17 +119,21 @@ class AppCacheService {
   static Future<List<Directory>> getManagedCacheDirectories() async {
     final dirs = <Directory>[];
     try {
-      final tempDir = await getTemporaryDirectory();
+      final tempDir = await _getTempDir();
       dirs.add(Directory('${tempDir.path}/saf_cache'));
       dirs.add(Directory('${tempDir.path}/epub_media'));
       dirs.add(Directory('${tempDir.path}/mobi_media'));
+      dirs.add(Directory('${tempDir.path}/docx_media'));
     } catch (e) {
       debugPrint('Error getting temporary directory: $e');
     }
 
-    // Also include desktop fallback MOBI cache directory if present
-    final sysMobi = Directory('${Directory.systemTemp.path}/ferrous_mobi_media');
-    dirs.add(sysMobi);
+    // Also include desktop fallback media cache directories if present
+    // (skip when a test overrides the temporary directory provider).
+    if (debugTempDirProvider == null) {
+      dirs.add(Directory('${Directory.systemTemp.path}/ferrous_mobi_media'));
+      dirs.add(Directory('${Directory.systemTemp.path}/ferrous_docx_media'));
+    }
 
     return dirs;
   }
@@ -85,11 +160,11 @@ class AppCacheService {
 
     // Also account for loose legacy temporary files in root temporary directory
     try {
-      final tempDir = await getTemporaryDirectory();
+      final tempDir = await _getTempDir();
       if (await tempDir.exists()) {
         await for (final entity in tempDir.list(recursive: false, followLinks: false)) {
           if (entity is File) {
-            final name = entity.path.split(Platform.pathSeparator).last;
+            final name = _baseName(entity.path);
             if (name.startsWith('linked_') || name.contains('.tmp_')) {
               try {
                 totalBytes += await entity.length();
@@ -106,7 +181,7 @@ class AppCacheService {
   /// Enforces a strict storage budget on startup.
   /// Prunes orphaned atomic temp files, stale cache entries older than [maxAge],
   /// and LRU items if total size exceeds [maxTotalBytes].
-  /// Skips any path currently in active use according to [BookFileResolver.isPathInUse].
+  /// Skips any path or media directory currently in active use.
   static Future<void> enforceStartupBudget({
     int maxTotalBytes = defaultMaxTotalBytes,
     Duration maxAge = defaultMaxAge,
@@ -115,11 +190,11 @@ class AppCacheService {
 
     // Phase 1: Prune loose temporary files in the root temporary directory
     try {
-      final tempDir = await getTemporaryDirectory();
+      final tempDir = await _getTempDir();
       if (await tempDir.exists()) {
         await for (final entity in tempDir.list(recursive: false, followLinks: false)) {
           if (entity is File) {
-            final name = entity.path.split(Platform.pathSeparator).last;
+            final name = _baseName(entity.path);
             if (name.startsWith('linked_') || name.contains('.tmp_')) {
               if (!BookFileResolver.isPathInUse(entity.path)) {
                 try {
@@ -139,10 +214,9 @@ class AppCacheService {
       if (!await dir.exists()) continue;
       try {
         await for (final entry in dir.list(recursive: false, followLinks: false)) {
-          final path = entry.path;
-          if (BookFileResolver.isPathInUse(path)) continue;
+          if (_isCacheEntryInUse(dir, entry)) continue;
 
-          final name = path.split(Platform.pathSeparator).last;
+          final name = _baseName(entry.path);
           if (name.contains('.tmp_')) {
             try {
               await entry.delete(recursive: true);
@@ -164,27 +238,27 @@ class AppCacheService {
     var currentSize = await calculateCacheSizeBytes();
     if (currentSize <= maxTotalBytes) return;
 
-    final candidates = <MapEntry<FileSystemEntity, DateTime>>[];
+    final candidates = <({Directory parentDir, FileSystemEntity entity, DateTime modified})>[];
     for (final dir in managedDirs) {
       if (!await dir.exists()) continue;
       try {
         await for (final entry in dir.list(recursive: false, followLinks: false)) {
-          if (BookFileResolver.isPathInUse(entry.path)) continue;
+          if (_isCacheEntryInUse(dir, entry)) continue;
           try {
             final stat = await entry.stat();
-            candidates.add(MapEntry(entry, stat.modified));
+            candidates.add((parentDir: dir, entity: entry, modified: stat.modified));
           } catch (_) {}
         }
       } catch (_) {}
     }
 
     // Sort oldest first
-    candidates.sort((a, b) => a.value.compareTo(b.value));
+    candidates.sort((a, b) => a.modified.compareTo(b.modified));
 
     for (final candidate in candidates) {
       if (currentSize <= maxTotalBytes) break;
-      final entity = candidate.key;
-      if (BookFileResolver.isPathInUse(entity.path)) continue;
+      final entity = candidate.entity;
+      if (_isCacheEntryInUse(candidate.parentDir, entity)) continue;
 
       var entitySize = 0;
       try {
@@ -216,7 +290,7 @@ class AppCacheService {
         await for (final entry in dir.list(recursive: false, followLinks: false)) {
           final path = entry.path;
           // Safety guard: skip any file/media currently in active use
-          if (BookFileResolver.isPathInUse(path)) continue;
+          if (_isCacheEntryInUse(dir, entry)) continue;
 
           // Extra safety check: ensure the path is NOT inside books/ or covers/ or hive
           final normalized = path.replaceAll('\\', '/');
@@ -240,11 +314,11 @@ class AppCacheService {
 
     // Clean loose temp files in root temp directory
     try {
-      final tempDir = await getTemporaryDirectory();
+      final tempDir = await _getTempDir();
       if (await tempDir.exists()) {
         await for (final entry in tempDir.list(recursive: false, followLinks: false)) {
           if (entry is File) {
-            final name = entry.path.split(Platform.pathSeparator).last;
+            final name = _baseName(entry.path);
             if ((name.startsWith('linked_') || name.contains('.tmp_')) &&
                 !BookFileResolver.isPathInUse(entry.path)) {
               try {
@@ -257,7 +331,7 @@ class AppCacheService {
     } catch (_) {}
 
     // Clean plugin temporary files on non-Android platforms if available
-    if (!Platform.isAndroid) {
+    if (!Platform.isAndroid && debugTempDirProvider == null) {
       try {
         await FilePicker.platform.clearTemporaryFiles();
       } catch (_) {}

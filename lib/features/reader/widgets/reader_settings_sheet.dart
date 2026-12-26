@@ -1,172 +1,31 @@
 ﻿import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
 import 'package:ferrous/data/models/reader_theme_config.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:ferrous/core/constants/book_textures.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 
+AppAmbianceTheme _resolveSheetAmbiance(BuildContext context) {
+  AppTheme? currentTheme;
+  try {
+    currentTheme = context.watch<AppTheme?>();
+  } catch (_) {}
+  final ctxAmbiance = context.ambiance;
+  if (currentTheme != null && ctxAmbiance.appTheme != currentTheme) {
+    return AppAmbianceTheme.forTheme(currentTheme);
+  }
+  return ctxAmbiance;
+}
+
 // ==========================================
-// E-INK HARDWARE SLIDER & MECHANICAL CONTROLS
+// E-INK MECHANICAL SWITCH (Preserved Export)
 // ==========================================
-
-class _KindleSliderTrackShape extends SliderTrackShape {
-  final double trackHeight;
-  const _KindleSliderTrackShape({this.trackHeight = 4.0});
-
-  @override
-  Rect getPreferredRect({
-    required RenderBox parentBox,
-    Offset offset = Offset.zero,
-    required SliderThemeData sliderTheme,
-    bool isEnabled = false,
-    bool isDiscrete = false,
-  }) {
-    final double trackLeft = offset.dx;
-    final double trackTop = offset.dy + (parentBox.size.height - trackHeight) / 2;
-    final double trackWidth = parentBox.size.width;
-    return Rect.fromLTWH(trackLeft, trackTop, trackWidth, trackHeight);
-  }
-
-  @override
-  void paint(
-    PaintingContext context,
-    Offset offset, {
-    required RenderBox parentBox,
-    required SliderThemeData sliderTheme,
-    required Animation<double> enableAnimation,
-    required TextDirection textDirection,
-    required Offset thumbCenter,
-    Offset? secondaryOffset,
-    bool isDiscrete = false,
-    bool isEnabled = false,
-  }) {
-    final Rect trackRect = getPreferredRect(
-      parentBox: parentBox,
-      offset: offset,
-      sliderTheme: sliderTheme,
-      isEnabled: isEnabled,
-      isDiscrete: isDiscrete,
-    );
-
-    final Paint inactivePaint = Paint()
-      ..color = const Color(0xFFEAE6DF)
-      ..style = PaintingStyle.fill;
-
-    final Paint activePaint = Paint()
-      ..color = const Color(0xFF1A1A18)
-      ..style = PaintingStyle.fill;
-
-    final Paint borderPaint = Paint()
-      ..color = const Color(0xFF1A1A18)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.0;
-
-    // Inactive track (full width)
-    context.canvas.drawRect(trackRect, inactivePaint);
-
-    // Active track (left to thumbCenter.dx)
-    final Rect activeRect = Rect.fromLTRB(
-      trackRect.left,
-      trackRect.top,
-      thumbCenter.dx.clamp(trackRect.left, trackRect.right),
-      trackRect.bottom,
-    );
-    context.canvas.drawRect(activeRect, activePaint);
-
-    // Hard border around track
-    context.canvas.drawRect(trackRect, borderPaint);
-  }
-}
-
-class _KindleSliderThumbShape extends SliderComponentShape {
-  final double width;
-  final double height;
-
-  const _KindleSliderThumbShape({this.width = 14, this.height = 18});
-
-  @override
-  Size getPreferredSize(bool isEnabled, bool isDiscrete) => Size(width, height);
-
-  @override
-  void paint(
-    PaintingContext context,
-    Offset center, {
-    required Animation<double> activationAnimation,
-    required Animation<double> enableAnimation,
-    required bool isDiscrete,
-    required TextPainter labelPainter,
-    required RenderBox parentBox,
-    required SliderThemeData sliderTheme,
-    required TextDirection textDirection,
-    required double value,
-    required double textScaleFactor,
-    required Size sizeWithOverflow,
-  }) {
-    final Rect thumbRect = Rect.fromCenter(
-      center: center,
-      width: width,
-      height: height,
-    );
-
-    final RRect rrect = RRect.fromRectAndRadius(thumbRect, const Radius.circular(1));
-
-    // Fill #1A1A18
-    final Paint fillPaint = Paint()
-      ..color = const Color(0xFF1A1A18)
-      ..style = PaintingStyle.fill;
-    context.canvas.drawRRect(rrect, fillPaint);
-
-    // Border 1px solid #EAE6DF
-    final Paint borderPaint = Paint()
-      ..color = const Color(0xFFEAE6DF)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.0;
-    context.canvas.drawRRect(rrect, borderPaint);
-  }
-}
-
-class _KindleStepButton extends StatefulWidget {
-  final IconData icon;
-  final VoidCallback? onPressed;
-
-  const _KindleStepButton({required this.icon, required this.onPressed});
-
-  @override
-  State<_KindleStepButton> createState() => _KindleStepButtonState();
-}
-
-class _KindleStepButtonState extends State<_KindleStepButton> {
-  bool _isPressed = false;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTapDown: (_) => setState(() => _isPressed = true),
-      onTapUp: (_) {
-        setState(() => _isPressed = false);
-        widget.onPressed?.call();
-      },
-      onTapCancel: () => setState(() => _isPressed = false),
-      child: Container(
-        width: 40,
-        height: 40,
-        decoration: BoxDecoration(
-          color: _isPressed ? const Color(0xFF1A1A18) : const Color(0xFFEAE6DF),
-          borderRadius: BorderRadius.circular(2),
-          border: Border.all(color: const Color(0xFF1A1A18), width: 1.5),
-        ),
-        alignment: Alignment.center,
-        child: Icon(
-          widget.icon,
-          size: 20,
-          color: _isPressed ? const Color(0xFFEAE6DF) : const Color(0xFF1A1A18),
-        ),
-      ),
-    );
-  }
-}
 
 class KindleSwitch extends StatelessWidget {
   final bool value;
@@ -240,8 +99,9 @@ class ReaderSettingsSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final currentTheme = context.watch<AppTheme?>();
-    final isEInk = currentTheme == AppTheme.eInk;
+    final ambiance = _resolveSheetAmbiance(context);
+    final isEInk = ambiance.isEInk;
+    final isConsole = ambiance.appTheme == AppTheme.console;
 
     return SafeArea(
       top: false,
@@ -250,87 +110,81 @@ class ReaderSettingsSheet extends StatelessWidget {
           constraints: BoxConstraints(
             maxHeight: MediaQuery.sizeOf(context).height * 0.85,
           ),
-          child: Container(
-          decoration: BoxDecoration(
-            color: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.surface,
-            borderRadius: isEInk
-                ? const BorderRadius.vertical(top: Radius.circular(2))
-                : const BorderRadius.vertical(top: Radius.circular(24)),
-            border: isEInk
-                ? const Border(
-                    top: BorderSide(color: Color(0xFF1A1A18), width: 2),
-                    left: BorderSide(color: Color(0xFF1A1A18), width: 1.5),
-                    right: BorderSide(color: Color(0xFF1A1A18), width: 1.5),
-                  )
-                : null,
-          ),
-          child: DefaultTabController(
-            length: 3,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-            if (!isEInk) ...[
-              const SizedBox(height: 8),
-              Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-              const SizedBox(height: 8),
-            ] else ...[
-              const SizedBox(height: 4),
-            ],
-            Container(
-              decoration: isEInk
-                  ? const BoxDecoration(
+          child: AmbianceSheetFrame(
+            showDragHandle: !isEInk,
+            child: DefaultTabController(
+              length: 3,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isEInk) const SizedBox(height: 4),
+                  Container(
+                    decoration: BoxDecoration(
                       border: Border(
-                        bottom: BorderSide(color: Color(0xFF1A1A18), width: 1.5),
+                        bottom: BorderSide(
+                          color: isEInk
+                              ? EInkTokens.carbonInk
+                              : ambiance.surface.dividerColor,
+                          width: isEInk
+                              ? 1.5
+                              : ambiance.surface.hairlineBorderWidth,
+                        ),
                       ),
-                    )
-                  : null,
-              child: TabBar(
-                indicatorSize: TabBarIndicatorSize.tab,
-                indicatorPadding: const EdgeInsets.symmetric(horizontal: 16),
-                indicator: UnderlineTabIndicator(
-                  borderSide: BorderSide(
-                    color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary,
-                    width: 3,
+                    ),
+                    child: TabBar(
+                      indicatorSize: TabBarIndicatorSize.tab,
+                      indicatorPadding:
+                          const EdgeInsets.symmetric(horizontal: 16),
+                      indicator: UnderlineTabIndicator(
+                        borderSide: BorderSide(
+                          color: isEInk
+                              ? EInkTokens.carbonInk
+                              : theme.colorScheme.primary,
+                          width: isConsole ? 2.5 : 3.0,
+                        ),
+                        borderRadius: (isEInk || isConsole)
+                            ? BorderRadius.zero
+                            : const BorderRadius.vertical(
+                                top: Radius.circular(3),
+                              ),
+                      ),
+                      labelColor: isEInk
+                          ? EInkTokens.carbonInk
+                          : theme.colorScheme.primary,
+                      unselectedLabelColor: isEInk
+                          ? EInkTokens.secondaryInk
+                          : theme.colorScheme.onSurfaceVariant,
+                      labelStyle: isEInk
+                          ? _getEInkTabLabelStyle()
+                          : (theme.textTheme.labelLarge ?? const TextStyle())
+                              .copyWith(fontWeight: FontWeight.w700),
+                      unselectedLabelStyle: isEInk
+                          ? _getEInkTabUnselectedLabelStyle()
+                          : (theme.textTheme.labelLarge ?? const TextStyle())
+                              .copyWith(fontWeight: FontWeight.w500),
+                      tabs: const [
+                        Tab(text: 'Text Options'),
+                        Tab(text: 'Page Layout'),
+                        Tab(text: 'Book Feel'),
+                      ],
+                    ),
                   ),
-                  borderRadius: isEInk
-                      ? BorderRadius.zero
-                      : const BorderRadius.vertical(top: Radius.circular(3)),
-                ),
-                labelColor: isEInk ? const Color(0xFF1A1A18) : null,
-                unselectedLabelColor: isEInk ? const Color(0xFF4A4945) : null,
-                labelStyle: isEInk ? _getEInkTabLabelStyle() : null,
-                unselectedLabelStyle:
-                    isEInk ? _getEInkTabUnselectedLabelStyle() : null,
-                tabs: const [
-                  Tab(text: 'Text Options'),
-                  Tab(text: 'Page Layout'),
-                  Tab(text: 'Book Feel'),
+                  const Expanded(
+                    child: TabBarView(
+                      children: [
+                        _TextSettingsTab(),
+                        _LayoutSettingsTab(),
+                        _BookFeelTab(),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
-            Expanded(
-              child: TabBarView(
-                children: const [
-                  _TextSettingsTab(),
-                  _LayoutSettingsTab(),
-                  _BookFeelTab(),
-                ],
-              ),
-            ),
-          ],
+          ),
         ),
       ),
-    ),
-  ),
-),
-);
+    );
   }
 }
 
@@ -478,8 +332,8 @@ class _TextSettingsTabState extends State<_TextSettingsTab>
     );
     final repo = _repo ?? context.read<ReaderThemeRepository>();
     final theme = Theme.of(context);
-    final currentTheme = context.watch<AppTheme?>();
-    final isEInk = currentTheme == AppTheme.eInk;
+    final ambiance = _resolveSheetAmbiance(context);
+    final isEInk = ambiance.isEInk;
 
     final displayFontSize = _draggingFontSize ?? textConfig.fontSize;
     final displayFontFamily = _pendingFontFamily ?? textConfig.fontFamily;
@@ -492,26 +346,17 @@ class _TextSettingsTabState extends State<_TextSettingsTab>
         const SizedBox(height: 8),
         Row(
           children: [
-            if (isEInk)
-              _KindleStepButton(
-                icon: Icons.remove,
-                onPressed: () {
-                  _fontSizeDebounceTimer?.cancel();
-                  final next = (displayFontSize - 2).clamp(12.0, 100.0);
-                  repo.setFontSize(next);
-                  setState(() => _draggingFontSize = null);
-                },
-              )
-            else
-              IconButton.filledTonal(
-                onPressed: () {
-                  _fontSizeDebounceTimer?.cancel();
-                  final next = (displayFontSize - 2).clamp(12.0, 100.0);
-                  repo.setFontSize(next);
-                  setState(() => _draggingFontSize = null);
-                },
-                icon: const Icon(Icons.remove),
-              ),
+            AmbianceStepButton(
+              icon: Icons.remove,
+              tooltip: 'Decrease font size',
+              onPressed: () {
+                _fontSizeDebounceTimer?.cancel();
+                final next = (displayFontSize - 2).clamp(12.0, 100.0);
+                repo.setFontSize(next);
+                setState(() => _draggingFontSize = null);
+              },
+            ),
+            const SizedBox(width: 6),
             Expanded(
               child: _buildSlider(
                 context: context,
@@ -535,26 +380,17 @@ class _TextSettingsTabState extends State<_TextSettingsTab>
                 },
               ),
             ),
-            if (isEInk)
-              _KindleStepButton(
-                icon: Icons.add,
-                onPressed: () {
-                  _fontSizeDebounceTimer?.cancel();
-                  final next = (displayFontSize + 2).clamp(12.0, 100.0);
-                  repo.setFontSize(next);
-                  setState(() => _draggingFontSize = null);
-                },
-              )
-            else
-              IconButton.filledTonal(
-                onPressed: () {
-                  _fontSizeDebounceTimer?.cancel();
-                  final next = (displayFontSize + 2).clamp(12.0, 100.0);
-                  repo.setFontSize(next);
-                  setState(() => _draggingFontSize = null);
-                },
-                icon: const Icon(Icons.add),
-              ),
+            const SizedBox(width: 6),
+            AmbianceStepButton(
+              icon: Icons.add,
+              tooltip: 'Increase font size',
+              onPressed: () {
+                _fontSizeDebounceTimer?.cancel();
+                final next = (displayFontSize + 2).clamp(12.0, 100.0);
+                repo.setFontSize(next);
+                setState(() => _draggingFontSize = null);
+              },
+            ),
           ],
         ),
 
@@ -575,10 +411,10 @@ class _TextSettingsTabState extends State<_TextSettingsTab>
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                     decoration: BoxDecoration(
-                      color: isSelected ? const Color(0xFF1A1A18) : const Color(0xFFEAE6DF),
+                      color: isSelected ? EInkTokens.carbonInk : EInkTokens.paperSurface,
                       borderRadius: BorderRadius.circular(2),
                       border: Border.all(
-                        color: const Color(0xFF1A1A18),
+                        color: EInkTokens.carbonInk,
                         width: isSelected ? 1.5 : 1,
                       ),
                     ),
@@ -587,35 +423,52 @@ class _TextSettingsTabState extends State<_TextSettingsTab>
                       style: (_getFontStyle(font) ?? const TextStyle()).copyWith(
                         fontSize: 13,
                         fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                        color: isSelected ? const Color(0xFFEAE6DF) : const Color(0xFF1A1A18),
+                        color: isSelected ? EInkTokens.paperSurface : EInkTokens.carbonInk,
                       ),
                     ),
                   ),
                 ),
               );
             }
-            return ChoiceChip(
-              label: Text(font, style: _getFontStyle(font)?.copyWith(
-                fontSize: 13,
-                fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-              )),
-              selected: isSelected,
-              backgroundColor: theme.colorScheme.surfaceContainerLow,
-              selectedColor: theme.colorScheme.primary.withValues(alpha: 0.15),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
-                side: BorderSide(
-                  color: isSelected ? theme.colorScheme.primary : theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
-                  width: 1,
+            final chipRadius = BorderRadius.circular(ambiance.radius.pill);
+            return Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: () => _onFontFamilyTapped(repo, font, displayFontFamily),
+                borderRadius: chipRadius,
+                child: AnimatedContainer(
+                  duration: ambiance.motion.effectiveDuration(
+                    context,
+                    ambiance.motion.microDuration,
+                  ),
+                  curve: ambiance.motion.enterCurve,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: isSelected
+                        ? theme.colorScheme.primary.withValues(alpha: 0.16)
+                        : ambiance.surface.secondarySurface,
+                    borderRadius: chipRadius,
+                    border: Border.all(
+                      color: isSelected
+                          ? ambiance.surface.activeBorderColor
+                          : ambiance.surface.borderColor,
+                      width: isSelected
+                          ? ambiance.surface.structuralBorderWidth
+                          : ambiance.surface.hairlineBorderWidth,
+                    ),
+                  ),
+                  child: Text(
+                    font,
+                    style: (_getFontStyle(font) ?? const TextStyle()).copyWith(
+                      fontSize: 13,
+                      fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                      color: isSelected
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.onSurface,
+                    ),
+                  ),
                 ),
               ),
-              showCheckmark: false,
-              labelStyle: TextStyle(
-                color: isSelected ? theme.colorScheme.primary : theme.colorScheme.onSurface,
-              ),
-              onSelected: (selected) {
-                if (selected) _onFontFamilyTapped(repo, font, displayFontFamily);
-              },
             );
           }).toList(),
         ),
@@ -841,8 +694,8 @@ class _LayoutSettingsTabState extends State<_LayoutSettingsTab>
     );
     final repo = _repo ?? context.read<ReaderThemeRepository>();
     final theme = Theme.of(context);
-    final currentTheme = context.watch<AppTheme?>();
-    final isEInk = currentTheme == AppTheme.eInk;
+    final ambiance = _resolveSheetAmbiance(context);
+    final isEInk = ambiance.isEInk;
 
     final safeLineHeight = ReaderThemeConfig.sanitizeLineHeight(layoutConfig.lineHeight);
     final displayLineHeight = _draggingLineHeight ?? safeLineHeight;
@@ -1007,8 +860,8 @@ class _BookFeelTabState extends State<_BookFeelTab>
     );
     final repo = context.read<ReaderThemeRepository>();
     final theme = Theme.of(context);
-    final currentTheme = context.watch<AppTheme?>();
-    final isEInk = currentTheme == AppTheme.eInk;
+    final ambiance = _resolveSheetAmbiance(context);
+    final isEInk = ambiance.isEInk;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 20, 16, 40),
@@ -1016,15 +869,14 @@ class _BookFeelTabState extends State<_BookFeelTab>
         // 1. Realistic Books Page Turn animation toggle
         _buildSectionHeader(theme, 'PAGE TURN ANIMATION', Icons.auto_stories, isEInk: isEInk),
         const SizedBox(height: 8),
-        Container(
-          decoration: BoxDecoration(
-            color: isEInk ? const Color(0xFFE0DCD3) : theme.colorScheme.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(isEInk ? 2 : 16),
-            border: Border.all(
-              color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
-              width: isEInk ? 1.5 : 1,
-            ),
-          ),
+        AmbianceSurfaceCard(
+          ambianceOverride: ambiance,
+          backgroundColor: isEInk
+              ? EInkTokens.paperSecondary
+              : ambiance.surface.secondarySurface,
+          borderColor:
+              isEInk ? EInkTokens.carbonInk : ambiance.surface.borderColor,
+          borderWidth: isEInk ? 1.5 : ambiance.surface.hairlineBorderWidth,
           child: _buildSwitchTile(
             context: context,
             theme: theme,
@@ -1032,7 +884,9 @@ class _BookFeelTabState extends State<_BookFeelTab>
             title: 'Realistic Books Page Turn',
             subtitle: 'Realistic 3D curl animation with dynamic paper lighting and shadows when swiping pages',
             value: feelConfig.pageFlip,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(isEInk ? 2 : 16)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(ambiance.radius.card),
+            ),
             onChanged: (val) => repo.setPageFlip(val),
           ),
         ),
@@ -1046,7 +900,7 @@ class _BookFeelTabState extends State<_BookFeelTab>
           'Choose an authentic book paper texture to make the entire screen look and feel like a real book.',
           style: TextStyle(
             fontSize: 12,
-            color: isEInk ? const Color(0xFF4A4945) : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.75),
+            color: isEInk ? EInkTokens.secondaryInk : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.75),
           ),
         ),
         const SizedBox(height: 12),
@@ -1065,15 +919,14 @@ class _BookFeelTabState extends State<_BookFeelTab>
         // 3. Physical Book Details & Depth
         _buildSectionHeader(theme, 'PHYSICAL BOOK DETAILS', Icons.menu_book, isEInk: isEInk),
         const SizedBox(height: 8),
-        Container(
-          decoration: BoxDecoration(
-            color: isEInk ? const Color(0xFFE0DCD3) : theme.colorScheme.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(isEInk ? 2 : 16),
-            border: Border.all(
-              color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
-              width: isEInk ? 1.5 : 1,
-            ),
-          ),
+        AmbianceSurfaceCard(
+          ambianceOverride: ambiance,
+          backgroundColor: isEInk
+              ? EInkTokens.paperSecondary
+              : ambiance.surface.secondarySurface,
+          borderColor:
+              isEInk ? EInkTokens.carbonInk : ambiance.surface.borderColor,
+          borderWidth: isEInk ? 1.5 : ambiance.surface.hairlineBorderWidth,
           child: _buildSwitchTile(
             context: context,
             theme: theme,
@@ -1081,7 +934,9 @@ class _BookFeelTabState extends State<_BookFeelTab>
             title: 'Book Spine & Page Edges',
             subtitle: 'Show realistic book binding gutter shadow and stacked paper leaf edges along the margins',
             value: feelConfig.showBookSpine,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(isEInk ? 2 : 16)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(ambiance.radius.card),
+            ),
             onChanged: (_) => repo.toggleBookSpine(),
           ),
         ),
@@ -1129,191 +984,89 @@ class _TextureCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final currentTheme = context.watch<AppTheme?>();
-    final isEInk = currentTheme == AppTheme.eInk;
+    final ambiance = _resolveSheetAmbiance(context);
+    final isEInk = ambiance.isEInk;
+    final bool sharpSwatch = isEInk || ambiance.appTheme == AppTheme.console;
 
-    if (isEInk) {
-      final Color swatchColor = texture.id == BookTextures.none
-          ? const Color(0xFFEAE6DF)
-          : texture.baseColor;
+    final Color swatchColor = texture.id == BookTextures.none
+        ? (isEInk ? EInkTokens.paperSurface : theme.scaffoldBackgroundColor)
+        : texture.baseColor;
 
-      return Card(
-        elevation: 0,
-        margin: const EdgeInsets.only(bottom: 8),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(2),
-          side: BorderSide(
-            color: isSelected ? const Color(0xFF1A1A18) : const Color(0xFF9E9A90),
-            width: isSelected ? 1.5 : 1,
-          ),
-        ),
-        color: isSelected ? const Color(0xFFD5D0C5) : const Color(0xFFE0DCD3),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(2),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Row(
-              children: [
-                // Sharp 2px-radius square ink stamp
-                Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    color: swatchColor,
-                    borderRadius: BorderRadius.circular(2),
-                    border: Border.all(
-                      color: const Color(0xFF1A1A18),
-                      width: 1,
-                    ),
-                  ),
-                  child: Center(
-                    child: Icon(
-                      Icons.menu_book,
-                      size: 18,
-                      color: texture.id == BookTextures.none
-                          ? const Color(0xFF1A1A18)
-                          : (texture.isDark ? Colors.white70 : const Color(0xFF1A1A18)),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 14),
-
-                // Title and description
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        texture.name,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
-                          color: const Color(0xFF1A1A18),
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        texture.subtitle,
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: Color(0xFF4A4945),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                if (isSelected)
-                  Container(
-                    width: 22,
-                    height: 22,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1A1A18),
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                    child: const Icon(
-                      Icons.check,
-                      color: Color(0xFFEAE6DF),
-                      size: 14,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Card(
-      elevation: 0,
-      margin: const EdgeInsets.only(bottom: 10),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(
-          color: isSelected
-              ? theme.colorScheme.primary
-              : theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
-          width: isSelected ? 2 : 1,
-        ),
-      ),
-      color: isSelected
-          ? theme.colorScheme.primary.withValues(alpha: 0.06)
-          : theme.colorScheme.surfaceContainerLow,
-      child: InkWell(
+    return Padding(
+      padding: EdgeInsets.only(bottom: isEInk ? 8 : 10),
+      child: AmbianceSurfaceCard(
+        ambianceOverride: ambiance,
+        isSelected: isSelected,
         onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
-            children: [
-              // Swatch circle showing the actual paper color
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
+        padding: EdgeInsets.symmetric(horizontal: 14, vertical: isEInk ? 10 : 12),
+        backgroundColor: isEInk
+            ? (isSelected ? const Color(0xFFD5D0C5) : EInkTokens.paperSecondary)
+            : null,
+        borderColor: isEInk
+            ? (isSelected ? EInkTokens.carbonInk : EInkTokens.hairlineInk)
+            : null,
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: swatchColor,
+                shape: sharpSwatch ? BoxShape.rectangle : BoxShape.circle,
+                borderRadius: sharpSwatch ? BorderRadius.circular(2) : null,
+                border: Border.all(
+                  color: isEInk
+                      ? EInkTokens.carbonInk
+                      : (isSelected
+                          ? theme.colorScheme.primary.withValues(alpha: 0.7)
+                          : ambiance.surface.borderColor),
+                  width: isEInk ? 1.0 : 1.5,
+                ),
+              ),
+              child: Center(
+                child: Icon(
+                  Icons.menu_book,
+                  size: 18,
                   color: texture.id == BookTextures.none
-                      ? theme.scaffoldBackgroundColor
-                      : texture.baseColor,
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: isSelected
-                        ? theme.colorScheme.primary.withValues(alpha: 0.6)
-                        : Colors.grey.withValues(alpha: 0.35),
-                    width: 1.5,
-                  ),
-                ),
-                child: Center(
-                  child: Icon(
-                    Icons.menu_book,
-                    size: 18,
-                    color: (texture.id == BookTextures.none
-                        ? theme.colorScheme.onSurface
-                        : texture.textColor).withValues(alpha: 0.65),
-                  ),
+                      ? (isEInk ? EInkTokens.carbonInk : theme.colorScheme.onSurface)
+                      : (isEInk
+                          ? (texture.isDark ? Colors.white70 : EInkTokens.carbonInk)
+                          : texture.textColor.withValues(alpha: 0.7)),
                 ),
               ),
-              const SizedBox(width: 14),
-
-              // Title and description
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      texture.name,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
-                      ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    texture.name,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
+                      color: isEInk ? EInkTokens.carbonInk : null,
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      texture.subtitle,
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
-                      ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    texture.subtitle,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: isEInk
+                          ? EInkTokens.secondaryInk
+                          : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.72),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-
-              if (isSelected)
-                Container(
-                  padding: const EdgeInsets.all(4),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.primary,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.check,
-                    color: Colors.white,
-                    size: 14,
-                  ),
-                ),
-            ],
-          ),
+            ),
+            if (isSelected)
+              AmbianceSelectionCheckbox(
+                isSelected: true,
+                ambianceOverride: ambiance,
+              ),
+          ],
         ),
       ),
     );
@@ -1341,55 +1094,50 @@ class _AlignButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final isSelected = value == groupValue;
     final theme = Theme.of(context);
-    final currentTheme = context.watch<AppTheme?>();
-    final isEInk = currentTheme == AppTheme.eInk;
+    final ambiance = _resolveSheetAmbiance(context);
+    final isEInk = ambiance.isEInk;
+    final radius = BorderRadius.circular(ambiance.radius.control);
 
-    if (isEInk) {
-      return Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: () => onChanged(value),
-          borderRadius: BorderRadius.circular(2),
-          child: Container(
-            width: 64,
-            height: 42,
-            decoration: BoxDecoration(
-              color: isSelected ? const Color(0xFF1A1A18) : const Color(0xFFEAE6DF),
-              borderRadius: BorderRadius.circular(2),
-              border: Border.all(
-                color: const Color(0xFF1A1A18),
-                width: 1,
-              ),
-            ),
-            child: Icon(
-              icon,
-              color: isSelected ? const Color(0xFFEAE6DF) : const Color(0xFF1A1A18),
-              size: 20,
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => onChanged(value),
+        borderRadius: radius,
+        child: AnimatedContainer(
+          duration: ambiance.motion.effectiveDuration(
+            context,
+            ambiance.motion.microDuration,
+          ),
+          curve: ambiance.motion.enterCurve,
+          width: 64,
+          height: 42,
+          decoration: BoxDecoration(
+            color: isEInk
+                ? (isSelected ? EInkTokens.carbonInk : EInkTokens.paperSurface)
+                : (isSelected
+                    ? theme.colorScheme.primary
+                    : ambiance.surface.secondarySurface),
+            borderRadius: radius,
+            border: Border.all(
+              color: isEInk
+                  ? EInkTokens.carbonInk
+                  : (isSelected
+                      ? ambiance.surface.activeBorderColor
+                      : ambiance.surface.borderColor),
+              width: isSelected
+                  ? ambiance.surface.structuralBorderWidth
+                  : ambiance.surface.hairlineBorderWidth,
             ),
           ),
-        ),
-      );
-    }
-
-    return InkWell(
-      onTap: () => onChanged(value),
-      borderRadius: BorderRadius.circular(12),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        width: 64,
-        height: 42,
-        decoration: BoxDecoration(
-          color: isSelected ? theme.colorScheme.primary : theme.colorScheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: isSelected ? Colors.transparent : theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
-            width: 1,
+          child: Icon(
+            icon,
+            color: isEInk
+                ? (isSelected ? EInkTokens.paperSurface : EInkTokens.carbonInk)
+                : (isSelected
+                    ? theme.colorScheme.onPrimary
+                    : theme.colorScheme.onSurface),
+            size: 20,
           ),
-        ),
-        child: Icon(
-          icon,
-          color: isSelected ? theme.colorScheme.onPrimary : theme.colorScheme.onSurface,
-          size: 20,
         ),
       ),
     );
@@ -1412,7 +1160,7 @@ Widget _buildSectionTitle(ThemeData theme, String title, String value, {bool isE
             style: TextStyle(
               fontWeight: FontWeight.bold,
               fontSize: 14,
-              color: isEInk ? const Color(0xFF1A1A18) : null,
+              color: isEInk ? EInkTokens.carbonInk : null,
             ),
           ),
         ),
@@ -1420,7 +1168,7 @@ Widget _buildSectionTitle(ThemeData theme, String title, String value, {bool isE
         Text(
           value,
           style: TextStyle(
-            color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary,
+            color: isEInk ? EInkTokens.carbonInk : theme.colorScheme.primary,
             fontWeight: FontWeight.w600,
             fontSize: 13,
           ),
@@ -1441,42 +1189,13 @@ Widget _buildSlider({
   required ValueChanged<double> onChanged,
   ValueChanged<double>? onChangeEnd,
 }) {
-  if (isEInk) {
-    return SliderTheme(
-      data: SliderTheme.of(context).copyWith(
-        trackHeight: 4,
-        trackShape: const _KindleSliderTrackShape(trackHeight: 4),
-        thumbShape: const _KindleSliderThumbShape(width: 14, height: 18),
-        overlayShape: SliderComponentShape.noOverlay,
-        activeTickMarkColor: Colors.transparent,
-        inactiveTickMarkColor: Colors.transparent,
-      ),
-      child: Slider(
-        value: value,
-        min: min,
-        max: max,
-        divisions: divisions,
-        onChanged: onChanged,
-        onChangeEnd: onChangeEnd,
-      ),
-    );
-  }
-
-  return SliderTheme(
-    data: SliderTheme.of(context).copyWith(
-      trackHeight: 4,
-      activeTrackColor: theme.colorScheme.primary,
-      inactiveTrackColor: theme.colorScheme.primary.withValues(alpha: 0.12),
-      thumbColor: theme.colorScheme.primary,
-    ),
-    child: Slider(
-      value: value,
-      min: min,
-      max: max,
-      divisions: divisions,
-      onChanged: onChanged,
-      onChangeEnd: onChangeEnd,
-    ),
+  return AmbianceSlider(
+    value: value,
+    min: min,
+    max: max,
+    divisions: divisions,
+    onChanged: onChanged,
+    onChangeEnd: onChangeEnd,
   );
 }
 
@@ -1490,43 +1209,42 @@ Widget _buildSwitchTile({
   required ValueChanged<bool>? onChanged,
   ShapeBorder? shape,
 }) {
-  if (isEInk) {
-    return Material(
-      type: MaterialType.transparency,
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-        title: Text(
-          title,
-          style: const TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            color: Color(0xFF1A1A18),
-          ),
-        ),
-        subtitle: subtitle != null
-            ? Text(
-                subtitle,
-                style: const TextStyle(fontSize: 11, color: Color(0xFF4A4945)),
-              )
-            : null,
-        trailing: KindleSwitch(
-          value: value,
-          onChanged: onChanged,
-        ),
-        onTap: onChanged != null ? () => onChanged(!value) : null,
-      ),
-    );
-  }
-
+  final ambiance = _resolveSheetAmbiance(context);
   return Material(
     type: MaterialType.transparency,
-    child: SwitchListTile(
-      shape: shape ?? RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      title: Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
-      subtitle: subtitle != null ? Text(subtitle, style: const TextStyle(fontSize: 11)) : null,
-      value: value,
-      activeThumbColor: theme.colorScheme.primary,
-      onChanged: onChanged,
+    child: ListTile(
+      shape: shape ??
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(ambiance.radius.control),
+          ),
+      contentPadding: EdgeInsets.symmetric(
+        horizontal: isEInk ? 4 : 12,
+        vertical: 2,
+      ),
+      title: Text(
+        title,
+        style: TextStyle(
+          fontSize: 14,
+          fontWeight: isEInk ? FontWeight.w600 : FontWeight.w500,
+          color: isEInk ? EInkTokens.carbonInk : null,
+        ),
+      ),
+      subtitle: subtitle != null
+          ? Text(
+              subtitle,
+              style: TextStyle(
+                fontSize: 11,
+                color: isEInk ? EInkTokens.secondaryInk : null,
+              ),
+            )
+          : null,
+      trailing: AmbianceSwitch(
+        value: value,
+        onChanged: onChanged,
+        ambianceOverride: ambiance,
+        semanticsLabel: title,
+      ),
+      onTap: onChanged != null ? () => onChanged(!value) : null,
     ),
   );
 }

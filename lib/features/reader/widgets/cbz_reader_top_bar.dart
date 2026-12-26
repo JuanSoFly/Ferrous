@@ -1,9 +1,9 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:provider/provider.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 import 'package:ferrous/features/reader/models/reader_host_context.dart';
-import 'package:ferrous/features/settings/app_themes.dart';
 import '../controllers/cbz_page_controller.dart';
 import '../controllers/reader_chrome_controller.dart';
 
@@ -25,21 +25,24 @@ class CbzReaderTopBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final currentTheme = context.watch<AppTheme?>();
-    final isEInk = currentTheme == AppTheme.eInk;
+    final ambiance = context.ambiance;
+    final isEInk = ambiance.isEInk;
     final hostData = ReaderHostContext.of(context);
     final isBubble = hostData.isBubble;
     final onMinimizeToBubble = hostData.isFullScreen ? hostData.onMinimizeToBubble : null;
     final onPromoteToFullApp = isBubble ? hostData.onPromoteToFullApp : null;
+    final Color barBg = isEInk
+        ? EInkTokens.paperSurface
+        : ambiance.preserveTrueBlackOled
+            ? Colors.black.withValues(alpha: 0.96)
+            : ambiance.surface.primarySurface.withValues(alpha: 0.95);
 
     return Positioned(
       top: 0,
       left: 0,
       right: 0,
       child: Material(
-        color: isEInk
-            ? const Color(0xFFEAE6DF)
-            : Theme.of(context).colorScheme.surface.withValues(alpha: 0.92),
+        color: barBg,
         elevation: 0,
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -132,12 +135,11 @@ class CbzReaderTopBar extends StatelessWidget {
                 ),
               ),
             ),
-            if (isEInk)
-              const Divider(
-                height: 1.5,
-                thickness: 1.5,
-                color: Color(0xFF1A1A18),
-              ),
+            Divider(
+              height: isEInk ? 1.5 : ambiance.surface.hairlineBorderWidth,
+              thickness: isEInk ? 1.5 : ambiance.surface.hairlineBorderWidth,
+              color: isEInk ? EInkTokens.carbonInk : ambiance.surface.dividerColor,
+            ),
           ],
         ),
       ),

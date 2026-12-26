@@ -30,6 +30,7 @@ import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -116,6 +117,8 @@ class BackupHandler(
     }
 
     private var pendingPickerResult: MethodChannel.Result? = null
+    private var pendingPickerActivityRef: WeakReference<Activity>? = null
+    private var pickerHostPaused: Boolean = false
     private var pendingSuggestedName: String = "ferrous-backup.ferrous"
 
     @Volatile
@@ -247,7 +250,45 @@ class BackupHandler(
         cancelFlag.set(true)
     }
 
-    fun clearPickerInFlightIfIdle() {
+    fun onHostActivityPaused(activity: Activity) {
+        if (pendingPickerResult != null && pendingPickerActivityRef?.get() === activity) {
+            pickerHostPaused = true
+        }
+    }
+
+    fun onHostActivityDestroyed(activity: Activity, isChangingConfigurations: Boolean) {
+        if (!isChangingConfigurations &&
+            pendingPickerResult != null &&
+            pendingPickerActivityRef?.get() === activity
+        ) {
+            val stale = pendingPickerResult
+            pendingPickerResult = null
+            pendingPickerActivityRef = null
+            pickerHostPaused = false
+            isPickerInFlight = false
+            stale?.success(null)
+        }
+    }
+
+    private fun cancelPendingPickerIfStale(resumedActivity: Activity? = null) {
+        val stale = pendingPickerResult ?: return
+        val launchingActivity = pendingPickerActivityRef?.get()
+        val hostGone =
+            launchingActivity == null || launchingActivity.isFinishing || launchingActivity.isDestroyed
+        val differentHostResumed = resumedActivity != null && launchingActivity !== resumedActivity
+        val sameHostResumedWithoutResult =
+            resumedActivity != null && launchingActivity === resumedActivity && pickerHostPaused
+        if (hostGone || differentHostResumed || sameHostResumedWithoutResult) {
+            pendingPickerResult = null
+            pendingPickerActivityRef = null
+            pickerHostPaused = false
+            isPickerInFlight = false
+            stale.success(null)
+        }
+    }
+
+    fun clearPickerInFlightIfIdle(resumedActivity: Activity? = null) {
+        cancelPendingPickerIfStale(resumedActivity)
         if (pendingPickerResult == null) {
             isPickerInFlight = false
         }
@@ -260,6 +301,7 @@ class BackupHandler(
     }
 
     private fun openSaveLocationPicker(suggestedName: String, result: MethodChannel.Result) {
+        cancelPendingPickerIfStale()
         if (pendingPickerResult != null) {
             result.error("PICKER_BUSY", "Another file picker is already active.", null)
             return
@@ -277,6 +319,8 @@ class BackupHandler(
         }
 
         pendingPickerResult = result
+        pendingPickerActivityRef = WeakReference(activity)
+        pickerHostPaused = false
         pendingSuggestedName = suggestedName
         isPickerInFlight = true
 
@@ -286,11 +330,14 @@ class BackupHandler(
         } catch (e: Exception) {
             isPickerInFlight = false
             pendingPickerResult = null
+            pendingPickerActivityRef = null
+            pickerHostPaused = false
             result.error("PICKER_ERROR", "Unable to launch save location picker: ${e.message}", null)
         }
     }
 
     private fun openBackupFilePicker(result: MethodChannel.Result) {
+        cancelPendingPickerIfStale()
         if (pendingPickerResult != null) {
             result.error("PICKER_BUSY", "Another file picker is already active.", null)
             return
@@ -307,6 +354,8 @@ class BackupHandler(
         }
 
         pendingPickerResult = result
+        pendingPickerActivityRef = WeakReference(activity)
+        pickerHostPaused = false
         isPickerInFlight = true
 
         try {
@@ -315,6 +364,8 @@ class BackupHandler(
         } catch (e: Exception) {
             isPickerInFlight = false
             pendingPickerResult = null
+            pendingPickerActivityRef = null
+            pickerHostPaused = false
             result.error("PICKER_ERROR", "Unable to launch backup picker: ${e.message}", null)
         }
     }
@@ -325,6 +376,8 @@ class BackupHandler(
         }
 
         isPickerInFlight = false
+        pickerHostPaused = false
+        pendingPickerActivityRef = null
         val result = pendingPickerResult
         val suggested = pendingSuggestedName
         pendingPickerResult = null

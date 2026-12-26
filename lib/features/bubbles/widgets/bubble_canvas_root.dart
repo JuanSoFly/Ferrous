@@ -6,6 +6,9 @@ import 'package:ferrous/core/constants/book_textures.dart';
 import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/core/services/reader_memory_governor.dart';
+import 'package:ferrous/core/theme/ambiance_texture_cache.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
 import 'package:ferrous/data/services/tts_coordinator.dart';
 import 'package:ferrous/features/bubbles/controllers/bubble_session_controller.dart';
@@ -14,7 +17,6 @@ import 'package:ferrous/features/bubbles/widgets/bubble_book_avatar.dart';
 import 'package:ferrous/features/bubbles/widgets/bubble_dismiss_target.dart';
 import 'package:ferrous/features/bubbles/widgets/bubble_head_strip.dart';
 import 'package:ferrous/features/bubbles/widgets/bubble_quick_picker_sheet.dart';
-import 'package:ferrous/features/library/widgets/kindle_book_action_sheet.dart';
 import 'package:ferrous/features/reader/controllers/reader_chrome_controller.dart';
 import 'package:ferrous/features/reader/models/reader_host_context.dart';
 import 'package:ferrous/features/reader/reader_screen.dart';
@@ -95,10 +97,13 @@ class _BubbleCanvasRootState extends State<BubbleCanvasRoot>
       ValueNotifier<_BubbleDragOverlayState?>(null);
 
   late final AnimationController _cardDragAnimController;
+  late CurvedAnimation _cardCurve;
   late final Animation<double> _cardScaleAnim;
   late final Animation<double> _cardOpacityAnim;
 
   late final AnimationController _returnAnimController;
+  Curve _returnCurve = Curves.easeOutCubic;
+  bool _cachedDisableMotion = false;
   BubbleBookSlot? _draggingSlot;
   Offset _dragOriginCenterLocal = Offset.zero;
   Offset _dragStartPointerLocal = Offset.zero;
@@ -117,13 +122,13 @@ class _BubbleCanvasRootState extends State<BubbleCanvasRoot>
       duration: const Duration(milliseconds: 160),
       reverseDuration: const Duration(milliseconds: 140),
     );
-    final cardCurve = CurvedAnimation(
+    _cardCurve = CurvedAnimation(
       parent: _cardDragAnimController,
       curve: Curves.easeOutCubic,
       reverseCurve: Curves.easeOutCubic,
     );
-    _cardScaleAnim = Tween<double>(begin: 1.0, end: 0.94).animate(cardCurve);
-    _cardOpacityAnim = Tween<double>(begin: 1.0, end: 0.65).animate(cardCurve);
+    _cardScaleAnim = Tween<double>(begin: 1.0, end: 0.94).animate(_cardCurve);
+    _cardOpacityAnim = Tween<double>(begin: 1.0, end: 0.65).animate(_cardCurve);
 
     _returnAnimController = AnimationController(
       vsync: this,
@@ -134,11 +139,37 @@ class _BubbleCanvasRootState extends State<BubbleCanvasRoot>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    AppTheme? currentTheme;
+    try {
+      currentTheme = Provider.of<AppTheme?>(context, listen: true);
+    } catch (_) {}
+    final ctxAmbiance = context.ambiance;
+    final ambiance =
+        (currentTheme != null && ctxAmbiance.appTheme != currentTheme)
+            ? AppAmbianceTheme.forTheme(currentTheme)
+            : ctxAmbiance;
+    final disableMotion = ambiance.motion.shouldDisableMotion(context);
+    _cachedDisableMotion = disableMotion;
+    _cardDragAnimController.duration =
+        disableMotion ? Duration.zero : ambiance.motion.microDuration;
+    _cardDragAnimController.reverseDuration =
+        disableMotion ? Duration.zero : ambiance.motion.exitDuration;
+    _cardCurve.curve = ambiance.motion.enterCurve;
+    _cardCurve.reverseCurve = ambiance.motion.exitCurve;
+    _returnAnimController.duration =
+        disableMotion ? Duration.zero : ambiance.motion.enterDuration;
+    _returnCurve = ambiance.motion.enterCurve;
+  }
+
+  @override
   void dispose() {
     _orientationDebounceTimer?.cancel();
     _returnAnimController.removeListener(_onReturnAnimationTick);
     _returnAnimController.removeStatusListener(_onReturnAnimationStatus);
     _returnAnimController.dispose();
+    _cardCurve.dispose();
     _cardDragAnimController.dispose();
     _activeHeadCenterXNotifier.dispose();
     _draggingBookIdNotifier.dispose();
@@ -146,13 +177,21 @@ class _BubbleCanvasRootState extends State<BubbleCanvasRoot>
     super.dispose();
   }
 
-  bool get _isEInkCurrent {
+  AppAmbianceTheme _resolveAmbiance(BuildContext context, {bool listen = true}) {
+    AppTheme? currentTheme;
     try {
-      return context.read<AppTheme?>() == AppTheme.eInk;
-    } catch (_) {
-      return false;
+      currentTheme = listen
+          ? context.watch<AppTheme?>()
+          : context.read<AppTheme?>();
+    } catch (_) {}
+    final ctxAmbiance = context.ambiance;
+    if (currentTheme != null && ctxAmbiance.appTheme != currentTheme) {
+      return AppAmbianceTheme.forTheme(currentTheme);
     }
+    return ctxAmbiance;
   }
+
+  bool get _shouldDisableMotion => _cachedDisableMotion;
 
   Size _rootCanvasSize() {
     final box = _rootStackKey.currentContext?.findRenderObject() as RenderBox?;
@@ -261,7 +300,7 @@ class _BubbleCanvasRootState extends State<BubbleCanvasRoot>
       isReturning: false,
     );
 
-    if (_isEInkCurrent) {
+    if (_shouldDisableMotion) {
       _cardDragAnimController.value = 1.0;
     } else {
       _cardDragAnimController.forward();
@@ -310,7 +349,7 @@ class _BubbleCanvasRootState extends State<BubbleCanvasRoot>
     final shouldDismiss = !cancelled && _isSnappedToDismiss;
     final lastCenter =
         _dragOverlayNotifier.value?.centerLocal ?? _dragOriginCenterLocal;
-    final isEInk = _isEInkCurrent;
+    final disableMotion = _shouldDisableMotion;
 
     if (shouldDismiss) {
       HapticFeedback.heavyImpact();
@@ -327,7 +366,7 @@ class _BubbleCanvasRootState extends State<BubbleCanvasRoot>
       return;
     }
 
-    if (isEInk) {
+    if (disableMotion) {
       _clearDragStateImmediately();
       return;
     }
@@ -342,7 +381,7 @@ class _BubbleCanvasRootState extends State<BubbleCanvasRoot>
   void _onReturnAnimationTick() {
     final slot = _draggingSlot;
     if (slot == null) return;
-    final t = Curves.easeOutCubic.transform(_returnAnimController.value);
+    final t = _returnCurve.transform(_returnAnimController.value);
     final currentCenter =
         Offset.lerp(_returnStartCenterLocal, _dragOriginCenterLocal, t)!;
     _dragOverlayNotifier.value = _BubbleDragOverlayState(
@@ -366,7 +405,7 @@ class _BubbleCanvasRootState extends State<BubbleCanvasRoot>
     _isSnappedToDismiss = false;
     _dragOverlayNotifier.value = null;
     _draggingBookIdNotifier.value = null;
-    if (_isEInkCurrent) {
+    if (_shouldDisableMotion) {
       _cardDragAnimController.value = 0.0;
     } else if (_cardDragAnimController.value > 0.0) {
       _cardDragAnimController.reverse();
@@ -436,8 +475,9 @@ class _BubbleCanvasRootState extends State<BubbleCanvasRoot>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final currentTheme = context.watch<AppTheme?>();
-    final isEInk = currentTheme == AppTheme.eInk;
+    final ambiance = _resolveAmbiance(context);
+    final isEInk = ambiance.isEInk;
+    final isConsole = ambiance.appTheme == AppTheme.console;
     final media = MediaQuery.of(context);
 
     final slots = context.select<BubbleSessionController, List<BubbleBookSlot>>(
@@ -466,12 +506,18 @@ class _BubbleCanvasRootState extends State<BubbleCanvasRoot>
         media.viewInsets.bottom > 0 &&
         visibleHeightAboveKeyboard < BubbleCanvasRoot.keyboardHideStripThreshold;
 
-    final BorderRadius cardRadius = isEInk
-        ? BorderRadius.circular(2)
-        : const BorderRadius.vertical(
-            top: Radius.circular(20),
-            bottom: Radius.circular(16),
-          );
+    final BorderRadius cardRadius = BorderRadius.vertical(
+      top: Radius.circular(ambiance.radius.sheet),
+      bottom: Radius.circular(ambiance.radius.card),
+    );
+    final Color cardBorderColor = isEInk
+        ? EInkTokens.carbonInk
+        : (isConsole
+            ? ambiance.surface.activeBorderColor
+            : ambiance.surface.borderColor);
+    final double cardBorderWidth = isEInk
+        ? 1.5
+        : ambiance.surface.structuralBorderWidth;
 
     // Nested MediaQuery viewInsets relative to the reading card's bottom edge.
     final double cardKeyboardInset = (media.viewInsets.bottom -
@@ -491,16 +537,18 @@ class _BubbleCanvasRootState extends State<BubbleCanvasRoot>
           key: _rootStackKey,
           fit: StackFit.expand,
           children: <Widget>[
-            // 1. Flat translucent scrim (ZERO BackdropFilter blur) or E-Ink halftone
+            // 1. Procedural GPU-tiled theme scrim (ZERO BackdropFilter blur)
             Positioned.fill(
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: _handleBackdropTap,
-                child: isEInk
-                    ? const RepaintBoundary(
-                        child: CustomPaint(painter: HalftoneScrimPainter()),
-                      )
-                    : const ColoredBox(color: Color(0x7A000000)),
+                child: AmbianceScrimOverlay(
+                  pattern: ambiance.scrim.pattern,
+                  baseColor: ambiance.scrim.baseColor,
+                  baseOpacity: ambiance.scrim.opacity,
+                  patternColor: ambiance.scrim.patternColor,
+                  patternOpacity: ambiance.scrim.patternOpacity,
+                ),
               ),
             ),
 
@@ -691,33 +739,59 @@ class _BubbleCanvasRootState extends State<BubbleCanvasRoot>
                                         ),
                                       );
 
-                                      if (isEInk) {
-                                        return DecoratedBox(
+                                      final bool paintCornerDecorator =
+                                          ambiance.surface.cornerDecorator ==
+                                                  AmbianceCornerDecorator
+                                                      .terminalBrackets ||
+                                              ambiance.surface.cornerDecorator ==
+                                                  AmbianceCornerDecorator
+                                                      .topFrostEdge;
+
+                                      return DecoratedBox(
+                                        decoration: BoxDecoration(
+                                          borderRadius: cardRadius,
+                                          boxShadow: ambiance.shadows.dialogShadow,
+                                        ),
+                                        child: DecoratedBox(
                                           position:
                                               DecorationPosition.foreground,
                                           decoration: BoxDecoration(
                                             borderRadius: cardRadius,
                                             border: Border.all(
-                                              color: EInkTokens.carbonInk,
-                                              width: 1.5,
+                                              color: cardBorderColor,
+                                              width: cardBorderWidth,
                                             ),
                                           ),
-                                          child: clippedCard,
-                                        );
-                                      }
-
-                                      return DecoratedBox(
-                                        decoration: BoxDecoration(
-                                          borderRadius: cardRadius,
-                                          boxShadow: const <BoxShadow>[
-                                            BoxShadow(
-                                              color: Color(0x4D000000),
-                                              blurRadius: 20,
-                                              offset: Offset(0, 8),
-                                            ),
-                                          ],
+                                          child: Stack(
+                                            fit: StackFit.expand,
+                                            children: [
+                                              clippedCard,
+                                              if (paintCornerDecorator)
+                                                IgnorePointer(
+                                                  child: CustomPaint(
+                                                    painter:
+                                                        AmbianceCornerDecoratorPainter(
+                                                      decorator: ambiance
+                                                          .surface
+                                                          .cornerDecorator,
+                                                      accentColor: ambiance
+                                                          .surface
+                                                          .activeBorderColor,
+                                                      secondaryColor: ambiance
+                                                              .surface
+                                                              .topSpecularHighlightColor ??
+                                                          ambiance
+                                                              .surface
+                                                              .borderColor,
+                                                      radius:
+                                                          ambiance.radius.sheet,
+                                                      bracketLength: 12.0,
+                                                    ),
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
                                         ),
-                                        child: clippedCard,
                                       );
                                     },
                                   ),
@@ -765,17 +839,19 @@ class _BubbleCanvasRootState extends State<BubbleCanvasRoot>
 
                 final isTtsOwner = slot.bookId == ttsOwnerBookId;
                 final isActive = slot.bookId == activeBookId;
+                final isConsole = ambiance.appTheme == AppTheme.console;
                 final Color ringColor = isEInk
                     ? EInkTokens.carbonInk
                     : (isActive
                         ? theme.colorScheme.primary
-                        : Colors.white.withValues(alpha: 0.85));
+                        : ambiance.surface.borderColor.withValues(alpha: 0.85));
 
                 final Widget prebuiltDraggedHead = _DraggedBubbleHeadVisual(
                   slot: slot,
                   ringColor: ringColor,
                   isTtsOwner: isTtsOwner,
                   isEInk: isEInk,
+                  isConsole: isConsole,
                 );
 
                 const double halfSize = BubbleHeadStrip.headDiameter / 2.0;
@@ -953,6 +1029,7 @@ class _BubblePointerCaretBandState extends State<_BubblePointerCaretBand>
   double _slideFromX = 0.0;
   double _slideToX = 0.0;
   bool _pendingBookSwitchSlide = false;
+  bool _disableMotion = false;
 
   @override
   void initState() {
@@ -967,15 +1044,24 @@ class _BubblePointerCaretBandState extends State<_BubblePointerCaretBand>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _disableMotion =
+        widget.isEInk || MediaQuery.disableAnimationsOf(context);
+  }
+
+  @override
   void didUpdateWidget(covariant _BubblePointerCaretBand oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _disableMotion =
+        widget.isEInk || MediaQuery.disableAnimationsOf(context);
     if (oldWidget.activeHeadCenterXNotifier !=
         widget.activeHeadCenterXNotifier) {
       oldWidget.activeHeadCenterXNotifier.removeListener(_onTargetXChanged);
       widget.activeHeadCenterXNotifier.addListener(_onTargetXChanged);
     }
     if (oldWidget.activeBookId != widget.activeBookId) {
-      _pendingBookSwitchSlide = !widget.isEInk && _displayedX != null;
+      _pendingBookSwitchSlide = !_disableMotion && _displayedX != null;
     }
   }
 
@@ -998,7 +1084,7 @@ class _BubblePointerCaretBandState extends State<_BubblePointerCaretBand>
       return;
     }
 
-    if (_pendingBookSwitchSlide && _displayedX != null && !widget.isEInk) {
+    if (_pendingBookSwitchSlide && _displayedX != null && !_disableMotion) {
       _pendingBookSwitchSlide = false;
       _slideFromX = _displayedX!;
       _slideToX = target;
@@ -1110,12 +1196,14 @@ class _DraggedBubbleHeadVisual extends StatelessWidget {
   final Color ringColor;
   final bool isTtsOwner;
   final bool isEInk;
+  final bool isConsole;
 
   const _DraggedBubbleHeadVisual({
     required this.slot,
     required this.ringColor,
     required this.isTtsOwner,
     required this.isEInk,
+    this.isConsole = false,
   });
 
   @override
@@ -1130,9 +1218,10 @@ class _DraggedBubbleHeadVisual extends StatelessWidget {
         children: <Widget>[
           DecoratedBox(
             decoration: BoxDecoration(
-              shape: BoxShape.circle,
+              shape: isConsole ? BoxShape.rectangle : BoxShape.circle,
+              borderRadius: isConsole ? BorderRadius.circular(4) : null,
               border: Border.all(color: ringColor, width: ringWidth),
-              boxShadow: isEInk
+              boxShadow: (isEInk || isConsole)
                   ? null
                   : const <BoxShadow>[
                       BoxShadow(
@@ -1149,6 +1238,7 @@ class _DraggedBubbleHeadVisual extends StatelessWidget {
                 coverPath: slot.coverPath,
                 size: BubbleHeadStrip.headDiameter - (ringWidth * 2),
                 isEInkOverride: isEInk,
+                borderRadius: isConsole ? BorderRadius.circular(2) : null,
               ),
             ),
           ),

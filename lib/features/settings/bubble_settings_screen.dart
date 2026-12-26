@@ -4,6 +4,9 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/constants/app_constants.dart';
 import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/data/services/bubble_platform_service.dart';
 import 'package:ferrous/features/bubbles/controllers/bubble_session_controller.dart';
 import 'package:ferrous/features/bubbles/controllers/bubble_settings_controller.dart';
@@ -187,8 +190,9 @@ class _BubbleSettingsScreenState extends State<BubbleSettingsScreen>
       appBar: AppBar(
         title: const Text('Floating Reading Bubbles'),
       ),
-      body: SafeArea(
-        child: ListView(
+      body: AmbianceViewportBackdrop(
+        child: SafeArea(
+          child: ListView(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
           children: [
             _buildIntroBanner(theme, isEInk: isEInk),
@@ -370,6 +374,7 @@ class _BubbleSettingsScreenState extends State<BubbleSettingsScreen>
             const SizedBox(height: 24),
           ],
         ),
+      ),
       ),
     );
   }
@@ -698,32 +703,14 @@ class _BubbleSettingsScreenState extends State<BubbleSettingsScreen>
     required List<Widget> children,
     required bool isEInk,
   }) {
-    if (isEInk) {
-      return Container(
-        decoration: BoxDecoration(
-          color: EInkTokens.paperSecondary,
-          borderRadius: BorderRadius.circular(2),
-          border: Border.all(color: EInkTokens.carbonInk, width: 1),
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(2),
-          child: Column(children: children),
-        ),
-      );
-    }
-
-    final borderColor = theme.brightness == Brightness.dark
-        ? Colors.white.withValues(alpha: 0.06)
-        : Colors.black.withValues(alpha: 0.04);
-
-    return Card(
-      elevation: 0,
-      margin: EdgeInsets.zero,
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        side: BorderSide(color: borderColor, width: 1),
-      ),
+    final ambiance = isEInk ? AppAmbianceTheme.eInk : context.ambiance;
+    return AmbianceSurfaceCard(
+      backgroundColor: isEInk
+          ? EInkTokens.paperSecondary
+          : ambiance.surface.primarySurface,
+      borderColor: isEInk ? EInkTokens.carbonInk : ambiance.surface.borderColor,
+      borderWidth: isEInk ? 1.0 : ambiance.surface.hairlineBorderWidth,
+      ambianceOverride: ambiance,
       child: Column(children: children),
     );
   }
@@ -813,28 +800,10 @@ class _BubbleSettingsScreenState extends State<BubbleSettingsScreen>
           fontSize: 12,
         ),
       ),
-      trailing: Switch(
+      trailing: AmbianceSwitch(
         value: value,
         onChanged: enabled ? onChanged : null,
-        trackColor: isEInk
-            ? WidgetStateProperty.resolveWith((states) {
-                if (states.contains(WidgetState.selected)) {
-                  return EInkTokens.carbonInk;
-                }
-                return EInkTokens.paperSurface;
-              })
-            : null,
-        thumbColor: isEInk
-            ? WidgetStateProperty.resolveWith((states) {
-                if (states.contains(WidgetState.selected)) {
-                  return EInkTokens.paperSurface;
-                }
-                return EInkTokens.carbonInk;
-              })
-            : null,
-        trackOutlineColor: isEInk
-            ? const WidgetStatePropertyAll(EInkTokens.carbonInk)
-            : null,
+        semanticsLabel: title,
       ),
       onTap: enabled ? () => onChanged(!value) : null,
     );

@@ -68,6 +68,10 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
         private const val EXTRA_ACCENT_COLOR = "extra_accent_color"
         private const val EXTRA_AUTO_TUCK = "extra_auto_tuck"
         private const val EXTRA_START_EXPANDED = "extra_start_expanded"
+        private const val EXTRA_THEME_NAME = "extra_theme_name"
+        private const val EXTRA_SURFACE_COLOR = "extra_surface_color"
+        private const val EXTRA_BORDER_COLOR = "extra_border_color"
+        private const val EXTRA_CORNER_STYLE = "extra_corner_style"
 
         private const val EXPAND_CALLBACK_TIMEOUT_MS = 250L
         private const val DISMISS_SHUTDOWN_FALLBACK_MS = 1_200L
@@ -96,6 +100,10 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
                 putExtra(EXTRA_ACCENT_COLOR, state.accentColor)
                 putExtra(EXTRA_AUTO_TUCK, state.autoTuckEnabled)
                 putExtra(EXTRA_START_EXPANDED, startExpanded)
+                state.themeName?.let { putExtra(EXTRA_THEME_NAME, it) }
+                state.surfaceColor?.let { putExtra(EXTRA_SURFACE_COLOR, it) }
+                state.borderColor?.let { putExtra(EXTRA_BORDER_COLOR, it) }
+                state.cornerStyle?.let { putExtra(EXTRA_CORNER_STYLE, it) }
             }
             ContextCompat.startForegroundService(appContext, intent)
         }
@@ -205,6 +213,18 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
                 isEInk = intent.getBooleanExtra(EXTRA_IS_EINK, headState.isEInk),
                 accentColor = intent.getIntExtra(EXTRA_ACCENT_COLOR, headState.accentColor),
                 autoTuckEnabled = intent.getBooleanExtra(EXTRA_AUTO_TUCK, headState.autoTuckEnabled),
+                themeName = intent.getStringExtra(EXTRA_THEME_NAME) ?: headState.themeName,
+                surfaceColor = if (intent.hasExtra(EXTRA_SURFACE_COLOR)) {
+                    intent.getIntExtra(EXTRA_SURFACE_COLOR, 0)
+                } else {
+                    headState.surfaceColor
+                },
+                borderColor = if (intent.hasExtra(EXTRA_BORDER_COLOR)) {
+                    intent.getIntExtra(EXTRA_BORDER_COLOR, 0)
+                } else {
+                    headState.borderColor
+                },
+                cornerStyle = intent.getStringExtra(EXTRA_CORNER_STYLE) ?: headState.cornerStyle,
             )
             if (headState.isTtsPlaying && ttsNotificationTitle.isEmpty()) {
                 ttsForegroundActive = true
@@ -409,7 +429,14 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
 
     override fun onDragStarted() {
         if (isShuttingDown) return
-        dismissView?.updateState(headState.count, headState.isEInk)
+        dismissView?.updateState(
+            bookCount = headState.count,
+            isEInk = headState.isEInk,
+            themeName = headState.themeName,
+            surfaceColor = headState.surfaceColor,
+            borderColor = headState.borderColor,
+            cornerStyle = headState.cornerStyle,
+        )
         dismissView?.show()
     }
 
@@ -680,7 +707,14 @@ class BubbleOverlayService : Service(), BubbleHeadView.Listener {
 
     private fun applyHeadStateToViews() {
         headView?.updateState(headState)
-        dismissView?.updateState(headState.count, headState.isEInk)
+        dismissView?.updateState(
+            bookCount = headState.count,
+            isEInk = headState.isEInk,
+            themeName = headState.themeName,
+            surfaceColor = headState.surfaceColor,
+            borderColor = headState.borderColor,
+            cornerStyle = headState.cornerStyle,
+        )
     }
 
     private fun detachOverlayViews() {

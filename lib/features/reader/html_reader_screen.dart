@@ -43,13 +43,18 @@ import 'package:ferrous/features/reader/search_highlight_extension.dart';
 import 'package:ferrous/features/reader/tts_highlight_extension.dart';
 import 'package:ferrous/features/reader/tts_controls_sheet.dart';
 import 'package:ferrous/features/reader/widgets/reader_find_bar.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 import 'package:ferrous/core/utils/reader_font_helper.dart';
 import 'package:ferrous/core/constants/book_textures.dart';
 import 'package:ferrous/features/reader/widgets/book_background_texture.dart';
 import 'package:ferrous/features/reader/widgets/book_cover_page.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:ferrous/core/services/app_cache_service.dart';
 import 'package:ferrous/core/services/diagnostic_logger.dart';
+import 'package:ferrous/core/utils/local_file_uri_resolver.dart';
 import 'package:ferrous/features/reader/widgets/reader_error_view.dart';
 
 /// Represents a Table of Contents entry extracted from an HTML document.
@@ -155,6 +160,10 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
   String? _error;
   final ScrollController _scrollController = ScrollController();
   ResolvedBookFile? _resolvedFile;
+  Directory? _docxMediaDir;
+  String? _docxMediaKey;
+  bool _isExtractingMedia = false;
+  bool _pendingCleanupAfterExtraction = false;
   String _plainText = '';
   List<SentenceSpan> _sentenceSpans = const [];
   List<HtmlTocEntry> _tocEntries = const [];
@@ -185,7 +194,7 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
   HtmlReaderConfig get config;
 
   /// Override to load content from the format-specific API.
-  Future<String> loadContent(String path);
+  Future<String> loadContent(String path, {String? mediaDir});
 
   @override
   void initState() {
@@ -438,8 +447,32 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
       final resolver = BookFileResolver();
       final resolved = await resolver.resolve(widget.book);
       _resolvedFile = resolved;
-      BookFileResolver.retainMedia('docx_${resolved.path}');
-      final rawHtml = await loadContent(resolved.path);
+      if (!mounted) {
+        _cleanupTempFile();
+        return;
+      }
+      final mediaDir = await AppCacheService.getDocxMediaDir(widget.book.id);
+      if (!mounted) {
+        _cleanupTempFile();
+        return;
+      }
+      _docxMediaDir = mediaDir;
+      _docxMediaKey = AppCacheService.docxMediaKey(widget.book.id);
+      if (mediaDir != null) {
+        BookFileResolver.retainMedia(_docxMediaKey!, dir: mediaDir);
+      }
+      _isExtractingMedia = true;
+      final String rawHtml;
+      try {
+        rawHtml = await loadContent(resolved.path, mediaDir: mediaDir?.path);
+      } finally {
+        _isExtractingMedia = false;
+        if (!mounted || _pendingCleanupAfterExtraction) {
+          _pendingCleanupAfterExtraction = false;
+          _cleanupTempFile();
+        }
+      }
+      if (!mounted) return;
 
       // Single background isolate pass: parse DOM once -> TOC -> indent/hyphenation -> DomChunker.splitDocument -> plainText -> sentences
       final processed = await compute(
@@ -470,7 +503,10 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
       });
     } catch (e, stack) {
       DiagnosticLogger.instance.logError(widget.book.format.toUpperCase(), e, stack);
-      if (!mounted) return;
+      if (!mounted) {
+        _cleanupTempFile();
+        return;
+      }
       setState(() {
         _error = e.toString();
         _isLoading = false;
@@ -549,16 +585,26 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
   }
 
   void _cleanupTempFile() {
+    if (_isExtractingMedia) {
+      _pendingCleanupAfterExtraction = true;
+      return;
+    }
     final resolved = _resolvedFile;
-    if (resolved == null) return;
+    final mediaDir = _docxMediaDir;
+    final mediaKey = _docxMediaKey;
     _resolvedFile = null;
+    _docxMediaDir = null;
+    _docxMediaKey = null;
     try {
-      unawaited(BookFileResolver().release(resolved));
-      final mediaDir = Directory('${resolved.path}_media');
-      unawaited(BookFileResolver.releaseMedia(
-        key: 'docx_${resolved.path}',
-        dir: mediaDir,
-      ));
+      if (resolved != null) {
+        unawaited(BookFileResolver().release(resolved));
+      }
+      if (mediaDir != null && mediaKey != null) {
+        unawaited(BookFileResolver.releaseMedia(
+          key: mediaKey,
+          dir: mediaDir,
+        ));
+      }
     } catch (_) {
       // Ignore cleanup failures
     }
@@ -655,19 +701,13 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
 
   void _showSettingsSheet() {
     _selectionController.clearSelection();
-    AppTheme? currentTheme;
-    try {
-      currentTheme = context.read<AppTheme?>();
-    } catch (_) {}
-    final isEInk = currentTheme == AppTheme.eInk;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      showModalBottomSheet(
+      showAmbianceModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,
-        backgroundColor: Colors.transparent,
-        barrierColor: isEInk ? Colors.transparent : null,
+        wrapInFrame: false,
         builder: (context) => const ReaderSettingsSheet(),
       );
     });
@@ -763,10 +803,10 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
     _selectionController.clearSelection();
     if (_tocEntries.isEmpty) return;
 
-    showModalBottomSheet(
+    showAmbianceModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.transparent,
+      wrapInFrame: false,
       builder: (sheetContext) {
         return DraggableScrollableSheet(
           initialChildSize: 0.6,
@@ -775,54 +815,58 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
           expand: false,
           builder: (context, sheetScrollController) {
             final theme = Theme.of(context);
-            AppTheme? currentTheme;
-            try {
-              currentTheme = context.watch<AppTheme?>();
-            } catch (_) {}
-            final isEInk = currentTheme == AppTheme.eInk;
+            final ambiance = context.ambiance;
+            final isEInk = ambiance.isEInk;
+            final isConsole = ambiance.appTheme == AppTheme.console;
 
-            return Container(
-              decoration: BoxDecoration(
-                color: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.surface,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(isEInk ? 2 : 16)),
-                border: isEInk ? const Border(top: BorderSide(color: Color(0xFF1A1A18), width: 1.5)) : null,
-              ),
+            return AmbianceSheetFrame(
+              showDragHandle: !isEInk,
               child: Column(
                 children: [
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
                     child: Row(
                       children: [
-                        Icon(Icons.list, size: 24, color: isEInk ? const Color(0xFF1A1A18) : null),
+                        Icon(
+                          Icons.list,
+                          size: 22,
+                          color: isEInk ? EInkTokens.carbonInk : theme.colorScheme.primary,
+                        ),
                         const SizedBox(width: 8),
                         Text(
-                          'Table of Contents',
+                          isConsole ? '// TABLE OF CONTENTS' : 'Table of Contents',
                           style: isEInk
                               ? GoogleFonts.robotoSlab(
                                   fontWeight: FontWeight.bold,
                                   fontSize: 18,
-                                  color: const Color(0xFF1A1A18),
+                                  color: EInkTokens.carbonInk,
                                 )
-                              : theme.textTheme.titleLarge,
+                              : theme.textTheme.titleLarge?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
                         ),
                         const Spacer(),
                         IconButton(
-                          icon: Icon(Icons.close, color: isEInk ? const Color(0xFF1A1A18) : null),
+                          icon: Icon(Icons.close, color: isEInk ? EInkTokens.carbonInk : null),
                           tooltip: 'Close',
                           onPressed: () => Navigator.pop(sheetContext),
                         ),
                       ],
                     ),
                   ),
-                  Divider(height: 1, thickness: 1, color: isEInk ? const Color(0xFFC2BEB4) : null),
+                  Divider(
+                    height: 1,
+                    thickness: isEInk ? 1.5 : ambiance.surface.hairlineBorderWidth,
+                    color: isEInk ? EInkTokens.carbonInk : ambiance.surface.dividerColor,
+                  ),
                   Expanded(
                     child: ListView.separated(
                       controller: sheetScrollController,
                       itemCount: _tocEntries.length,
                       separatorBuilder: (context, index) => Divider(
                         height: 1,
-                        thickness: 1,
-                        color: isEInk ? const Color(0xFFC2BEB4) : theme.dividerColor.withValues(alpha: 0.3),
+                        thickness: ambiance.surface.hairlineBorderWidth,
+                        color: isEInk ? const Color(0xFFC2BEB4) : ambiance.surface.dividerColor,
                       ),
                       itemBuilder: (context, index) {
                         final entry = _tocEntries[index];
@@ -878,7 +922,7 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
   }
 
   Future<void> _showAnnotationDialog(String selectedText) async {
-    final result = await showDialog<Map<String, dynamic>>(
+    final result = await showAmbianceDialog<Map<String, dynamic>>(
       context: context,
       builder: (context) => AnnotationDialog(selectedText: selectedText),
     );
@@ -1250,7 +1294,11 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
               try {
                 currentTheme = context.watch<AppTheme?>();
               } catch (_) {}
-              final isEInk = currentTheme == AppTheme.eInk;
+              final contextAmbiance = context.ambiance;
+              final ambiance = (currentTheme != null && contextAmbiance.appTheme != currentTheme)
+                  ? AppAmbianceTheme.forTheme(currentTheme)
+                  : contextAmbiance;
+              final isEInk = ambiance.isEInk;
               final textureInfo = BookTextures.getById(themeConfig.paperTexture);
               final effectiveTextColor = isEInk
                   ? const Color(0xFF1A1A18)
@@ -1310,20 +1358,13 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                         provider = null;
                       }
                     }
-                  } else if (src.startsWith('file://')) {
-                    try {
-                      final uri = Uri.parse(src);
-                      final file = File(uri.toFilePath());
-                      if (file.existsSync()) {
-                        provider = FileImage(file);
-                      } else {
-                        final fallback = File(src.substring(7));
-                        if (fallback.existsSync()) {
-                          provider = FileImage(fallback);
-                        }
-                      }
-                    } catch (_) {
-                      provider = null;
+                  } else if (src.startsWith('file://') && _docxMediaDir != null) {
+                    final file = LocalFileUriResolver.resolveExistingFile(
+                      src,
+                      allowedRootDir: _docxMediaDir,
+                    );
+                    if (file != null) {
+                      provider = FileImage(file);
                     }
                   }
 
@@ -1368,6 +1409,7 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                   highlightStyle: themeRepo.highlightStyle,
                   primaryColor: Theme.of(context).colorScheme.primary,
                   isEInk: isEInk,
+                  ambiance: ambiance,
                 );
               }
 
@@ -1379,15 +1421,19 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                   final colorVal =
                       int.tryParse(ctx.attributes['data-color'] ?? '') ??
                           0xFFFFF176;
-                  final resolvedVal = isEInk
-                      ? AnnotationColorPalette.resolveEInkColor(colorVal)
-                      : AnnotationColorPalette.resolveStandardColor(colorVal);
+                  final resolvedVal = AnnotationColorPalette.resolveColorForTheme(
+                    ambiance.appTheme,
+                    colorVal,
+                  );
                   final color = Color(resolvedVal);
+                  final fillAlpha = AnnotationColorPalette.highlightFillAlphaFor(
+                    ambiance.appTheme,
+                  );
                   final style =
                       ctx.style?.generateTextStyle() ?? const TextStyle();
                   final highlightStyle = style.copyWith(
                     backgroundColor:
-                        isEInk ? color : color.withValues(alpha: 0.35),
+                        isEInk ? color : color.withValues(alpha: fillAlpha),
                     color: isEInk
                         ? AnnotationColorPalette.eInkForegroundFor(resolvedVal)
                         : null,
@@ -1436,12 +1482,14 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                 isPaged: false,
                 primaryColor: primaryColor,
                 isEInk: isEInk,
+                ambiance: ambiance,
               );
               final fullViewSearchExtension = SearchHighlightExtension.build(
                 searchController: _searchController,
                 isPaged: true,
                 primaryColor: primaryColor,
                 isEInk: isEInk,
+                ambiance: ambiance,
               );
 
               final extensions = [
@@ -1825,26 +1873,26 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
   }
 
   Widget _buildTopBar() {
-    AppTheme? currentTheme;
-    try {
-      currentTheme = context.watch<AppTheme?>();
-    } catch (_) {}
-    final isEInk = currentTheme == AppTheme.eInk;
+    final ambiance = context.ambiance;
+    final isEInk = ambiance.isEInk;
     final hostData = _hostData;
     final isBubble = hostData.isBubble;
     final onMinimizeToBubble =
         hostData.isFullScreen ? hostData.onMinimizeToBubble : null;
     final onPromoteToFullApp = isBubble ? hostData.onPromoteToFullApp : null;
     const compactConstraints = BoxConstraints(minWidth: 36, minHeight: 42);
+    final Color barBg = isEInk
+        ? EInkTokens.paperSurface
+        : ambiance.preserveTrueBlackOled
+            ? Colors.black.withValues(alpha: 0.96)
+            : ambiance.surface.primarySurface.withValues(alpha: 0.96);
 
     return Positioned(
       top: 0,
       left: 0,
       right: 0,
       child: Material(
-        color: isEInk
-            ? const Color(0xFFEAE6DF)
-            : Theme.of(context).colorScheme.surface.withValues(alpha: 0.92),
+        color: barBg,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1963,12 +2011,11 @@ abstract class HtmlReaderScreenState<T extends HtmlReaderScreen> extends State<T
                 ),
               ),
             ),
-            if (isEInk)
-              const Divider(
-                height: 1.5,
-                thickness: 1.5,
-                color: Color(0xFF1A1A18),
-              ),
+            Divider(
+              height: isEInk ? 1.5 : ambiance.surface.hairlineBorderWidth,
+              thickness: isEInk ? 1.5 : ambiance.surface.hairlineBorderWidth,
+              color: isEInk ? EInkTokens.carbonInk : ambiance.surface.dividerColor,
+            ),
           ],
         ),
       ),

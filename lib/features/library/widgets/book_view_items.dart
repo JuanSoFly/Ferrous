@@ -3,6 +3,9 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/constants/app_constants.dart';
 import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/core/models/library_location.dart';
@@ -12,7 +15,6 @@ import 'package:ferrous/features/bubbles/controllers/bubble_settings_controller.
 import 'package:ferrous/features/bubbles/widgets/bubble_action_helper.dart';
 import 'package:ferrous/features/library/library_state.dart';
 import 'package:ferrous/features/library/widgets/book_cover.dart';
-import 'package:ferrous/features/library/widgets/kindle_book_action_sheet.dart';
 import 'package:ferrous/features/reader/reader_screen.dart';
 import 'package:ferrous/features/reader/split_reader_screen.dart';
 
@@ -71,156 +73,28 @@ class BookItemActionHandler {
 
   static void showBookOptionsMenu(BuildContext context, Book book, LibraryController controller) {
     HapticFeedback.lightImpact();
-    final currentTheme = context.read<AppTheme>();
-    final isEInk = currentTheme == AppTheme.eInk;
     bool bubbleModeEnabled = false;
     try {
       bubbleModeEnabled = context.read<BubbleSettingsController>().bubbleModeEnabled;
     } catch (_) {}
 
-    if (isEInk) {
-      showGeneralDialog<void>(
-        context: context,
-        barrierDismissible: true,
-        barrierLabel: 'Dismiss',
-        barrierColor: Colors.transparent,
-        transitionDuration: Duration.zero,
-        pageBuilder: (ctx, anim1, anim2) {
-          return Stack(
-            children: [
-              // Subtle monochrome halftone dot pattern overlay
-              Positioned.fill(
-                child: GestureDetector(
-                  onTap: () => Navigator.pop(ctx),
-                  child: const RepaintBoundary(
-                    child: CustomPaint(
-                      painter: HalftoneScrimPainter(),
-                    ),
-                  ),
-                ),
-              ),
-              // Sharp Kindle Dialog Box
-              Material(
-                color: Colors.transparent,
-                child: KindleBookActionSheet(
-                  book: book,
-                  onOpenInBubble: bubbleModeEnabled
-                      ? () {
-                          Navigator.pop(ctx);
-                          BubbleActionHelper.openFromLibrary(context, book);
-                        }
-                      : null,
-                  onSplitView: () {
-                    Navigator.pop(ctx);
-                    controller.setSplitPendingBook(book);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Tap another book to open in split view')),
-                    );
-                  },
-                  onAddToCollection: () {
-                    Navigator.pop(ctx);
-                    showAddToCollectionDialog(context, bookIds: [book.id]);
-                  },
-                  onDeleteBook: () {
-                    Navigator.pop(ctx);
-                    _confirmDeleteBook(context, book, controller);
-                  },
-                  onCancel: () => Navigator.pop(ctx),
-                ),
-              ),
-            ],
-          );
-        },
-      );
-      return;
-    }
-
-    final theme = Theme.of(context);
-    showModalBottomSheet<void>(
+    showAmbianceBookActionSheet(
       context: context,
-      backgroundColor: theme.colorScheme.surface,
-      elevation: 4,
-      showDragHandle: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
-      ),
-      builder: (BuildContext ctx) {
-        return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      book.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    if (book.author.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        book.author,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const Divider(height: 1),
-              if (bubbleModeEnabled)
-                ListTile(
-                  leading: const Icon(Icons.picture_in_picture_alt_outlined),
-                  title: const Text('Open in Bubble'),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    BubbleActionHelper.openFromLibrary(context, book);
-                  },
-                ),
-              ListTile(
-                leading: const Icon(Icons.vertical_split_outlined),
-                title: const Text('Open in Split View'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  controller.setSplitPendingBook(book);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Tap another book to open in split view')),
-                  );
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.bookmark_add_outlined),
-                title: const Text('Add to Collection'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  showAddToCollectionDialog(context, bookIds: [book.id]);
-                },
-              ),
-              ListTile(
-                leading: Icon(Icons.delete_outline, color: theme.colorScheme.error),
-                title: Text(
-                  'Delete Book',
-                  style: TextStyle(color: theme.colorScheme.error),
-                ),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _confirmDeleteBook(context, book, controller);
-                },
-              ),
-              const SizedBox(height: 8),
-            ],
-          ),
+      book: book,
+      onOpenInBubble: bubbleModeEnabled
+          ? () => BubbleActionHelper.openFromLibrary(context, book)
+          : null,
+      onSplitView: () {
+        controller.setSplitPendingBook(book);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Tap another book to open in split view')),
         );
+      },
+      onAddToCollection: () {
+        showAddToCollectionDialog(context, bookIds: [book.id]);
+      },
+      onDeleteBook: () {
+        _confirmDeleteBook(context, book, controller);
       },
     );
   }
@@ -275,52 +149,19 @@ bool _resolveIsEInk(BuildContext context, bool? override) {
 }
 
 Widget _buildFormatBadge(BuildContext context, String format, {required bool isEInk}) {
-  final theme = Theme.of(context);
-  return Container(
-    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-    decoration: BoxDecoration(
-      color: isEInk ? Colors.transparent : theme.colorScheme.primary.withValues(alpha: 0.12),
-      borderRadius: BorderRadius.circular(isEInk ? 2 : 4),
-      border: isEInk ? Border.all(color: const Color(0xFF1A1A18), width: 1.0) : null,
-    ),
-    child: Text(
-      format.toUpperCase(),
-      style: TextStyle(
-        fontSize: 9,
-        fontWeight: FontWeight.bold,
-        letterSpacing: 0.5,
-        color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary,
-      ),
-    ),
+  return AmbianceBadge(
+    label: format.toUpperCase(),
+    isHighlighted: true,
+    compact: true,
+    ambianceOverride: isEInk ? AppAmbianceTheme.eInk : null,
   );
 }
 
 Widget _buildCoverProgressBar(BuildContext context, double progress, {required bool isEInk, double height = 4.0}) {
-  final theme = Theme.of(context);
-  return Container(
+  return AmbianceProgressBar(
+    progress: progress,
     height: height,
-    width: double.infinity,
-    decoration: BoxDecoration(
-      color: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.primary.withValues(alpha: 0.2),
-      border: isEInk ? const Border(top: BorderSide(color: Color(0xFF1A1A18), width: 1.0)) : null,
-    ),
-    child: Align(
-      alignment: Alignment.centerLeft,
-      child: FractionallySizedBox(
-        widthFactor: progress.clamp(0.0, 1.0),
-        child: Container(
-          decoration: BoxDecoration(
-            color: isEInk ? const Color(0xFF1A1A18) : null,
-            borderRadius: isEInk ? BorderRadius.zero : const BorderRadius.horizontal(right: Radius.circular(2)),
-            gradient: isEInk
-                ? null
-                : LinearGradient(
-                    colors: [theme.colorScheme.primary, theme.colorScheme.secondary],
-                  ),
-          ),
-        ),
-      ),
-    ),
+    ambianceOverride: isEInk ? AppAmbianceTheme.eInk : null,
   );
 }
 
@@ -338,18 +179,17 @@ class BookExtraLargeCard extends StatelessWidget {
     final controller = context.read<LibraryController>();
     final theme = Theme.of(context);
     final effectiveEInk = _resolveIsEInk(context, isEInk);
+    final ambiance = effectiveEInk ? AppAmbianceTheme.eInk : context.ambiance;
 
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      color: effectiveEInk ? const Color(0xFFE0DCD3) : null,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(effectiveEInk ? 2 : AppRadius.lg),
-        side: effectiveEInk ? const BorderSide(color: Color(0xFF9E9A90), width: 1.0) : BorderSide.none,
-      ),
-      child: InkWell(
-        onTap: () => BookItemActionHandler.handleTap(context, book, controller),
-        onLongPress: () => BookItemActionHandler.handleLongPress(context, book, controller),
-        child: Column(
+    return AmbianceSurfaceCard(
+      onTap: () => BookItemActionHandler.handleTap(context, book, controller),
+      onLongPress: () => BookItemActionHandler.handleLongPress(context, book, controller),
+      dimensionRadius: AppRadius.lg,
+      backgroundColor: effectiveEInk
+          ? EInkTokens.paperSecondary
+          : ambiance.surface.primarySurface,
+      ambianceOverride: ambiance,
+      child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(
@@ -461,7 +301,6 @@ class BookExtraLargeCard extends StatelessWidget {
             ),
           ],
         ),
-      ),
     );
   }
 }
@@ -480,18 +319,17 @@ class BookLargeCard extends StatelessWidget {
     final controller = context.read<LibraryController>();
     final theme = Theme.of(context);
     final effectiveEInk = _resolveIsEInk(context, isEInk);
+    final ambiance = effectiveEInk ? AppAmbianceTheme.eInk : context.ambiance;
 
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      color: effectiveEInk ? const Color(0xFFE0DCD3) : null,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(effectiveEInk ? 2 : 16),
-        side: effectiveEInk ? const BorderSide(color: Color(0xFF9E9A90), width: 1.0) : BorderSide.none,
-      ),
-      child: InkWell(
-        onTap: () => BookItemActionHandler.handleTap(context, book, controller),
-        onLongPress: () => BookItemActionHandler.handleLongPress(context, book, controller),
-        child: Column(
+    return AmbianceSurfaceCard(
+      onTap: () => BookItemActionHandler.handleTap(context, book, controller),
+      onLongPress: () => BookItemActionHandler.handleLongPress(context, book, controller),
+      dimensionRadius: 16.0,
+      backgroundColor: effectiveEInk
+          ? EInkTokens.paperSecondary
+          : ambiance.surface.primarySurface,
+      ambianceOverride: ambiance,
+      child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(
@@ -586,7 +424,6 @@ class BookLargeCard extends StatelessWidget {
             ),
           ],
         ),
-      ),
     );
   }
 }
@@ -605,18 +442,17 @@ class BookMediumCard extends StatelessWidget {
     final controller = context.read<LibraryController>();
     final theme = Theme.of(context);
     final effectiveEInk = _resolveIsEInk(context, isEInk);
+    final ambiance = effectiveEInk ? AppAmbianceTheme.eInk : context.ambiance;
 
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      color: effectiveEInk ? const Color(0xFFE0DCD3) : null,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(effectiveEInk ? 2 : AppRadius.md),
-        side: effectiveEInk ? const BorderSide(color: Color(0xFF9E9A90), width: 1.0) : BorderSide.none,
-      ),
-      child: InkWell(
-        onTap: () => BookItemActionHandler.handleTap(context, book, controller),
-        onLongPress: () => BookItemActionHandler.handleLongPress(context, book, controller),
-        child: Column(
+    return AmbianceSurfaceCard(
+      onTap: () => BookItemActionHandler.handleTap(context, book, controller),
+      onLongPress: () => BookItemActionHandler.handleLongPress(context, book, controller),
+      dimensionRadius: AppRadius.md,
+      backgroundColor: effectiveEInk
+          ? EInkTokens.paperSecondary
+          : ambiance.surface.primarySurface,
+      ambianceOverride: ambiance,
+      child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(
@@ -692,7 +528,6 @@ class BookMediumCard extends StatelessWidget {
             ),
           ],
         ),
-      ),
     );
   }
 }
@@ -711,18 +546,18 @@ class BookSmallCard extends StatelessWidget {
     final controller = context.read<LibraryController>();
     final theme = Theme.of(context);
     final effectiveEInk = _resolveIsEInk(context, isEInk);
+    final ambiance = effectiveEInk ? AppAmbianceTheme.eInk : context.ambiance;
 
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      color: effectiveEInk ? const Color(0xFFE0DCD3) : null,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(effectiveEInk ? 2 : AppRadius.sm),
-        side: effectiveEInk ? const BorderSide(color: Color(0xFF9E9A90), width: 1.0) : BorderSide.none,
-      ),
-      child: InkWell(
-        onTap: () => BookItemActionHandler.handleTap(context, book, controller),
-        onLongPress: () => BookItemActionHandler.handleLongPress(context, book, controller),
-        child: Column(
+    return AmbianceSurfaceCard(
+      onTap: () => BookItemActionHandler.handleTap(context, book, controller),
+      onLongPress: () => BookItemActionHandler.handleLongPress(context, book, controller),
+      dimensionRadius: AppRadius.sm,
+      showCornerDecorator: false,
+      backgroundColor: effectiveEInk
+          ? EInkTokens.paperSecondary
+          : ambiance.surface.primarySurface,
+      ambianceOverride: ambiance,
+      child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(
@@ -763,7 +598,6 @@ class BookSmallCard extends StatelessWidget {
             ),
           ],
         ),
-      ),
     );
   }
 }
@@ -782,24 +616,20 @@ class BookListItem extends StatelessWidget {
     final controller = context.read<LibraryController>();
     final theme = Theme.of(context);
     final effectiveEInk = _resolveIsEInk(context, isEInk);
+    final ambiance = effectiveEInk ? AppAmbianceTheme.eInk : context.ambiance;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: effectiveEInk ? const Color(0xFFE0DCD3) : theme.colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(effectiveEInk ? 2 : AppRadius.md),
-        border: Border.all(
-          color: effectiveEInk ? const Color(0xFF9E9A90) : theme.colorScheme.outlineVariant.withValues(alpha: 0.15),
-          width: 1.0,
-        ),
-      ),
+    return AmbianceSurfaceCard(
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-      child: InkWell(
-        onTap: () => BookItemActionHandler.handleTap(context, book, controller),
-        onLongPress: () => BookItemActionHandler.handleLongPress(context, book, controller),
-        borderRadius: BorderRadius.circular(effectiveEInk ? 2 : AppRadius.md),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          child: Row(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      dimensionRadius: AppRadius.md,
+      showCornerDecorator: false,
+      backgroundColor: effectiveEInk
+          ? EInkTokens.paperSecondary
+          : ambiance.surface.primarySurface,
+      ambianceOverride: ambiance,
+      onTap: () => BookItemActionHandler.handleTap(context, book, controller),
+      onLongPress: () => BookItemActionHandler.handleLongPress(context, book, controller),
+      child: Row(
             children: [
               effectiveEInk
                   ? BookCover(
@@ -873,8 +703,6 @@ class BookListItem extends StatelessWidget {
               ),
             ],
           ),
-        ),
-      ),
     );
   }
 }
@@ -1013,34 +841,13 @@ class BookDetailsItem extends StatelessWidget {
           child: Row(
             children: [
               if (isSelectionMode) ...[
-                Container(
+                KeyedSubtree(
                   key: ValueKey('details_select_checkbox_${book.id}'),
-                  width: 18,
-                  height: 18,
-                  decoration: BoxDecoration(
-                    color: effectiveEInk
-                        ? (isSelected ? EInkTokens.carbonInk : EInkTokens.paperSurface)
-                        : (isSelected ? theme.colorScheme.primary : Colors.transparent),
-                    shape: effectiveEInk ? BoxShape.rectangle : BoxShape.circle,
-                    borderRadius: effectiveEInk ? BorderRadius.circular(2) : null,
-                    border: Border.all(
-                      color: effectiveEInk
-                          ? EInkTokens.carbonInk
-                          : (isSelected
-                              ? theme.colorScheme.primary
-                              : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.65)),
-                      width: 1.5,
-                    ),
+                  child: AmbianceSelectionCheckbox(
+                    isSelected: isSelected,
+                    isMini: true,
+                    ambianceOverride: effectiveEInk ? AppAmbianceTheme.eInk : null,
                   ),
-                  child: isSelected
-                      ? Icon(
-                          Icons.check,
-                          size: 12,
-                          color: effectiveEInk
-                              ? EInkTokens.paperSurface
-                              : theme.colorScheme.onPrimary,
-                        )
-                      : null,
                 ),
                 const SizedBox(width: 8),
               ],
@@ -1348,14 +1155,10 @@ class BookContentItem extends StatelessWidget {
                     const SizedBox(height: 4),
                     SizedBox(
                       width: 68,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(effectiveEInk ? 0 : 2),
-                        child: LinearProgressIndicator(
-                          value: book.progress.clamp(0.0, 1.0),
-                          minHeight: 3,
-                          backgroundColor: effectiveEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.primary.withValues(alpha: 0.15),
-                          valueColor: AlwaysStoppedAnimation(effectiveEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary),
-                        ),
+                      child: AmbianceProgressBar(
+                        progress: book.progress.clamp(0.0, 1.0),
+                        height: 3.5,
+                        ambianceOverride: effectiveEInk ? AppAmbianceTheme.eInk : null,
                       ),
                     ),
                   ],

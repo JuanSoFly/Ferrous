@@ -1,11 +1,13 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/models/library_location.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/data/repositories/library_location_repository.dart';
 import 'package:ferrous/data/services/saf_service.dart';
-import 'package:ferrous/features/reader/widgets/kindle_popup_menu.dart';
-import 'package:ferrous/features/settings/app_themes.dart';
 import 'package:ferrous/features/settings/library_locations/widgets/add_location_dialog.dart';
 import 'package:ferrous/features/settings/library_locations/widgets/location_books_sheet.dart';
 import 'package:ferrous/features/settings/library_locations/widgets/location_card.dart';
@@ -18,8 +20,8 @@ class LibraryLocationsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final currentTheme = context.watch<AppTheme>();
-    final isEInk = currentTheme == AppTheme.eInk;
+    final ambiance = context.ambiance;
+    final isEInk = ambiance.isEInk;
     final repo = context.watch<LibraryLocationRepository>();
 
     return Scaffold(
@@ -49,11 +51,10 @@ class LibraryLocationsScreen extends StatelessWidget {
             ),
           // More Options
           PopupMenuButton<String>(
-            icon: Icon(Icons.more_vert_rounded, color: isEInk ? const Color(0xFF1A1A18) : null),
-            shape: isEInk
-                ? const KindlePopupShape()
-                : RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            color: isEInk ? const Color(0xFFEAE6DF) : null,
+            icon: Icon(Icons.more_vert_rounded, color: isEInk ? EInkTokens.carbonInk : null),
+            shape: AmbiancePopupShape.fromAmbiance(ambiance),
+            color: ambiance.surface.primarySurface,
+            surfaceTintColor: Colors.transparent,
             elevation: isEInk ? 0 : 4,
             onSelected: (val) {
               if (val == 'cleanup') {
@@ -62,49 +63,27 @@ class LibraryLocationsScreen extends StatelessWidget {
                 _showSupportedFormatsDialog(context);
               }
             },
-            itemBuilder: (context) => isEInk
-                ? [
-                    const PopupMenuItem(
-                      value: 'cleanup',
-                      padding: EdgeInsets.zero,
-                      height: 42,
-                      child: KindlePopupItem(
-                        icon: Icons.cleaning_services_outlined,
-                        label: 'Clean Up Stale Locations',
-                      ),
-                    ),
-                    const PopupMenuItem(
-                      value: 'formats',
-                      padding: EdgeInsets.zero,
-                      height: 42,
-                      child: KindlePopupItem(
-                        icon: Icons.description_outlined,
-                        label: 'Supported Formats',
-                      ),
-                    ),
-                  ]
-                : [
-                    const PopupMenuItem(
-                      value: 'cleanup',
-                      child: Row(
-                        children: [
-                          Icon(Icons.cleaning_services_outlined, size: 18),
-                          SizedBox(width: 12),
-                          Text('Clean Up Stale Locations'),
-                        ],
-                      ),
-                    ),
-                    const PopupMenuItem(
-                      value: 'formats',
-                      child: Row(
-                        children: [
-                          Icon(Icons.description_outlined, size: 18),
-                          SizedBox(width: 12),
-                          Text('Supported Formats'),
-                        ],
-                      ),
-                    ),
-                  ],
+            itemBuilder: (context) => const <PopupMenuEntry<String>>[
+              PopupMenuItem<String>(
+                value: 'cleanup',
+                padding: EdgeInsets.zero,
+                height: 42,
+                child: AmbiancePopupItem(
+                  icon: Icons.cleaning_services_outlined,
+                  label: 'Clean Up Stale Locations',
+                ),
+              ),
+              AmbiancePopupDivider(),
+              PopupMenuItem<String>(
+                value: 'formats',
+                padding: EdgeInsets.zero,
+                height: 42,
+                child: AmbiancePopupItem(
+                  icon: Icons.description_outlined,
+                  label: 'Supported Formats',
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -161,42 +140,44 @@ class LibraryLocationsScreen extends StatelessWidget {
               ),
               onPressed: () => _handleAddLocation(context, repo),
             ),
-      body: RefreshIndicator(
-        onRefresh: () => repo.refreshLocations(),
-        child: ListView(
-          padding: EdgeInsets.fromLTRB(16, 12, 16, isEInk ? 120 : 96),
-          children: [
-            // Summary Header Card
-            _buildSummaryHeader(context, theme, repo, isEInk: isEInk),
-            const SizedBox(height: 20),
-            // Section Header
-            _buildSectionHeader(theme, 'CONFIGURED FOLDERS', count: repo.locations.length, isEInk: isEInk),
-            const SizedBox(height: 10),
-            // Locations List or Empty State
-            if (repo.isLoading && repo.locations.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 48),
-                child: Center(child: CircularProgressIndicator()),
-              )
-            else if (repo.locations.isEmpty)
-              _buildEmptyState(context, theme, repo, isEInk: isEInk)
-            else
-              ...repo.locations.map(
-                (loc) => LocationCard(
-                  key: ValueKey(loc.id),
-                  location: loc,
-                  onTap: () => _openDetails(context, repo, loc),
-                  onRescan: () => _handleRescanSingle(context, repo, loc),
-                  onViewBooks: () => _openBooks(context, repo, loc),
-                  onDetails: () => _openDetails(context, repo, loc),
-                  onModeChanged: (newMode) => _handleModeChange(context, repo, loc, newMode),
-                  onRemove: () => _handleRemoveLocation(context, repo, loc),
+      body: AmbianceViewportBackdrop(
+        child: RefreshIndicator(
+          onRefresh: () => repo.refreshLocations(),
+          child: ListView(
+            padding: EdgeInsets.fromLTRB(16, 12, 16, isEInk ? 120 : 96),
+            children: [
+              // Summary Header Card
+              _buildSummaryHeader(context, theme, repo, isEInk: isEInk),
+              const SizedBox(height: 20),
+              // Section Header
+              _buildSectionHeader(theme, 'CONFIGURED FOLDERS', count: repo.locations.length, isEInk: isEInk),
+              const SizedBox(height: 10),
+              // Locations List or Empty State
+              if (repo.isLoading && repo.locations.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 48),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else if (repo.locations.isEmpty)
+                _buildEmptyState(context, theme, repo, isEInk: isEInk)
+              else
+                ...repo.locations.map(
+                  (loc) => LocationCard(
+                    key: ValueKey(loc.id),
+                    location: loc,
+                    onTap: () => _openDetails(context, repo, loc),
+                    onRescan: () => _handleRescanSingle(context, repo, loc),
+                    onViewBooks: () => _openBooks(context, repo, loc),
+                    onDetails: () => _openDetails(context, repo, loc),
+                    onModeChanged: (newMode) => _handleModeChange(context, repo, loc, newMode),
+                    onRemove: () => _handleRemoveLocation(context, repo, loc),
+                  ),
                 ),
-              ),
-            const SizedBox(height: 24),
-            // Storage Modes & Help Card
-            _buildHelpCard(context, theme, isEInk: isEInk),
-          ],
+              const SizedBox(height: 24),
+              // Storage Modes & Help Card
+              _buildHelpCard(context, theme, isEInk: isEInk),
+            ],
+          ),
         ),
       ),
     );
@@ -839,10 +820,9 @@ class LibraryLocationsScreen extends StatelessWidget {
 
   void _showSupportedFormatsDialog(BuildContext context) {
     final theme = Theme.of(context);
-    showDialog(
+    showAmbianceDialog<void>(
       context: context,
-      builder: (context) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      builder: (dialogCtx) => AmbianceDialogFrame(
         title: const Text('Supported eBook Formats'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -865,9 +845,11 @@ class LibraryLocationsScreen extends StatelessWidget {
           ],
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Close'),
+          AmbianceActionButton(
+            label: 'Close',
+            isPrimary: true,
+            compact: true,
+            onPressed: () => Navigator.of(dialogCtx).pop(),
           ),
         ],
       ),

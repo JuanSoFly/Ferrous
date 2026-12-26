@@ -23,8 +23,8 @@ pdfium-render = { version = "0.8.37", features = ["thread_safe", "sync"] }
 # DOCX parsing
 docx-rs = "0.4"
 
-# Image processing (for PDF to PNG conversion, CBZ WebP support, and robust JPEG decoding)
-image = { version = "0.25.9", default-features = false, features = ["png", "jpeg", "webp"] }
+# Image processing (for PDF to PNG conversion, CBZ WebP/GIF support, and robust JPEG decoding)
+image = { version = "0.25.9", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 jpeg-decoder = "0.3"
 
 # Archive extraction (for EPUB/CBZ covers and CBR/RAR archives)

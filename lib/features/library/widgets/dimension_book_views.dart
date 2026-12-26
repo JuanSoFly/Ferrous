@@ -4,6 +4,9 @@ import 'package:provider/provider.dart';
 import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/core/models/app_dimension.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/features/library/library_state.dart';
 import 'package:ferrous/features/library/widgets/book_cover.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
@@ -29,38 +32,10 @@ Widget _buildInlineSelectionCheck(
   required bool isEInk,
   required bool isMonospace,
 }) {
-  final theme = Theme.of(context);
-  if (isEInk) {
-    return Container(
-      width: 18,
-      height: 18,
-      decoration: BoxDecoration(
-        color: isSelected ? EInkTokens.carbonInk : EInkTokens.paperSurface,
-        borderRadius: BorderRadius.circular(2),
-        border: Border.all(color: EInkTokens.carbonInk, width: 1.5),
-      ),
-      child: isSelected
-          ? const Icon(Icons.check, size: 12, color: EInkTokens.paperSurface)
-          : null,
-    );
-  }
-
-  return Container(
-    width: 18,
-    height: 18,
-    decoration: BoxDecoration(
-      color: isSelected ? theme.colorScheme.primary : Colors.transparent,
-      shape: isMonospace ? BoxShape.rectangle : BoxShape.circle,
-      border: Border.all(
-        color: isSelected
-            ? theme.colorScheme.primary
-            : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.65),
-        width: 1.5,
-      ),
-    ),
-    child: isSelected
-        ? Icon(Icons.check, size: 12, color: theme.colorScheme.onPrimary)
-        : null,
+  return AmbianceSelectionCheckbox(
+    isSelected: isSelected,
+    isMini: true,
+    ambianceOverride: isEInk ? AppAmbianceTheme.eInk : null,
   );
 }
 
@@ -329,34 +304,28 @@ class _BentoHeroCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final primary = theme.colorScheme.primary;
+    final ambiance = isEInk ? AppAmbianceTheme.eInk : context.ambiance;
+    final primary = isEInk ? EInkTokens.carbonInk : theme.colorScheme.primary;
+    final double cardRadius = ambiance.radius.resolveWithDimension(24.0);
 
-    return InkWell(
+    return AmbianceSurfaceCard(
       onTap: onTap,
       onLongPress: onLongPress,
-      borderRadius: BorderRadius.circular(24),
-      child: Container(
-        constraints: const BoxConstraints(minHeight: 190),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(24),
-          gradient: LinearGradient(
-            colors: [
-              primary.withValues(alpha: 0.18),
-              theme.colorScheme.surfaceContainerHigh,
-            ],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-          border: Border.all(
-            color: primary.withValues(alpha: 0.28),
-            width: 1.2,
-          ),
-        ),
-        padding: const EdgeInsets.all(14),
+      dimensionRadius: 24.0,
+      showShadow: !isEInk,
+      backgroundColor: ambiance.preserveTrueBlackOled
+          ? Colors.black
+          : ambiance.surface.primarySurface,
+      borderColor: ambiance.surface.activeBorderColor.withValues(alpha: 0.45),
+      borderWidth: ambiance.surface.structuralBorderWidth,
+      ambianceOverride: ambiance,
+      padding: const EdgeInsets.all(14),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 162),
         child: Row(
           children: [
             ClipRRect(
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular((cardRadius - 6).clamp(2.0, 16.0)),
               child: BookCover(
                 book: book,
                 width: 110,
@@ -379,21 +348,11 @@ class _BentoHeroCard extends StatelessWidget {
                       children: [
                         Row(
                           children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: primary.withValues(alpha: 0.18),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Text(
-                                'CURRENT READ',
-                                style: TextStyle(
-                                  color: primary,
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.bold,
-                                  letterSpacing: 0.8,
-                                ),
-                              ),
+                            AmbianceBadge(
+                              label: 'CURRENT READ',
+                              isHighlighted: true,
+                              compact: true,
+                              ambianceOverride: ambiance,
                             ),
                             const Spacer(),
                             if (onMorePressed != null)
@@ -405,7 +364,7 @@ class _BentoHeroCard extends StatelessWidget {
                                   child: Icon(
                                     Icons.more_vert,
                                     size: 18,
-                                    color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.75),
+                                    color: theme.colorScheme.onSurface.withValues(alpha: 0.72),
                                   ),
                                 ),
                               ),
@@ -428,7 +387,7 @@ class _BentoHeroCard extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
+                            color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
                             fontSize: 12,
                           ),
                         ),
@@ -440,65 +399,60 @@ class _BentoHeroCard extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          "${(book.progress * 100).toInt()}% completed",
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: primary,
-                            fontWeight: FontWeight.w600,
-                            fontSize: 11,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: primary,
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Icon(Icons.play_arrow_rounded, color: theme.colorScheme.onPrimary, size: 14),
-                            const SizedBox(width: 2),
-                            Text(
-                              'Resume',
-                              style: TextStyle(
-                                color: theme.colorScheme.onPrimary,
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
+                            Flexible(
+                              child: Text(
+                                "${(book.progress * 100).toInt()}% completed",
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: primary,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: primary,
+                                borderRadius: BorderRadius.circular(ambiance.radius.pill),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.play_arrow_rounded, color: theme.colorScheme.onPrimary, size: 14),
+                                  const SizedBox(width: 2),
+                                  Text(
+                                    'Resume',
+                                    style: TextStyle(
+                                      color: theme.colorScheme.onPrimary,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ],
                         ),
-                      ),
-                    ],
-                  ),
-                          const SizedBox(height: 6),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(2),
-                            child: LinearProgressIndicator(
-                              value: book.progress.clamp(0.0, 1.0),
-                              minHeight: 4,
-                              backgroundColor: primary.withValues(alpha: 0.15),
-                              valueColor: AlwaysStoppedAnimation<Color>(primary),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
+                        const SizedBox(height: 6),
+                        AmbianceProgressBar(
+                          progress: book.progress.clamp(0.0, 1.0),
+                          ambianceOverride: ambiance,
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
-      );
+      ),
+    );
   }
 }
 
@@ -525,118 +479,97 @@ class _BentoGridCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final primary = theme.colorScheme.primary;
+    final ambiance = isEInk ? AppAmbianceTheme.eInk : context.ambiance;
 
-    return InkWell(
+    return AmbianceSurfaceCard(
       onTap: onTap,
       onLongPress: onLongPress,
-      borderRadius: BorderRadius.circular(20),
-      child: Container(
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainer,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: isPending ? primary : theme.colorScheme.outlineVariant.withValues(alpha: 0.25),
-            width: isPending ? 2.0 : 1.0,
-          ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  BookCover(
-                    book: book,
-                    width: double.infinity,
-                    isEInk: isEInk,
-                  ),
-                  if (book.progress > 0)
-                    Positioned(
-                      bottom: 0,
-                      left: 0,
-                      right: 0,
-                      child: LinearProgressIndicator(
-                        value: book.progress.clamp(0.0, 1.0),
-                        minHeight: 3,
-                        backgroundColor: Colors.transparent,
-                        valueColor: AlwaysStoppedAnimation<Color>(primary),
-                      ),
-                    ),
+      dimensionRadius: 20.0,
+      isSelected: isPending,
+      ambianceOverride: ambiance,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                BookCover(
+                  book: book,
+                  width: double.infinity,
+                  isEInk: isEInk,
+                ),
+                if (book.progress > 0)
                   Positioned(
-                    top: 8,
-                    left: 8,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.65),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        book.format.toUpperCase(),
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
+                    child: AmbianceProgressBar(
+                      progress: book.progress.clamp(0.0, 1.0),
+                      height: 3.5,
+                      ambianceOverride: ambiance,
+                    ),
+                  ),
+                Positioned(
+                  top: 8,
+                  left: 8,
+                  child: AmbianceBadge(
+                    label: book.format.toUpperCase(),
+                    compact: true,
+                    ambianceOverride: ambiance,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 8, 4, 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        book.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 8,
+                          fontSize: 13,
                           fontWeight: FontWeight.bold,
-                          letterSpacing: 0.5,
                         ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        book.author,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
+                          fontSize: 10,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (onMorePressed != null)
+                  InkWell(
+                    onTap: onMorePressed,
+                    borderRadius: BorderRadius.circular(14),
+                    child: Padding(
+                      padding: const EdgeInsets.all(4.0),
+                      child: Icon(
+                        Icons.more_vert,
+                        size: 16,
+                        color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
                       ),
                     ),
                   ),
-                ],
-              ),
+              ],
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 8, 4, 10),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          book.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          book.author,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.65),
-                            fontSize: 10,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (onMorePressed != null)
-                    InkWell(
-                      onTap: onMorePressed,
-                      borderRadius: BorderRadius.circular(14),
-                      child: Padding(
-                        padding: const EdgeInsets.all(4.0),
-                        child: Icon(
-                          Icons.more_vert,
-                          size: 16,
-                          color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -936,142 +869,119 @@ class _IndexCatalogCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final primary = theme.colorScheme.primary;
+    final ambiance = isEInk ? AppAmbianceTheme.eInk : context.ambiance;
+    final primary = isEInk ? EInkTokens.carbonInk : theme.colorScheme.primary;
     final selection = _selectBookState(context, book.id);
     final isSelectionMode = selection.$1;
     final isSelected = selection.$2;
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12.0),
-      child: InkWell(
-        onTap: onTap,
-        onLongPress: onLongPress,
-        borderRadius: BorderRadius.circular(8),
-        child: Container(
-          decoration: BoxDecoration(
-            color: isSelected
-                ? primary.withValues(alpha: 0.08)
-                : theme.colorScheme.surface,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: (isPending || isSelected)
-                  ? primary
-                  : theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
-              width: (isPending || isSelected) ? 2.0 : 1.0,
+    return AmbianceSurfaceCard(
+      margin: const EdgeInsets.only(bottom: 12.0),
+      padding: const EdgeInsets.all(10),
+      dimensionRadius: config.cardRadius,
+      isSelected: isPending || isSelected,
+      onTap: onTap,
+      onLongPress: onLongPress,
+      ambianceOverride: ambiance,
+      child: Row(
+        children: [
+          if (isSelectionMode) ...[
+            _buildInlineSelectionCheck(
+              context,
+              isSelected: isSelected,
+              isEInk: isEInk,
+              isMonospace: false,
+            ),
+            const SizedBox(width: 8),
+          ],
+          Container(
+            width: 5,
+            height: 64,
+            decoration: BoxDecoration(
+              color: primary.withValues(alpha: 0.8),
+              borderRadius: BorderRadius.circular(2),
             ),
           ),
-          padding: const EdgeInsets.all(10),
-          child: Row(
+          const SizedBox(width: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(ambiance.radius.badge),
+            child: BookCover(
+              book: book,
+              width: 44,
+              height: 64,
+              isEInk: isEInk,
+              showSelectionBadge: false,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  book.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontFamily: 'serif',
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  book.author,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'serif',
+                    color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
+                    fontSize: 11,
+                    fontStyle: FontStyle.italic,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              if (isSelectionMode) ...[
-                _buildInlineSelectionCheck(
-                  context,
-                  isSelected: isSelected,
-                  isEInk: isEInk,
-                  isMonospace: false,
-                ),
-                const SizedBox(width: 8),
-              ],
-              // Book spine simulator
-              Container(
-                width: 5,
-                height: 64,
-                decoration: BoxDecoration(
-                  color: primary.withValues(alpha: 0.8),
-                  borderRadius: BorderRadius.circular(2),
+              AmbianceBadge(
+                label: book.format.toUpperCase(),
+                isHighlighted: true,
+                compact: true,
+                ambianceOverride: ambiance,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                book.progress > 0 ? '${(book.progress * 100).toInt()}%' : 'Unread',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: primary,
                 ),
               ),
-              const SizedBox(width: 10),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: BookCover(
-                  book: book,
-                  width: 44,
-                  height: 64,
-                  isEInk: isEInk,
-                  showSelectionBadge: false,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text(
-                      book.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontFamily: 'serif',
-                        fontSize: 14,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      book.author,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontFamily: 'serif',
-                        color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
-                        fontSize: 11,
-                        fontStyle: FontStyle.italic,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: primary.withValues(alpha: 0.4)),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      book.format.toUpperCase(),
-                      style: TextStyle(
-                        fontSize: 9,
-                        color: primary,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    book.progress > 0 ? '${(book.progress * 100).toInt()}%' : 'Unread',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: primary,
-                    ),
-                  ),
-                ],
-              ),
-              if (onMorePressed != null && !isSelectionMode) ...[
-                const SizedBox(width: 2),
-                InkWell(
-                  onTap: onMorePressed,
-                  borderRadius: BorderRadius.circular(14),
-                  child: Padding(
-                    padding: const EdgeInsets.all(4.0),
-                    child: Icon(
-                      Icons.more_vert,
-                      size: 18,
-                      color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
-                    ),
-                  ),
-                ),
-              ],
             ],
           ),
-        ),
+          if (onMorePressed != null && !isSelectionMode) ...[
+            const SizedBox(width: 2),
+            InkWell(
+              onTap: onMorePressed,
+              borderRadius: BorderRadius.circular(14),
+              child: Padding(
+                padding: const EdgeInsets.all(4.0),
+                child: Icon(
+                  Icons.more_vert,
+                  size: 18,
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -1325,167 +1235,126 @@ class _StandardBookCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final primary = theme.colorScheme.primary;
-    final effectiveRadius = isEInk ? 2.0 : config.cardRadius;
+    final ambiance = isEInk ? AppAmbianceTheme.eInk : context.ambiance;
 
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      color: isEInk ? EInkTokens.paperSecondary : null,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(effectiveRadius),
-        side: isEInk
-            ? BorderSide(color: isPending ? EInkTokens.carbonInk : EInkTokens.hairlineInk, width: 1.0)
-            : (isPending
-                ? BorderSide(color: primary, width: 2)
-                : BorderSide(color: theme.colorScheme.outlineVariant.withValues(alpha: 0.2))),
-      ),
-      child: InkWell(
-        onTap: onTap,
-        onLongPress: onLongPress,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(
-              child: Stack(
-                fit: StackFit.expand,
-                alignment: Alignment.bottomCenter,
-                children: [
-                  BookCover(
-                    book: book,
-                    width: double.infinity,
-                    isEInk: isEInk,
+    return AmbianceSurfaceCard(
+      onTap: onTap,
+      onLongPress: onLongPress,
+      dimensionRadius: config.cardRadius,
+      isSelected: isPending,
+      backgroundColor: isEInk
+          ? EInkTokens.paperSecondary
+          : ambiance.surface.primarySurface,
+      ambianceOverride: ambiance,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: Stack(
+              fit: StackFit.expand,
+              alignment: Alignment.bottomCenter,
+              children: [
+                BookCover(
+                  book: book,
+                  width: double.infinity,
+                  isEInk: isEInk,
+                ),
+                if (book.progress > 0)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: AmbianceProgressBar(
+                      progress: book.progress.clamp(0.0, 1.0),
+                      height: isEInk ? 3.5 : 4.0,
+                      ambianceOverride: ambiance,
+                    ),
                   ),
-                  if (book.progress > 0)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      child: Container(
-                        height: isEInk ? 3 : 4,
-                        width: double.infinity,
-                        decoration: BoxDecoration(
-                          color: isEInk ? EInkTokens.paperSurface : primary.withValues(alpha: 0.2),
-                          border: isEInk
-                              ? const Border(top: BorderSide(color: EInkTokens.carbonInk, width: 1.0))
-                              : null,
-                        ),
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: FractionallySizedBox(
-                            widthFactor: book.progress.clamp(0.0, 1.0),
-                            child: Container(
-                              decoration: BoxDecoration(
-                                borderRadius: isEInk
-                                    ? BorderRadius.zero
-                                    : const BorderRadius.horizontal(right: Radius.circular(2)),
-                                color: isEInk ? EInkTokens.carbonInk : primary,
-                              ),
-                            ),
-                          ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(10.0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        book.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: (theme.textTheme.titleMedium ?? const TextStyle())
+                            .copyWith(
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                          color: isEInk ? EInkTokens.carbonInk : null,
                         ),
                       ),
                     ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(10.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
+                    if (onMorePressed != null)
+                      InkWell(
+                        onTap: onMorePressed,
+                        borderRadius: BorderRadius.circular(14),
+                        child: Padding(
+                          padding: const EdgeInsets.all(2.0),
+                          child: Icon(
+                            Icons.more_vert,
+                            size: 17,
+                            color: isEInk
+                                ? EInkTokens.carbonInk
+                                : theme.colorScheme.onSurface.withValues(alpha: 0.7),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  book.author,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: isEInk
+                        ? EInkTokens.secondaryInk
+                        : theme.colorScheme.onSurface.withValues(alpha: 0.7),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    AmbianceBadge(
+                      label: book.format.toUpperCase(),
+                      isHighlighted: true,
+                      compact: true,
+                      ambianceOverride: ambiance,
+                    ),
+                    if (book.progress > 0)
+                      Flexible(
                         child: Text(
-                          book.title,
-                          maxLines: 2,
+                          "${(book.progress * 100).toInt()}% read",
+                          maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: isEInk
-                              ? (theme.textTheme.titleMedium ?? const TextStyle()).copyWith(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.bold,
-                                  color: EInkTokens.carbonInk,
-                                )
-                              : const TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                        ),
-                      ),
-                      if (onMorePressed != null)
-                        InkWell(
-                          onTap: onMorePressed,
-                          borderRadius: BorderRadius.circular(14),
-                          child: Padding(
-                            padding: const EdgeInsets.all(2.0),
-                            child: Icon(
-                              Icons.more_vert,
-                              size: 17,
-                              color: isEInk
-                                  ? EInkTokens.carbonInk
-                                  : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    book.author,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: isEInk
-                          ? EInkTokens.secondaryInk
-                          : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: isEInk ? Colors.transparent : primary.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(isEInk ? 2 : 4),
-                          border: isEInk ? Border.all(color: EInkTokens.carbonInk, width: 1.0) : null,
-                        ),
-                        child: Text(
-                          book.format.toUpperCase(),
                           style: TextStyle(
-                            fontSize: 8,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: isEInk ? 0.5 : 0,
-                            color: isEInk ? EInkTokens.carbonInk : primary,
+                            fontSize: 10,
+                            fontWeight: isEInk ? FontWeight.w600 : FontWeight.normal,
+                            color: isEInk
+                                ? EInkTokens.carbonInk
+                                : theme.colorScheme.onSurface.withValues(alpha: 0.65),
                           ),
                         ),
                       ),
-                      if (book.progress > 0)
-                        Flexible(
-                          child: Text(
-                            "${(book.progress * 100).toInt()}% read",
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: isEInk ? FontWeight.w600 : FontWeight.normal,
-                              color: isEInk
-                                  ? EInkTokens.carbonInk
-                                  : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
+                  ],
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

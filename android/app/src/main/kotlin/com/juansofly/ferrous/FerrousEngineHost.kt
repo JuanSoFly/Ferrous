@@ -190,8 +190,8 @@ class FerrousEngineHost(private val app: FerrousApplication) {
         val engine = app.flutterEngine ?: return
         engine.renderer.restoreSurfaceProducers()
         engine.lifecycleChannel.appIsResumed()
-        app.safHandler.clearPickerInFlightIfIdle()
-        app.backupHandler.clearPickerInFlightIfIdle()
+        app.safHandler.clearPickerInFlightIfIdle(host)
+        app.backupHandler.clearPickerInFlightIfIdle(host)
         emitHostModeIfChanged(host.hostMode)
     }
 
@@ -212,6 +212,8 @@ class FerrousEngineHost(private val app: FerrousApplication) {
     }
 
     fun onHostPaused(host: SharedEngineHostActivity) {
+        app.safHandler.onHostActivityPaused(host)
+        app.backupHandler.onHostActivityPaused(host)
         if (!isCurrentHost(host)) return
         app.flutterEngine?.lifecycleChannel?.appIsInactive()
     }
@@ -244,6 +246,8 @@ class FerrousEngineHost(private val app: FerrousApplication) {
     }
 
     fun onHostDestroyed(host: SharedEngineHostActivity) {
+        app.safHandler.onHostActivityDestroyed(host, host.isChangingConfigurations)
+        app.backupHandler.onHostActivityDestroyed(host, host.isChangingConfigurations)
         detachFlutterViewOnly(host)
         if (isCurrentHost(host)) {
             detachActivityOwnership(host, isChangingConfigurations = host.isChangingConfigurations)

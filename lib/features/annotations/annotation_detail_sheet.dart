@@ -1,11 +1,14 @@
 ﻿import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
+import 'package:ferrous/core/constants/e_ink_tokens.dart';
 import 'package:ferrous/core/models/annotation.dart';
 import 'package:ferrous/core/models/book.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 import 'package:ferrous/core/utils/annotation_color_palette.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/data/repositories/annotation_repository.dart';
 import 'package:ferrous/features/annotations/annotation_dialog.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
@@ -16,10 +19,10 @@ Future<void> showAnnotationDetailSheet(
   Book? book,
   VoidCallback? onPeekInBook,
 }) async {
-  await showModalBottomSheet(
+  await showAmbianceModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: Colors.transparent,
+    showDragHandle: true,
     builder: (ctx) => _AnnotationDetailSheet(
       annotation: annotation,
       book: book,
@@ -82,7 +85,7 @@ class _AnnotationDetailSheetState extends State<_AnnotationDetailSheet> {
   }
 
   Future<void> _handleEdit() async {
-    final result = await showDialog<Map<String, dynamic>>(
+    final result = await showAmbianceDialog<Map<String, dynamic>>(
       context: context,
       builder: (ctx) => AnnotationDialog(
         selectedText: _annotation.selectedText,
@@ -138,52 +141,39 @@ class _AnnotationDetailSheetState extends State<_AnnotationDetailSheet> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    AppTheme? currentTheme;
-    try {
-      currentTheme = context.watch<AppTheme?>();
-    } catch (_) {}
-    final isEInk = currentTheme == AppTheme.eInk;
-    final baseColor = _annotation.color != 0
-        ? Color(AnnotationColorPalette.resolveStandardColor(_annotation.color))
-        : theme.colorScheme.primary;
-    final eInkColorVal = AnnotationColorPalette.resolveEInkColor(_annotation.color);
-    final color = isEInk ? Color(eInkColorVal) : baseColor;
+    final ambiance = context.ambiance;
+    final isEInk = ambiance.isEInk;
+    final bool sharp = isEInk || ambiance.appTheme == AppTheme.console;
+
+    final resolvedArgb = _annotation.color != 0
+        ? AnnotationColorPalette.resolveColorForTheme(
+            ambiance.appTheme,
+            _annotation.color,
+          )
+        : AnnotationColorPalette.swatchesForTheme(ambiance.appTheme).first;
+    final color = Color(resolvedArgb);
+    final leftBar =
+        AnnotationColorPalette.leftBarFor(ambiance.appTheme, resolvedArgb);
+    final quoteFg = isEInk
+        ? AnnotationColorPalette.eInkForegroundFor(resolvedArgb)
+        : theme.colorScheme.onSurface;
+
     final mediaQuery = MediaQuery.of(context);
     final maxHeight = mediaQuery.size.height * 0.82;
 
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: maxHeight),
-      child: Container(
-        decoration: BoxDecoration(
-          color: isEInk ? const Color(0xFFEAE6DF) : theme.colorScheme.surface,
-          borderRadius: isEInk
-              ? const BorderRadius.vertical(top: Radius.circular(2))
-              : const BorderRadius.vertical(top: Radius.circular(20)),
-          border: isEInk ? const Border(top: BorderSide(color: Color(0xFF1A1A18), width: 1.5)) : null,
-        ),
+      child: Padding(
         padding: EdgeInsets.only(
           left: 20,
           right: 20,
-          top: 12,
+          top: isEInk ? 14 : 6,
           bottom: mediaQuery.viewInsets.bottom + mediaQuery.padding.bottom + 20,
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Drag handle
-            Center(
-              child: Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.outlineVariant,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 14),
-
             // Header
             Row(
               children: [
@@ -192,9 +182,12 @@ class _AnnotationDetailSheetState extends State<_AnnotationDetailSheet> {
                   height: 14,
                   decoration: BoxDecoration(
                     color: color,
-                    shape: BoxShape.circle,
+                    shape: sharp ? BoxShape.rectangle : BoxShape.circle,
+                    borderRadius: sharp ? BorderRadius.circular(2) : null,
                     border: Border.all(
-                      color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.outline,
+                      color: isEInk
+                          ? EInkTokens.carbonInk
+                          : ambiance.surface.borderColor,
                       width: 1,
                     ),
                   ),
@@ -205,55 +198,44 @@ class _AnnotationDetailSheetState extends State<_AnnotationDetailSheet> {
                     widget.book?.title ?? 'Annotation',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: isEInk
-                        ? GoogleFonts.robotoSlab(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 16,
-                            color: const Color(0xFF1A1A18),
-                          )
-                        : theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
+                    style: (theme.textTheme.titleMedium ?? const TextStyle())
+                        .copyWith(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                      color: isEInk ? EInkTokens.carbonInk : null,
+                    ),
                   ),
                 ),
                 if (_annotation.chapterIndex >= 0) ...[
                   const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: isEInk
-                          ? const Color(0xFFE0DCD3)
-                          : theme.colorScheme.primary.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(isEInk ? 2 : 6),
-                      border: isEInk ? Border.all(color: const Color(0xFF1A1A18), width: 1.0) : null,
-                    ),
-                    child: Text(
-                      'Chapter ${_annotation.chapterIndex + 1}',
-                      style: TextStyle(
-                        color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.primary,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+                  AmbianceBadge(
+                    label: 'Chapter ${_annotation.chapterIndex + 1}',
+                    isHighlighted: true,
+                    compact: true,
                   ),
                 ],
                 const SizedBox(width: 8),
                 Text(
                   _formatDate(_annotation.createdAt),
-                  style: isEInk
-                      ? const TextStyle(
-                          color: Color(0xFF3D3C38),
-                          fontSize: 12,
-                        )
-                      : theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
+                  style: (theme.textTheme.bodySmall ?? const TextStyle())
+                      .copyWith(
+                    color: isEInk
+                        ? EInkTokens.secondaryInk
+                        : theme.colorScheme.onSurface.withValues(alpha: 0.65),
+                    fontSize: 12,
+                  ),
                 ),
                 IconButton(
                   tooltip: 'Copy quote',
-                  icon: Icon(_justCopied ? Icons.check_rounded : Icons.copy_rounded, size: 18),
-                  color: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.onSurfaceVariant,
-                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  icon: Icon(
+                    _justCopied ? Icons.check_rounded : Icons.copy_rounded,
+                    size: 18,
+                  ),
+                  color: isEInk
+                      ? EInkTokens.carbonInk
+                      : theme.colorScheme.onSurface.withValues(alpha: 0.72),
+                  constraints:
+                      const BoxConstraints(minWidth: 36, minHeight: 36),
                   padding: const EdgeInsets.all(6),
                   onPressed: _handleCopy,
                 ),
@@ -261,27 +243,9 @@ class _AnnotationDetailSheetState extends State<_AnnotationDetailSheet> {
             ),
             if (_inlineFeedback != null) ...[
               const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: isEInk
-                      ? const Color(0xFFE0DCD3)
-                      : theme.colorScheme.secondaryContainer,
-                  borderRadius: BorderRadius.circular(isEInk ? 2 : 8),
-                  border: isEInk
-                      ? Border.all(color: const Color(0xFF1A1A18), width: 1)
-                      : null,
-                ),
-                child: Text(
-                  _inlineFeedback!,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: isEInk
-                        ? const Color(0xFF1A1A18)
-                        : theme.colorScheme.onSecondaryContainer,
-                  ),
-                ),
+              AmbianceBadge(
+                label: _inlineFeedback!,
+                isHighlighted: true,
               ),
             ],
             const SizedBox(height: 12),
@@ -297,84 +261,89 @@ class _AnnotationDetailSheetState extends State<_AnnotationDetailSheet> {
                       width: double.infinity,
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
-                        color: isEInk ? Color(eInkColorVal) : color.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(isEInk ? 2 : 8),
+                        color: isEInk
+                            ? color
+                            : color.withValues(alpha: 0.14),
+                        borderRadius:
+                            BorderRadius.circular(ambiance.radius.control),
                         border: isEInk
                             ? Border(
-                                left: BorderSide(
-                                  color: AnnotationColorPalette.eInkLeftBarFor(eInkColorVal),
-                                  width: 3.0,
+                                left: BorderSide(color: leftBar, width: 3.0),
+                                top: const BorderSide(
+                                  color: EInkTokens.hairlineInk,
+                                  width: 1.0,
                                 ),
-                                top: const BorderSide(color: Color(0xFF9E9A90), width: 1.0),
-                                right: const BorderSide(color: Color(0xFF9E9A90), width: 1.0),
-                                bottom: const BorderSide(color: Color(0xFF9E9A90), width: 1.0),
+                                right: const BorderSide(
+                                  color: EInkTokens.hairlineInk,
+                                  width: 1.0,
+                                ),
+                                bottom: const BorderSide(
+                                  color: EInkTokens.hairlineInk,
+                                  width: 1.0,
+                                ),
                               )
                             : Border(
-                                left: BorderSide(color: color, width: 4),
+                                left: BorderSide(color: leftBar, width: 4),
                               ),
                       ),
                       child: SelectableText(
                         _annotation.selectedText,
-                        style: isEInk
-                            ? GoogleFonts.robotoSlab(
-                                fontStyle: FontStyle.italic,
-                                height: 1.5,
-                                color: AnnotationColorPalette.eInkForegroundFor(eInkColorVal),
-                              )
-                            : theme.textTheme.bodyMedium?.copyWith(
-                                fontStyle: FontStyle.italic,
-                                height: 1.5,
-                              ),
+                        style: (theme.textTheme.bodyMedium ?? const TextStyle())
+                            .copyWith(
+                          fontStyle: FontStyle.italic,
+                          height: 1.5,
+                          color: quoteFg,
+                        ),
                       ),
                     ),
                     const SizedBox(height: 16),
-
-                    // Note section
-                    if (_annotation.note != null && _annotation.note!.isNotEmpty) ...[
+                    if (_annotation.note != null &&
+                        _annotation.note!.isNotEmpty) ...[
                       Text(
                         'Note',
-                        style: isEInk
-                            ? GoogleFonts.robotoSlab(
-                                color: const Color(0xFF1A1A18),
-                                fontWeight: FontWeight.w600,
-                              )
-                            : theme.textTheme.labelMedium?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                                fontWeight: FontWeight.w600,
-                              ),
+                        style: (theme.textTheme.labelMedium ?? const TextStyle())
+                            .copyWith(
+                          color: isEInk
+                              ? EInkTokens.carbonInk
+                              : theme.colorScheme.onSurface
+                                  .withValues(alpha: 0.72),
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                       const SizedBox(height: 6),
                       Container(
                         width: double.infinity,
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: isEInk ? const Color(0xFFE0DCD3) : theme.colorScheme.surfaceContainerHigh,
-                          borderRadius: BorderRadius.circular(isEInk ? 2 : 8),
-                          border: isEInk ? Border.all(color: const Color(0xFF9E9A90), width: 1.0) : null,
+                          color: ambiance.surface.secondarySurface,
+                          borderRadius:
+                              BorderRadius.circular(ambiance.radius.control),
+                          border: Border.all(
+                            color: ambiance.surface.borderColor,
+                            width: ambiance.surface.hairlineBorderWidth,
+                          ),
                         ),
                         child: SelectableText(
                           _annotation.note!,
-                          style: isEInk
-                              ? GoogleFonts.robotoSlab(color: const Color(0xFF1A1A18))
-                              : theme.textTheme.bodyMedium,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: isEInk ? EInkTokens.carbonInk : null,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 12),
                     ] else ...[
-                      Container(
-                        width: double.infinity,
+                      Padding(
                         padding: const EdgeInsets.symmetric(vertical: 4),
                         child: Text(
                           'No note attached.',
-                          style: isEInk
-                              ? const TextStyle(
-                                  color: Color(0xFF3D3C38),
-                                  fontStyle: FontStyle.italic,
-                                )
-                              : theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                  fontStyle: FontStyle.italic,
-                                ),
+                          style: (theme.textTheme.bodySmall ?? const TextStyle())
+                              .copyWith(
+                            color: isEInk
+                                ? EInkTokens.secondaryInk
+                                : theme.colorScheme.onSurface
+                                    .withValues(alpha: 0.65),
+                            fontStyle: FontStyle.italic,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 8),
@@ -394,39 +363,25 @@ class _AnnotationDetailSheetState extends State<_AnnotationDetailSheet> {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  TextButton.icon(
-                    icon: const Icon(Icons.delete_outline, size: 18),
-                    label: const Text('Delete'),
-                    style: TextButton.styleFrom(
-                      foregroundColor: isEInk ? const Color(0xFF1A1A18) : theme.colorScheme.error,
-                      shape: isEInk ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(2)) : null,
-                    ),
+                  AmbianceActionButton(
+                    icon: Icons.delete_outline,
+                    label: 'Delete',
+                    isDestructive: true,
+                    compact: true,
                     onPressed: _handleDelete,
                   ),
-                  FilledButton.tonalIcon(
-                    icon: const Icon(Icons.edit_outlined, size: 18),
-                    label: const Text('Edit'),
-                    style: isEInk
-                        ? FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFFE0DCD3),
-                            foregroundColor: const Color(0xFF1A1A18),
-                            side: const BorderSide(color: Color(0xFF1A1A18), width: 1),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(2)),
-                          )
-                        : null,
+                  AmbianceActionButton(
+                    icon: Icons.edit_outlined,
+                    label: 'Edit',
+                    compact: true,
                     onPressed: _handleEdit,
                   ),
                   if (widget.onPeekInBook != null)
-                    FilledButton.icon(
-                      icon: const Icon(Icons.menu_book_rounded, size: 18),
-                      label: const Text('Peek in Book'),
-                      style: isEInk
-                          ? FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFF1A1A18),
-                              foregroundColor: const Color(0xFFEAE6DF),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(2)),
-                            )
-                          : null,
+                    AmbianceActionButton(
+                      icon: Icons.menu_book_rounded,
+                      label: 'Peek in Book',
+                      isPrimary: true,
+                      compact: true,
                       onPressed: () {
                         Navigator.of(context).pop();
                         widget.onPeekInBook!();

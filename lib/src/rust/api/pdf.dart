@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `check_render_epoch_superseded`, `document_epoch_counter`, `ensure_pdf_header`, `extract_rgb`, `get_document_epochs`, `get_pdfium`, `get_pool`, `load_pdf_document`, `load_shared_pdf_document`, `map_pdfium_load_error`, `new`, `traverse_bookmark_level`
+// These functions are ignored because they are not marked as `pub`: `check_render_epoch_superseded`, `document_epoch_counter`, `ensure_pdf_header`, `extract_rgb`, `get_document_epochs`, `get_pdfium`, `get_pool`, `load_pdf_document`, `load_shared_pdf_document`, `lock_unpoisoned`, `map_pdfium_load_error`, `new`, `prune_document_epochs`, `traverse_bookmark_level`
 // These functions are ignored because they have generic arguments: `with_document`, `with_pdfium`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveVisualRenderGuard`, `DocumentEntry`, `SharedPdfDocument`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `deref`, `drop`, `drop`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`

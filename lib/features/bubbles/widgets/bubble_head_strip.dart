@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 import 'package:ferrous/features/bubbles/models/bubble_book_slot.dart';
 import 'package:ferrous/features/bubbles/widgets/bubble_book_avatar.dart';
+import 'package:ferrous/features/settings/app_themes.dart';
 
 typedef BubbleHeadDragStartCallback = void Function(
   BubbleBookSlot slot,
@@ -141,11 +143,12 @@ class _BubbleHeadStripState extends State<BubbleHeadStrip> {
       return;
     }
 
-    if (animate) {
+    final ambiance = context.ambiance;
+    if (animate && !ambiance.motion.shouldDisableMotion(context)) {
       _scrollController.animateTo(
         targetOffset,
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeOutCubic,
+        duration: ambiance.motion.microDuration,
+        curve: ambiance.motion.enterCurve,
       );
     } else {
       _scrollController.jumpTo(targetOffset);
@@ -343,17 +346,23 @@ class _BubbleHeadItemState extends State<_BubbleHeadItem> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isEInk = widget.isEInk;
+    final ambiance = context.ambiance;
+    final isEInk = widget.isEInk || ambiance.isEInk;
+    final isConsole = ambiance.appTheme == AppTheme.console;
     final isActive = widget.isActive;
-    final duration = isEInk ? Duration.zero : const Duration(milliseconds: 150);
+    final duration = ambiance.motion.effectiveDuration(
+      context,
+      ambiance.motion.microDuration,
+    );
 
     final Color ringColor = isEInk
         ? (isActive ? EInkTokens.carbonInk : EInkTokens.hairlineInk)
         : (isActive
             ? theme.colorScheme.primary
-            : Colors.white.withValues(alpha: 0.45));
+            : ambiance.surface.borderColor.withValues(alpha: 0.85));
 
     final double ringWidth = isActive ? 2.5 : 1.5;
+    final BorderRadius? avatarRadius = isConsole ? BorderRadius.circular(4) : null;
 
     final Widget avatarWithRing = Stack(
       clipBehavior: Clip.none,
@@ -361,12 +370,13 @@ class _BubbleHeadItemState extends State<_BubbleHeadItem> {
       children: <Widget>[
         DecoratedBox(
           decoration: BoxDecoration(
-            shape: BoxShape.circle,
+            shape: isConsole ? BoxShape.rectangle : BoxShape.circle,
+            borderRadius: avatarRadius,
             border: Border.all(
               color: ringColor,
               width: ringWidth,
             ),
-            boxShadow: isEInk
+            boxShadow: (isEInk || isConsole)
                 ? null
                 : <BoxShadow>[
                     BoxShadow(
@@ -385,6 +395,7 @@ class _BubbleHeadItemState extends State<_BubbleHeadItem> {
               coverPath: widget.slot.coverPath,
               size: BubbleHeadStrip.headDiameter - (ringWidth * 2),
               isEInkOverride: isEInk,
+              borderRadius: isConsole ? BorderRadius.circular(2) : null,
             ),
           ),
         ),
@@ -451,15 +462,24 @@ class BubbleStaticSpeakerBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color fillColor =
-        isEInk ? EInkTokens.paperSurface : const Color(0xFF1A1D24);
-    final Color borderColor = isEInk ? EInkTokens.carbonInk : Colors.white;
-    final Color iconColor = isEInk ? EInkTokens.carbonInk : Colors.white;
+    final theme = Theme.of(context);
+    final ambiance = context.ambiance;
+    final bool effectiveEInk = isEInk || ambiance.isEInk;
+    final bool isConsole = ambiance.appTheme == AppTheme.console;
+    final Color fillColor = effectiveEInk
+        ? EInkTokens.paperSurface
+        : ambiance.surface.primarySurface;
+    final Color borderColor = effectiveEInk
+        ? EInkTokens.carbonInk
+        : ambiance.surface.activeBorderColor;
+    final Color iconColor =
+        effectiveEInk ? EInkTokens.carbonInk : theme.colorScheme.primary;
 
     return DecoratedBox(
       decoration: BoxDecoration(
         color: fillColor,
-        shape: BoxShape.circle,
+        shape: isConsole ? BoxShape.rectangle : BoxShape.circle,
+        borderRadius: isConsole ? BorderRadius.circular(2) : null,
         border: Border.all(color: borderColor, width: 1.5),
       ),
       child: SizedBox(
@@ -489,14 +509,28 @@ class _AddBubbleHeadButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final Color fillColor = isEInk
+    final ambiance = context.ambiance;
+    final bool effectiveEInk = isEInk || ambiance.isEInk;
+    final bool isConsole = ambiance.appTheme == AppTheme.console;
+    final Color fillColor = effectiveEInk
         ? EInkTokens.paperSurface
-        : theme.colorScheme.surfaceContainerHigh.withValues(alpha: 0.92);
-    final Color borderColor = isEInk
+        : ambiance.surface.primarySurface.withValues(alpha: 0.96);
+    final Color borderColor = effectiveEInk
         ? EInkTokens.carbonInk
-        : Colors.white.withValues(alpha: 0.35);
+        : (isConsole
+            ? ambiance.surface.activeBorderColor
+            : ambiance.surface.borderColor);
     final Color iconColor =
-        isEInk ? EInkTokens.carbonInk : theme.colorScheme.onSurface;
+        effectiveEInk ? EInkTokens.carbonInk : theme.colorScheme.primary;
+
+    final ShapeBorder buttonShape = isConsole
+        ? RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(4),
+            side: BorderSide(color: borderColor, width: 1.5),
+          )
+        : CircleBorder(
+            side: BorderSide(color: borderColor, width: 1.5),
+          );
 
     return Semantics(
       button: true,
@@ -509,12 +543,10 @@ class _AddBubbleHeadButton extends StatelessWidget {
           child: Center(
             child: Material(
               color: fillColor,
-              shape: CircleBorder(
-                side: BorderSide(color: borderColor, width: 1.5),
-              ),
-              elevation: isEInk ? 0 : 2,
+              shape: buttonShape,
+              elevation: (effectiveEInk || isConsole) ? 0 : 2,
               child: InkWell(
-                customBorder: const CircleBorder(),
+                customBorder: buttonShape,
                 onTap: () {
                   HapticFeedback.lightImpact();
                   onTap();

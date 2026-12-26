@@ -1,13 +1,63 @@
-use anyhow::{Context, Result};
-use crate::timed;
-use image::{imageops::FilterType, GenericImageView, ImageFormat};
-use std::fs::File;
-use std::io::{BufReader, Read, Seek, Write};
-use std::path::Path;
-use zip::ZipArchive;
-use unrar_rs::RarArchive;
-
 use crate::api::pdf::{load_pdf_document, with_pdfium};
+use crate::archive_utils::{
+    is_ignored_archive_entry, mobile_rar_limits, BoundedWriter, MAX_ARCHIVE_IMAGE_BYTES,
+    MAX_INITIAL_CAPACITY_BYTES,
+};
+use crate::timed;
+use anyhow::{Context, Result};
+use image::{imageops::FilterType, GenericImageView, ImageFormat};
+use regex::Regex;
+use std::fs::File;
+use std::io::{BufReader, Cursor, Read, Seek};
+use std::path::Path;
+use std::sync::LazyLock;
+use unrar_rs::RarArchive;
+use zip::ZipArchive;
+
+/// Maximum decoded pixel count allowed for cover thumbnails (50 MP).
+const MAX_COVER_IMAGE_PIXELS: u64 = 50_000_000;
+/// Maximum heap allocation `image` crate decoders may make for cover thumbnails (200 MiB).
+const MAX_COVER_IMAGE_ALLOC_BYTES: u64 = 200 * 1024 * 1024;
+
+static HTML_IMG_SELECTOR: LazyLock<scraper::Selector> =
+    LazyLock::new(|| scraper::Selector::parse("img").expect("valid img selector"));
+static HTML_SVG_IMAGE_SELECTOR: LazyLock<scraper::Selector> =
+    LazyLock::new(|| scraper::Selector::parse("image").expect("valid image selector"));
+static HTML_OBJECT_SELECTOR: LazyLock<scraper::Selector> =
+    LazyLock::new(|| scraper::Selector::parse("object").expect("valid object selector"));
+static HTML_IMAGE_REF_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)<(?:img|image)\s+[^>]*?(?:src|href|xlink:href)\s*=\s*["']([^"']+)["']"#)
+        .expect("valid HTML image ref regex")
+});
+
+fn read_bounded_zip_entry(entry: zip::read::ZipFile<'_>) -> Result<Vec<u8>> {
+    let entry_name = entry.name().to_string();
+    let declared_size = entry.size();
+    if declared_size > MAX_ARCHIVE_IMAGE_BYTES {
+        return Err(anyhow::anyhow!(
+            "Zip entry '{}' exceeds maximum allowed size ({} > {} bytes)",
+            entry_name,
+            declared_size,
+            MAX_ARCHIVE_IMAGE_BYTES
+        ));
+    }
+    let initial_cap = usize::try_from(declared_size)
+        .unwrap_or(MAX_INITIAL_CAPACITY_BYTES)
+        .min(MAX_INITIAL_CAPACITY_BYTES);
+    let mut buffer = Vec::with_capacity(initial_cap);
+    entry
+        .take(MAX_ARCHIVE_IMAGE_BYTES + 1)
+        .read_to_end(&mut buffer)
+        .with_context(|| format!("Failed to read zip entry: {entry_name}"))?;
+    if buffer.len() as u64 > MAX_ARCHIVE_IMAGE_BYTES {
+        return Err(anyhow::anyhow!(
+            "Zip entry '{}' exceeded maximum allowed size ({} bytes)",
+            entry_name,
+            MAX_ARCHIVE_IMAGE_BYTES
+        ));
+    }
+    Ok(buffer)
+}
 
 fn percent_decode_to_string(input: &str) -> String {
     let bytes = input.as_bytes();
@@ -109,21 +159,15 @@ fn find_zip_entry_case_insensitive<R: Read + Seek>(
 }
 
 fn read_zip_bytes<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> Result<Vec<u8>> {
-    if let Ok(mut file) = archive.by_name(name) {
-        let mut buffer = Vec::new();
-        file.read_to_end(&mut buffer)
-            .with_context(|| format!("Failed to read zip entry: {}", file.name()))?;
-        return Ok(buffer);
+    if let Ok(file) = archive.by_name(name) {
+        return read_bounded_zip_entry(file);
     }
 
     if let Some(actual) = find_zip_entry_case_insensitive(archive, name) {
-        let mut file = archive
+        let file = archive
             .by_name(&actual)
             .with_context(|| format!("Failed to open zip entry: {actual}"))?;
-        let mut buffer = Vec::new();
-        file.read_to_end(&mut buffer)
-            .with_context(|| format!("Failed to read zip entry: {}", file.name()))?;
-        return Ok(buffer);
+        return read_bounded_zip_entry(file);
     }
 
     Err(anyhow::anyhow!("Zip entry not found: {}", name))
@@ -137,56 +181,43 @@ fn read_zip_string<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> R
 fn extract_first_image_ref_from_html(html: &str) -> Option<String> {
     let doc = scraper::Html::parse_document(html);
 
-    if let Ok(selector) = scraper::Selector::parse("img") {
-        for img in doc.select(&selector) {
-            for (name, val) in img.value().attrs() {
-                if name.eq_ignore_ascii_case("src") {
-                    let s = val.trim();
-                    if !s.is_empty() {
-                        return Some(s.to_string());
-                    }
-                }
-            }
-        }
-    }
-
-    if let Ok(selector) = scraper::Selector::parse("image") {
-        for img in doc.select(&selector) {
-            for (name, val) in img.value().attrs() {
-                let name_lower = name.to_ascii_lowercase();
-                if name_lower == "href"
-                    || name_lower.ends_with("href")
-                    || name_lower == "src"
-                {
-                    let s = val.trim();
-                    if !s.is_empty() {
-                        return Some(s.to_string());
-                    }
-                }
-            }
-        }
-    }
-
-    if let Ok(selector) = scraper::Selector::parse("object") {
-        for obj in doc.select(&selector) {
-            if let Some(data) = obj.value().attr("data") {
-                let s = data.trim();
-                if is_supported_image_path(s) {
-                    return Some(s.to_string());
-                }
-            }
-        }
-    }
-
-    if let Ok(re) = regex::Regex::new(
-        r#"(?i)<(?:img|image)\s+[^>]*?(?:src|href|xlink:href)\s*=\s*["']([^"']+)["']"#,
-    ) {
-        if let Some(caps) = re.captures(html) {
-            if let Some(m) = caps.get(1) {
-                let s = m.as_str().trim();
+    for img in doc.select(&HTML_IMG_SELECTOR) {
+        for (name, val) in img.value().attrs() {
+            if name.eq_ignore_ascii_case("src") {
+                let s = val.trim();
                 if !s.is_empty() {
                     return Some(s.to_string());
                 }
+            }
+        }
+    }
+
+    for img in doc.select(&HTML_SVG_IMAGE_SELECTOR) {
+        for (name, val) in img.value().attrs() {
+            let name_lower = name.to_ascii_lowercase();
+            if name_lower == "href" || name_lower.ends_with("href") || name_lower == "src" {
+                let s = val.trim();
+                if !s.is_empty() {
+                    return Some(s.to_string());
+                }
+            }
+        }
+    }
+
+    for obj in doc.select(&HTML_OBJECT_SELECTOR) {
+        if let Some(data) = obj.value().attr("data") {
+            let s = data.trim();
+            if is_supported_image_path(s) {
+                return Some(s.to_string());
+            }
+        }
+    }
+
+    if let Some(caps) = HTML_IMAGE_REF_RE.captures(html) {
+        if let Some(m) = caps.get(1) {
+            let s = m.as_str().trim();
+            if !s.is_empty() {
+                return Some(s.to_string());
             }
         }
     }
@@ -217,15 +248,21 @@ fn extract_pdf_cover(book_path: &str, save_path: &str) -> Result<String> {
             .get(0)
             .map_err(|e| anyhow::anyhow!("Failed to get first page: {:?}", e))?;
 
-        let width = 300;
-        let scale = width as f32 / page.width().value;
-        let height = (page.height().value * scale) as i32;
+        let page_w = page.width().value;
+        let page_h = page.height().value;
+        if !page_w.is_finite() || !page_h.is_finite() || page_w <= 0.0 || page_h <= 0.0 {
+            return Err(anyhow::anyhow!(
+                "Invalid PDF page dimensions: {}x{}",
+                page_w,
+                page_h
+            ));
+        }
 
         let bitmap = page
             .render_with_config(
                 &pdfium_render::prelude::PdfRenderConfig::new()
-                    .set_target_width(width)
-                    .set_target_height(height),
+                    .set_target_width(300)
+                    .set_maximum_height(2000),
             )
             .map_err(|e| anyhow::anyhow!("Failed to render page: {:?}", e))?;
 
@@ -275,20 +312,20 @@ fn extract_epub_cover(book_path: &str, save_path: &str) -> Result<String> {
     ];
 
     for cover_path in &possible_cover_paths {
-        if let Ok(mut entry) = archive.by_name(cover_path) {
-            let mut buffer = Vec::new();
-            entry.read_to_end(&mut buffer)?;
-            if let Ok(saved) = save_cover_thumbnail(&buffer, save_path) {
-                return Ok(saved);
+        if let Ok(entry) = archive.by_name(cover_path) {
+            if let Ok(buffer) = read_bounded_zip_entry(entry) {
+                if let Ok(saved) = save_cover_thumbnail(&buffer, save_path) {
+                    return Ok(saved);
+                }
             }
-            let mut out_file = File::create(save_path).context("Failed to create cover file")?;
-            out_file.write_all(&buffer)?;
-            return Ok(save_path.to_string());
         }
     }
 
     for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)?;
+        let entry = archive.by_index(i)?;
+        if entry.is_dir() || is_ignored_archive_entry(entry.name()) {
+            continue;
+        }
         let name = entry.name().to_lowercase();
 
         if (name.contains("cover") || name.contains("title"))
@@ -298,38 +335,32 @@ fn extract_epub_cover(book_path: &str, save_path: &str) -> Result<String> {
                 || name.ends_with(".webp")
                 || name.ends_with(".gif"))
         {
-            let mut buffer = Vec::new();
-            entry.read_to_end(&mut buffer)?;
-            if let Ok(saved) = save_cover_thumbnail(&buffer, save_path) {
-                return Ok(saved);
+            if let Ok(buffer) = read_bounded_zip_entry(entry) {
+                if let Ok(saved) = save_cover_thumbnail(&buffer, save_path) {
+                    return Ok(saved);
+                }
             }
-            let mut out_file = File::create(save_path).context("Failed to create cover file")?;
-            out_file.write_all(&buffer)?;
-            return Ok(save_path.to_string());
         }
     }
 
     // Fallback: take the first supported image found anywhere in the archive
     for i in 0..archive.len() {
-        if let Ok(mut entry) = archive.by_index(i) {
+        if let Ok(entry) = archive.by_index(i) {
+            if entry.is_dir() || is_ignored_archive_entry(entry.name()) {
+                continue;
+            }
             let name = entry.name().to_lowercase();
             if is_supported_image_path(&name) {
-                let mut buffer = Vec::new();
-                if entry.read_to_end(&mut buffer).is_ok() {
+                if let Ok(buffer) = read_bounded_zip_entry(entry) {
                     if let Ok(saved) = save_cover_thumbnail(&buffer, save_path) {
                         return Ok(saved);
-                    }
-                    if let Ok(mut out_file) = File::create(save_path) {
-                        if out_file.write_all(&buffer).is_ok() {
-                            return Ok(save_path.to_string());
-                        }
                     }
                 }
             }
         }
     }
 
-    Err(anyhow::anyhow!("No cover image found in EPUB"))
+    Err(anyhow::anyhow!("No valid cover image found in EPUB"))
 }
 
 fn extract_epub_cover_from_opf<R: Read + Seek>(
@@ -401,12 +432,7 @@ fn extract_epub_cover_from_opf<R: Read + Seek>(
         }
         let bytes = read_zip_bytes(archive, &resolved)
             .with_context(|| format!("Failed to read cover bytes: {resolved}"))?;
-        save_cover_thumbnail(&bytes, save_path).or_else(|_| {
-            let mut out_file =
-                File::create(save_path).context("Failed to create cover file")?;
-            out_file.write_all(&bytes)?;
-            Ok(save_path.to_string())
-        })
+        save_cover_thumbnail(&bytes, save_path)
     };
 
     if let Some(item) = manifest.iter().find(|item| {
@@ -502,10 +528,6 @@ fn extract_epub_cover_from_opf<R: Read + Seek>(
                 if let Ok(saved) = save_cover_thumbnail(&bytes, save_path) {
                     return Ok(saved);
                 }
-                let mut out_file =
-                    File::create(save_path).context("Failed to create cover file")?;
-                out_file.write_all(&bytes)?;
-                return Ok(save_path.to_string());
             }
         }
     }
@@ -600,39 +622,50 @@ fn extract_zip_cover(book_path: &str, save_path: &str) -> Result<String> {
     let mut image_names: Vec<String> = Vec::new();
     for i in 0..archive.len() {
         let entry = archive.by_index(i)?;
-        let name = entry.name().to_lowercase();
-        if is_supported_image_path(&name) {
-            image_names.push(entry.name().to_string());
+        let raw_name = entry.name();
+        if entry.is_dir() || is_ignored_archive_entry(raw_name) {
+            continue;
+        }
+        if is_supported_image_path(&raw_name.to_lowercase()) {
+            image_names.push(raw_name.to_string());
         }
     }
 
     image_names.sort();
 
-    if let Some(first_image) = image_names.first() {
-        let mut entry = archive.by_name(first_image)?;
-        let mut buffer = Vec::new();
-        entry.read_to_end(&mut buffer)?;
-        if let Ok(saved) = save_cover_thumbnail(&buffer, save_path) {
-            return Ok(saved);
-        }
-        let mut out_file = File::create(save_path).context("Failed to create cover file")?;
-        out_file.write_all(&buffer)?;
-        return Ok(save_path.to_string());
+    if image_names.is_empty() {
+        return Err(anyhow::anyhow!("No image found in CBZ"));
     }
 
-    Err(anyhow::anyhow!("No image found in CBZ"))
+    let mut last_err: Option<anyhow::Error> = None;
+    for candidate in &image_names {
+        let attempt = (|| -> Result<String> {
+            let entry = archive.by_name(candidate)?;
+            let buffer = read_bounded_zip_entry(entry)?;
+            save_cover_thumbnail(&buffer, save_path)
+        })();
+        match attempt {
+            Ok(saved) => return Ok(saved),
+            Err(err) => last_err = Some(err),
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("No valid cover image found in CBZ")))
 }
 
 fn extract_rar_cover(book_path: &str, save_path: &str) -> Result<String> {
     let file = File::open(book_path).context("Failed to open CBR file")?;
     let mut archive = RarArchive::open(file).context("Failed to read RAR archive")?;
+    archive.set_limits(mobile_rar_limits());
 
     let mut image_names: Vec<String> = archive
         .entries()
         .filter_map(|entry| {
-            let name = entry.name.clone();
-            if is_supported_image_path(&name.to_lowercase()) {
-                Some(name)
+            if entry.is_directory || is_ignored_archive_entry(&entry.name) {
+                return None;
+            }
+            if is_supported_image_path(&entry.name.to_lowercase()) {
+                Some(entry.name.clone())
             } else {
                 None
             }
@@ -641,57 +674,110 @@ fn extract_rar_cover(book_path: &str, save_path: &str) -> Result<String> {
 
     image_names.sort();
 
-    if let Some(first_image) = image_names.first() {
-        let member_index = archive
-            .find_member_sanitized(first_image)
-            .or_else(|| archive.find_member(first_image))
-            .or_else(|| {
-                let norm = if first_image.contains('\\') {
-                    first_image.replace('\\', "/")
-                } else {
-                    first_image.to_string()
-                };
-                for (idx, member) in archive.entries().enumerate() {
-                    if member.name == *first_image {
-                        return Some(idx);
-                    }
-                    if member.name.contains('\\') {
-                        if member.name.replace('\\', "/") == norm {
-                            return Some(idx);
-                        }
-                    } else if member.name == norm {
-                        return Some(idx);
-                    }
-                }
-                None
-            })
-            .ok_or_else(|| anyhow::anyhow!("Failed to find cover image in CBR archive: {}", first_image))?;
-
-        let expected_size = archive.entries().nth(member_index).and_then(|m| m.unpacked_size);
-
-        let entry = archive.by_index(member_index)
-            .context("Failed to access cover entry in RAR archive")?;
-
-        let mut buffer = match expected_size {
-            Some(size) if size > 0 => Vec::with_capacity(size as usize),
-            _ => Vec::new(),
-        };
-        entry.copy_to(&mut buffer)?;
-        if let Ok(saved) = save_cover_thumbnail(&buffer, save_path) {
-            return Ok(saved);
-        }
-        let mut out_file = File::create(save_path).context("Failed to create cover file")?;
-        out_file.write_all(&buffer)?;
-        return Ok(save_path.to_string());
+    if image_names.is_empty() {
+        return Err(anyhow::anyhow!("No image found in CBR"));
     }
 
-    Err(anyhow::anyhow!("No image found in CBR"))
+    let mut last_err: Option<anyhow::Error> = None;
+    for candidate in &image_names {
+        let attempt = (|| -> Result<String> {
+            let member_index = archive
+                .find_member_sanitized(candidate)
+                .or_else(|| archive.find_member(candidate))
+                .or_else(|| {
+                    let norm = if candidate.contains('\\') {
+                        candidate.replace('\\', "/")
+                    } else {
+                        candidate.clone()
+                    };
+                    for (idx, member) in archive.entries().enumerate() {
+                        if member.name == *candidate {
+                            return Some(idx);
+                        }
+                        if member.name.contains('\\') {
+                            if member.name.replace('\\', "/") == norm {
+                                return Some(idx);
+                            }
+                        } else if member.name == norm {
+                            return Some(idx);
+                        }
+                    }
+                    None
+                })
+                .ok_or_else(|| {
+                    anyhow::anyhow!("Failed to find cover image in CBR archive: {}", candidate)
+                })?;
+
+            let expected_size = archive.entries().nth(member_index).and_then(|m| m.unpacked_size);
+            if let Some(size) = expected_size {
+                if size > MAX_ARCHIVE_IMAGE_BYTES {
+                    return Err(anyhow::anyhow!(
+                        "Cover entry '{}' exceeds maximum allowed size ({} > {} bytes)",
+                        candidate,
+                        size,
+                        MAX_ARCHIVE_IMAGE_BYTES
+                    ));
+                }
+            }
+
+            let entry = archive
+                .by_index(member_index)
+                .context("Failed to access cover entry in RAR archive")?;
+
+            let initial_cap = expected_size
+                .and_then(|size| usize::try_from(size).ok())
+                .unwrap_or(0)
+                .min(MAX_INITIAL_CAPACITY_BYTES);
+            let mut buffer = Vec::with_capacity(initial_cap);
+            let max_bytes = usize::try_from(MAX_ARCHIVE_IMAGE_BYTES).unwrap_or(usize::MAX);
+            let mut bounded = BoundedWriter::new(&mut buffer, max_bytes);
+            entry.copy_to(&mut bounded)?;
+            save_cover_thumbnail(&buffer, save_path)
+        })();
+
+        match attempt {
+            Ok(saved) => return Ok(saved),
+            Err(err) => last_err = Some(err),
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("No valid cover image found in CBR")))
 }
 
 fn save_cover_thumbnail(bytes: &[u8], save_path: &str) -> Result<String> {
-    let image = image::load_from_memory(bytes)
+    let (header_w, header_h) = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .context("Failed to identify cover image format")?
+        .into_dimensions()
+        .context("Failed to read cover image dimensions")?;
+    if header_w == 0 || header_h == 0 {
+        return Err(anyhow::anyhow!("Cover image has zero dimensions"));
+    }
+    let pixels = u64::from(header_w)
+        .checked_mul(u64::from(header_h))
+        .ok_or_else(|| anyhow::anyhow!("Cover image dimensions overflow pixel count"))?;
+    if pixels > MAX_COVER_IMAGE_PIXELS {
+        return Err(anyhow::anyhow!(
+            "Cover image dimensions {}x{} exceed maximum allowed {} pixels",
+            header_w,
+            header_h,
+            MAX_COVER_IMAGE_PIXELS
+        ));
+    }
+
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .context("Failed to identify cover image format")?;
+    let mut img_limits = image::Limits::default();
+    img_limits.max_alloc = Some(MAX_COVER_IMAGE_ALLOC_BYTES);
+    reader.limits(img_limits);
+    let image = reader
+        .decode()
         .map_err(|e| anyhow::anyhow!("Failed to decode cover image: {:?}", e))?;
     let (width, height) = image.dimensions();
+    if width == 0 || height == 0 {
+        return Err(anyhow::anyhow!("Cover image has zero dimensions"));
+    }
     let max_dim = 360u32;
     let resized = if width > max_dim || height > max_dim {
         let scale = if width >= height {
@@ -794,9 +880,6 @@ fn extract_mobi_cover(book_path: &str, save_path: &str) -> Result<String> {
                 if let Ok(saved) = save_cover_thumbnail(img_data, save_path) {
                     return Ok(saved);
                 }
-                let mut out_file = File::create(save_path)?;
-                out_file.write_all(img_data)?;
-                return Ok(save_path.to_string());
             }
         }
     }
@@ -813,13 +896,10 @@ fn extract_mobi_cover(book_path: &str, save_path: &str) -> Result<String> {
                     if let Ok(saved) = save_cover_thumbnail(img_data, save_path) {
                         return Ok(saved);
                     }
-                    let mut out_file = File::create(save_path)?;
-                    out_file.write_all(img_data)?;
-                    return Ok(save_path.to_string());
                 }
             }
         }
     }
 
-    Err(anyhow::anyhow!("No cover image found in MOBI"))
+    Err(anyhow::anyhow!("No valid cover image found in MOBI"))
 }

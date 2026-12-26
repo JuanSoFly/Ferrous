@@ -1,6 +1,9 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:ferrous/core/models/book.dart';
 import 'package:ferrous/core/models/library_location.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_controls.dart';
+import 'package:ferrous/core/widgets/ambiance/ambiance_surfaces.dart';
 import 'package:ferrous/features/library/widgets/book_cover.dart';
 import 'package:ferrous/features/reader/reader_screen.dart';
 
@@ -19,10 +22,10 @@ class LocationBooksSheet extends StatefulWidget {
     required LibraryLocation location,
     required List<Book> books,
   }) {
-    showModalBottomSheet(
+    showAmbianceModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.transparent,
+      wrapInFrame: false,
       builder: (context) => LocationBooksSheet(
         location: location,
         books: books,
@@ -57,34 +60,16 @@ class _LocationBooksSheetState extends State<LocationBooksSheet> {
           b.format.toLowerCase().contains(q);
     }).toList();
 
+    final ambiance = context.ambiance;
     return DraggableScrollableSheet(
       initialChildSize: 0.75,
       minChildSize: 0.4,
       maxChildSize: 0.95,
       builder: (context, scrollController) {
-        return Container(
-          decoration: BoxDecoration(
-            color: theme.scaffoldBackgroundColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            border: Border.all(
-              color: isDark ? const Color(0xFF2B2824) : const Color(0xFFE2E7ED),
-              width: 1,
-            ),
-          ),
+        return AmbianceSheetFrame(
+          showDragHandle: true,
           child: Column(
             children: [
-              // Drag handle
-              Center(
-                child: Container(
-                  margin: const EdgeInsets.only(top: 12, bottom: 8),
-                  width: 36,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.3),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
               // Header
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 8, 12, 12),
@@ -195,17 +180,9 @@ class _LocationBooksSheetState extends State<LocationBooksSheet> {
                               ? ((book.currentPage / book.totalPages) * 100).toInt()
                               : 0;
 
-                          return Card(
-                            elevation: 0,
-                            margin: EdgeInsets.zero,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              side: BorderSide(
-                                color: isDark
-                                    ? const Color(0xFF2B2824)
-                                    : const Color(0xFFE2E7ED),
-                              ),
-                            ),
+                          return AmbianceSurfaceCard(
+                            showCornerDecorator: false,
+                            ambianceOverride: ambiance,
                             child: ListTile(
                               contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 12,
@@ -223,20 +200,11 @@ class _LocationBooksSheetState extends State<LocationBooksSheet> {
                               ),
                               subtitle: Row(
                                 children: [
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                    decoration: BoxDecoration(
-                                      color: theme.colorScheme.primary.withValues(alpha: 0.12),
-                                      borderRadius: BorderRadius.circular(4),
-                                    ),
-                                    child: Text(
-                                      book.format.toUpperCase(),
-                                      style: TextStyle(
-                                        fontSize: 9.5,
-                                        fontWeight: FontWeight.bold,
-                                        color: theme.colorScheme.primary,
-                                      ),
-                                    ),
+                                  AmbianceBadge(
+                                    label: book.format.toUpperCase(),
+                                    isHighlighted: true,
+                                    compact: true,
+                                    ambianceOverride: ambiance,
                                   ),
                                   const SizedBox(width: 8),
                                   Expanded(

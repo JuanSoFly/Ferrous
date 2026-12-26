@@ -28,6 +28,7 @@ import 'package:ferrous/features/settings/theme_controller.dart';
 import 'package:ferrous/features/settings/dimension_controller.dart';
 import 'package:ferrous/data/repositories/reader_theme_repository.dart';
 import 'package:ferrous/data/models/reader_theme_config.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 import 'package:ferrous/core/services/app_cache_service.dart';
 import 'package:ferrous/core/services/reader_memory_governor.dart';
@@ -370,9 +371,13 @@ class _ReaderAppState extends State<ReaderApp> with WidgetsBindingObserver {
                 );
                 final themeData =
                     AppThemes.themeData[theme] ?? AppThemes.themeData[AppTheme.ferrous]!;
+                final ambiance = AppAmbianceTheme.forTheme(theme);
                 widget.bubbleSessionController.updateAppTheme(
                   theme,
                   themeData.colorScheme.primary,
+                  surfaceColor: ambiance.surface.primarySurface,
+                  borderColor: ambiance.surface.activeBorderColor,
+                  cornerStyle: ambiance.nativeCornerStyle,
                 );
                 if (theme == AppTheme.eInk) {
                   if (!widget.readerThemeRepository.config.pageFlip ||
@@ -381,6 +386,17 @@ class _ReaderAppState extends State<ReaderApp> with WidgetsBindingObserver {
                       widget.readerThemeRepository.config.copyWith(
                         pageFlip: true,
                         showBookSpine: true,
+                      ),
+                    );
+                  }
+                } else if (isUserInitiated &&
+                    dimensionController.currentState.autoSyncWithTheme) {
+                  final recommended = ambiance.recommendedPaperTexture;
+                  if (widget.readerThemeRepository.config.paperTexture !=
+                      recommended) {
+                    widget.readerThemeRepository.updateConfig(
+                      widget.readerThemeRepository.config.copyWith(
+                        paperTexture: recommended,
                       ),
                     );
                   }
@@ -412,11 +428,18 @@ class _ReaderAppState extends State<ReaderApp> with WidgetsBindingObserver {
         final currentTheme = context.watch<AppTheme>();
         final resolvedTheme =
             AppThemes.themeData[currentTheme] ?? AppThemes.themeData[AppTheme.ferrous]!;
+        final ambiance = AppAmbianceTheme.forTheme(currentTheme);
+        final disableAnimations = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+        final themeAnimDuration = (currentTheme == AppTheme.eInk || disableAnimations)
+            ? Duration.zero
+            : ambiance.motion.themeSwitchDuration;
 
         return MaterialApp(
           navigatorKey: _navigatorKey,
           title: 'Ferrous',
           theme: resolvedTheme,
+          themeAnimationDuration: themeAnimDuration,
+          themeAnimationCurve: ambiance.motion.enterCurve,
           home: widget.initError != null
               ? Scaffold(
                   body: Center(

@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `decode_mobi_text`, `decompress_mobi_book`, `decompress_palmdoc_record`, `get_app_media_dir`, `get_exth_string`, `get_record`, `new`, `normalize_mobi_pagebreaks`, `record_count`, `snap_utf8_boundary`, `trim_trailing_data`
+// These functions are ignored because they are not marked as `pub`: `decode_mobi_text`, `decompress_mobi_book`, `decompress_palmdoc_record`, `escape_html_attr`, `get_app_media_dir`, `get_exth_string`, `get_record`, `new`, `normalize_mobi_pagebreaks`, `record_count`, `snap_utf8_boundary`, `trim_trailing_data`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PdbReader`
 
 Future<String> getMobiContent({required String path}) =>
@@ -18,8 +18,10 @@ Future<String> getMobiTitle({required String path}) =>
 Future<String> getMobiAuthor({required String path}) =>
     RustLib.instance.api.crateApiMobiGetMobiAuthor(path: path);
 
-Future<List<MobiChapter>> getMobiChapters({required String path}) =>
-    RustLib.instance.api.crateApiMobiGetMobiChapters(path: path);
+Future<List<MobiChapter>> getMobiChapters(
+        {required String path, String? cacheDir}) =>
+    RustLib.instance.api
+        .crateApiMobiGetMobiChapters(path: path, cacheDir: cacheDir);
 
 class MobiChapter {
   final String title;

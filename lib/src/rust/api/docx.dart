@@ -6,8 +6,9 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `convert_paragraph_to_html_block`, `detect_borderless_table`, `escape_html`, `extract_cell_align`, `extract_cell_valign`, `extract_media_and_relationships`, `extract_table_header_rows`, `get_rid_regex`, `is_border_none`, `parse_paragraph_to_html`, `parse_run_json_to_html`, `parse_table_to_html`, `parse_vmerge_state`, `process_json_node_inner`, `process_json_node`, `row_has_bold_text`, `row_has_shading`, `serialize_table_json_to_html`
+// These functions are ignored because they are not marked as `pub`: `convert_paragraph_to_html_block`, `default_docx_media_dir`, `detect_borderless_table`, `escape_html`, `extract_cell_align`, `extract_cell_valign`, `extract_media_and_relationships`, `extract_table_header_rows`, `get_rid_regex`, `is_border_none`, `parse_paragraph_to_html`, `parse_run_json_to_html`, `parse_table_to_html`, `parse_vmerge_state`, `process_json_node_inner`, `process_json_node`, `resolve_docx_image_html`, `row_has_bold_text`, `row_has_shading`, `serialize_table_json_to_html`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ResolvedDocxCell`
 
-Future<String> readDocxToHtml({required String path}) =>
-    RustLib.instance.api.crateApiDocxReadDocxToHtml(path: path);
+Future<String> readDocxToHtml({required String path, String? mediaDir}) =>
+    RustLib.instance.api
+        .crateApiDocxReadDocxToHtml(path: path, mediaDir: mediaDir);

@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:ferrous/core/constants/book_textures.dart';
 import 'package:ferrous/core/constants/e_ink_tokens.dart';
+import 'package:ferrous/core/theme/ambiance_texture_cache.dart';
+import 'package:ferrous/core/theme/app_ambiance_theme.dart';
 import 'package:ferrous/features/settings/app_themes.dart';
 
 /// Renders authentic physical book page background textures, lighting,
@@ -37,6 +39,16 @@ class RealBookBackground extends StatelessWidget {
         : textureInfo.baseColor;
 
     final isEInk = currentTheme == AppTheme.eInk || effectiveColor.toARGB32() == 0xFFEAE6DF;
+    final contextAmbiance = context.ambiance;
+    final ambiance = (currentTheme != null && contextAmbiance.appTheme != currentTheme)
+        ? AppAmbianceTheme.forTheme(currentTheme)
+        : contextAmbiance;
+    final bool showThemeSurfaceOverlay = !isEInk &&
+        textureId == BookTextures.none &&
+        !ambiance.preserveTrueBlackOled &&
+        ambiance.surface.enableViewportBackdrop &&
+        ambiance.surface.surfacePattern != AmbianceSurfacePattern.none &&
+        ambiance.surface.surfaceOverlayOpacity > 0.0;
 
     return Stack(
       fit: StackFit.expand,
@@ -58,6 +70,14 @@ class RealBookBackground extends StatelessWidget {
         if (isEInk)
           const IgnorePointer(
             child: EInkPaperNoiseOverlay(),
+          )
+        else if (showThemeSurfaceOverlay)
+          IgnorePointer(
+            child: AmbianceSurfaceOverlay(
+              pattern: ambiance.surface.surfacePattern,
+              opacity: ambiance.surface.surfaceOverlayOpacity,
+              tintColor: ambiance.surface.surfacePatternTint,
+            ),
           ),
         RepaintBoundary(
           child: child,

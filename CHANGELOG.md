@@ -1,3 +1,31 @@
+## [1.5.0-alpha.2] - 2026-12-27
+
+### Added
+- **Theme-crafted Ambiance design system across all 8 app themes.** Added `AppAmbianceTheme`, procedural GPU overlays (`AmbianceTextureCache`), and reduced-motion-safe page transitions (`ambiance_page_transitions.dart`). Themed controls and surfaces (`AmbianceSwitch`, sliders, progress bars, sheets, dialogs, and corner decorators) span Library, Reader, Annotations, Collections, Bubbles, and Settings.
+- **Themed book cover frames, placeholders, and reader palettes.** `BookCover` applies per-theme color filters directly via `DecorationImage.colorFilter` with custom no-cover placeholders and shimmers. Annotation swatches, TTS highlights, in-chapter search highlights, tables, and reader backgrounds adapt to each theme, and switching themes applies its paired paper texture when dimension auto-sync is enabled.
+- **Theme-matched native Android floating bubbles.** `BubbleSessionController` and `BubbleChannel` forward theme surface, border, accent, and corner style tokens to `BubbleHeadView` and `BubbleDismissView`, adding sharp corners for Console mode and themed monograms and rings.
+- **GIF decoding in comic archives and covers.** Enabled the `gif` feature on the Rust `image` crate so CBZ/CBR pages and cover extraction decode GIF images.
+- **Rust unit test suites for reader and archive hardening.** Added `archive_utils_tests.rs`, `cbz_tests.rs`, `covers_tests.rs`, `mobi_tests.rs`, and `pdf_tests.rs`, and expanded `docx_tests.rs` and `txt_tests.rs`.
+
+### Changed
+- **Disabled Android Auto Backup and Device-to-Device transfers.** `AndroidManifest.xml` sets `android:allowBackup="false"` with `backup_rules.xml` and `data_extraction_rules.xml` exclusions so Android does not duplicate or overwrite library state managed by `.ferrous` backups.
+- **Managed temp caches for DOCX and MOBI media.** `read_docx_to_html` and `get_mobi_chapters` now accept caller-supplied cache directories instead of writing beside user books or reading `/proc/self/cmdline`. `AppCacheService` now tracks `docx_media` alongside `epub_media` and `mobi_media`.
+- **Hardened dictionary lookup requests.** `DictionaryRepository` now rejects `.` and `..`, percent-encodes path segments, verifies the resolved URL path, enforces a 10-second timeout, and closes owned HTTP clients.
+- **Offloaded Android SAF storage and permission calls to `Dispatchers.IO`.** `SafHandler` now synchronizes SharedPreferences updates under `prefsLock`, writes imported and cached files atomically with `fd.sync()`, and strips control characters while capping sanitized filenames at 200 characters.
+
+### Fixed
+- **Archive zip-bomb, pixel-bomb, and comic decode crashes.** Oversized ZIP/RAR entries, huge RAR dictionaries, and malformed images could exhaust memory or underflow on empty archives. Added `archive_utils.rs` to cap single archive entries at 64 MiB, RAR dictionaries and PPMd arenas at 32 MiB, and decoded images at 50 MP (200 MiB). CBZ/CBR decoding also enforces `max_width` downscaling, skips `__MACOSX` and `._*` artifacts, guards empty archives, and prunes idle archive locks.
+- **DOCX archive DoS, BOM panics, and image path traversal.** Unchecked DOCX archives could trigger excessive relationship expansion, panic inside `docx-rs` on empty or short `0xEF` targets, or resolve image URIs outside the cache folder. Added pre-parse validation in `docx.rs` (128 MiB file cap, 160 MiB expansion cap, BOM target guard). `LocalFileUriResolver` now confines `file:///` image loads to each book's media cache across EPUB, MOBI, and DOCX.
+- **Cover extractor raw-byte fallbacks and invalid PDF page bounds.** Failing thumbnail decodes previously wrote unvalidated raw bytes to disk, and zero or non-finite PDF page dimensions could break cover and crop rendering. `covers.rs` now skips corrupt candidates instead of writing raw bytes, and `covers.rs` and `crop.rs` validate positive finite PDF dimensions with capped render heights.
+- **PDFium init panics, unsafe buffer pinning, and render-epoch growth.** Failed PDFium binding previously panicked, in-memory loads used `unsafe` slice pinning, and evicted documents could leak epoch entries or miss cancellation. `pdf.rs` now returns `Result` from `init_pdfium` and `with_pdfium`, uses `load_pdf_from_byte_vec`, bounds idle `DOCUMENT_RENDER_EPOCHS` to 64 entries, and increments epochs in place on `evict_pdf_document`.
+- **Android file picker `PICKER_BUSY` wedging and loose SAF tree permission checks.** Abandoned picker activities could leave `SafHandler` or `BackupHandler` permanently busy, and tree permission checks relied on substring matching. `FerrousEngineHost` now clears stale pickers on host pause or destroy, and `SafHandler.hasValidPermission` verifies exact URI scheme, authority, and root tree ID.
+- **Reader media cleanup races during async extraction.** Closing an EPUB, MOBI, or DOCX book while extraction was running could delete active media files or leave temporary folders behind. `BookFileResolver`, `EpubChapterController`, `MobiChapterController`, and `HtmlReaderScreen` now reference-count media paths and defer cleanup until extraction finishes.
+- **Loose TXT numbered list detection and unescaped prefixes.** Digits containing a period anywhere on a line could match as a numbered list without escaping the prefix. `txt.rs` now requires `<digits>. <content>` and HTML-escapes the list prefix.
+
+### Removed
+- **Daily Annotation Reminder test notification.** Removed the "Send Test Notification" button, `sendTestNotification` platform channel method, and preview-only rotation parameters from `AnnotationReminderSettingsScreen`, `AnnotationReminderController`, `AnnotationReminderPlatformService`, `AnnotationReminderChannel.kt`, and `AnnotationReminderStore.kt`.
+- **Outbound `mermaid.ink` requests in TXT reader.** Removed remote SVG fetches for `mermaid` fenced code blocks in `rust/src/api/txt.rs`; Mermaid fences render locally as standard fenced code blocks with zero outbound network traffic.
+
 ## [1.5.0-alpha.1] - 2026-12-26
 
 ### Added
