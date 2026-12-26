@@ -563,7 +563,7 @@ where
         created_files: Vec::new(),
     };
 
-    let extraction = (|| -> Result<(HashMap<String, String>, HashMap<String, u64>, HashMap<String, String>)> {
+    let extraction = (|| -> Result<BackupRustRestoreSummary> {
         let file = File::open(archive_path)
             .with_context(|| format!("opening backup archive {}", archive_path.display()))?;
         let reader = BufReader::with_capacity(STREAM_BUFFER_SIZE, file);
@@ -711,21 +711,21 @@ where
         }
 
         check_cancelled()?;
-        Ok((extracted_books, extracted_book_sizes, extracted_covers))
+        Ok(BackupRustRestoreSummary {
+            restore_token: token,
+            extracted_books,
+            extracted_book_sizes,
+            extracted_covers,
+        })
     })();
 
     match extraction {
-        Ok((extracted_books, extracted_book_sizes, extracted_covers)) => {
+        Ok(summary) => {
             pending_restores()
                 .lock()
                 .expect("pending_restores mutex poisoned")
-                .insert(token.clone(), tx);
-            Ok(BackupRustRestoreSummary {
-                restore_token: token,
-                extracted_books,
-                extracted_book_sizes,
-                extracted_covers,
-            })
+                .insert(summary.restore_token.clone(), tx);
+            Ok(summary)
         }
         Err(e) => {
             rollback_transaction(&tx);
