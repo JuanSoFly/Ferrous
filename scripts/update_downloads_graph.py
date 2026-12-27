@@ -495,9 +495,38 @@ def generate_svg(data):
 """
 
 
+def generate_badge_svg(total):
+    """Generate a Shields.io-style flat-square SVG badge for total downloads."""
+    label = "downloads"
+    value = f"{total:,}"
+    # Approximate character widths at 11px Verdana/DejaVu Sans for crisp layout
+    label_w = 69
+    value_w = max(35, int(round(len(value) * 7.2 + 12)))
+    total_w = label_w + value_w
+    label_x = (label_w * 10) // 2
+    value_x = (label_w * 10) + (value_w * 10) // 2
+    label_text_len = (label_w - 10) * 10
+    value_text_len = (value_w - 10) * 10
+    aria = escape(f"{label}: {value}")
+
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="20" role="img" aria-label="{aria}">
+  <title>{aria}</title>
+  <g shape-rendering="crispEdges">
+    <rect width="{label_w}" height="20" fill="#555"/>
+    <rect x="{label_w}" width="{value_w}" height="20" fill="#8C1D18"/>
+  </g>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="110">
+    <text x="{label_x}" y="140" textLength="{label_text_len}" transform="scale(.1)">{label}</text>
+    <text x="{value_x}" y="140" textLength="{value_text_len}" transform="scale(.1)">{escape(value)}</text>
+  </g>
+</svg>
+"""
+
+
 def main():
     repo_root = Path(__file__).resolve().parent.parent
     target_svg = repo_root / "assets" / "downloads-graph.svg"
+    target_badge = repo_root / "assets" / "downloads-badge.svg"
 
     print(f"Fetching GitHub releases for {REPO}...")
     try:
@@ -513,6 +542,10 @@ def main():
     new_svg = generate_svg(data)
     target_svg.write_text(new_svg, encoding="utf-8")
     print(f"Updated {target_svg} successfully.")
+
+    new_badge = generate_badge_svg(data["total"])
+    target_badge.write_text(new_badge, encoding="utf-8")
+    print(f"Updated {target_badge} successfully.")
 
 
 if __name__ == "__main__":

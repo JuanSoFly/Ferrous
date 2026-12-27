@@ -52,7 +52,7 @@
 
 <p>
   <a href="https://github.com/JuanSoFly/Ferrous/releases">
-    <img src="https://img.shields.io/github/downloads/JuanSoFly/Ferrous/total?style=flat-square&color=8C1D18" alt="Total Downloads" />
+    <img src="assets/downloads-badge.svg" alt="Total Downloads" />
   </a>
 </p>
 
