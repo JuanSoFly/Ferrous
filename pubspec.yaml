@@ -3,7 +3,7 @@ description: "Ferrous: Fast, minimal, cross-platform e-reader built with Flutter
 
 publish_to: 'none' 
 
-version: 1.5.0-alpha.3+64
+version: 1.5.0+65
 
 environment:
   sdk: ^3.5.4
