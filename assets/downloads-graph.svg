@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 340" width="100%" height="100%" role="img" aria-labelledby="chart-title chart-desc">
-  <title id="chart-title">Ferrous Reader Downloads (1,361 total)</title>
-  <desc id="chart-desc">Cumulative GitHub release downloads for Ferrous Reader: v1.0 (52), v1.1 (242), v1.2 (304), v1.3 (514), v1.4 (1,288), v1.5.0 (1,361).</desc>
+  <title id="chart-title">Ferrous Reader Downloads (1,363 total)</title>
+  <desc id="chart-desc">Cumulative GitHub release downloads for Ferrous Reader: v1.0 (52), v1.1 (242), v1.2 (304), v1.3 (514), v1.4 (1,288), v1.5.0 (1,363).</desc>
 
   <defs>
     <linearGradient id="area-fade" x1="0" y1="0" x2="0" y2="1">
@@ -28,7 +28,7 @@
       <path d="M 567.4 268.0 L 567.4 145.2 Q 567.4 139.2 573.4 139.2 L 609.7 139.2 Q 615.7 139.2 615.7 145.2 L 615.7 268.0 Z" />
     </clipPath>
     <clipPath id="bar-clip-5">
-      <path d="M 682.4 268.0 L 682.4 137.9 Q 682.4 131.9 688.4 131.9 L 724.7 131.9 Q 730.7 131.9 730.7 137.9 L 730.7 268.0 Z" />
+      <path d="M 682.4 268.0 L 682.4 137.7 Q 682.4 131.7 688.4 131.7 L 724.7 131.7 Q 730.7 131.7 730.7 137.7 L 730.7 268.0 Z" />
     </clipPath>
   </defs>
 
@@ -122,7 +122,7 @@
   <!-- Header -->
   <g>
     <text x="36" y="42" class="brand-title">Ferrous Reader</text>
-    <text x="36" y="73" class="hero-num">1,361 <tspan class="hero-unit">downloads</tspan></text>
+    <text x="36" y="73" class="hero-num">1,363 <tspan class="hero-unit">downloads</tspan></text>
 
     <!-- Active Release Pill -->
     <g transform="translate(693, 29)">
@@ -154,7 +154,7 @@
   </g>
 
   <!-- Subtle Area Wash -->
-  <path d="M 131.5 268.0 L 131.5 262.8 C 189.0 262.8, 189.0 243.8, 246.5 243.8 C 304.0 243.8, 304.0 237.6, 361.5 237.6 C 419.0 237.6, 419.0 216.6, 476.5 216.6 C 534.0 216.6, 534.0 139.2, 591.5 139.2 C 649.0 139.2, 649.0 131.9, 706.5 131.9 L 706.5 268.0 Z" fill="url(#area-fade)" />
+  <path d="M 131.5 268.0 L 131.5 262.8 C 189.0 262.8, 189.0 243.8, 246.5 243.8 C 304.0 243.8, 304.0 237.6, 361.5 237.6 C 419.0 237.6, 419.0 216.6, 476.5 216.6 C 534.0 216.6, 534.0 139.2, 591.5 139.2 C 649.0 139.2, 649.0 131.7, 706.5 131.7 L 706.5 268.0 Z" fill="url(#area-fade)" />
 
   <!-- Stacked Columns -->
   <g>
@@ -188,7 +188,7 @@
     </g>
     <g clip-path="url(#bar-clip-5)">
       <rect x="682.4" y="139.2" width="48.3" height="128.8" fill="#E6E2D8" />
-      <rect x="682.4" y="131.9" width="48.3" height="7.3" fill="#1C1B18" />
+      <rect x="682.4" y="131.7" width="48.3" height="7.5" fill="#1C1B18" />
       <line x1="682.4" y1="139.2" x2="730.7" y2="139.2" stroke="#F7F5F0" stroke-width="1.5" />
     </g>
   </g>
@@ -197,8 +197,8 @@
   <line x1="74" y1="268.0" x2="764" y2="268.0" class="baseline" />
 
   <!-- Trend Curve -->
-  <path d="M 131.5 262.8 C 189.0 262.8, 189.0 243.8, 246.5 243.8 C 304.0 243.8, 304.0 237.6, 361.5 237.6 C 419.0 237.6, 419.0 216.6, 476.5 216.6 C 534.0 216.6, 534.0 139.2, 591.5 139.2 C 649.0 139.2, 649.0 131.9, 706.5 131.9" fill="none" stroke="#F7F5F0" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
-  <path d="M 131.5 262.8 C 189.0 262.8, 189.0 243.8, 246.5 243.8 C 304.0 243.8, 304.0 237.6, 361.5 237.6 C 419.0 237.6, 419.0 216.6, 476.5 216.6 C 534.0 216.6, 534.0 139.2, 591.5 139.2 C 649.0 139.2, 649.0 131.9, 706.5 131.9" fill="none" stroke="#181715" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M 131.5 262.8 C 189.0 262.8, 189.0 243.8, 246.5 243.8 C 304.0 243.8, 304.0 237.6, 361.5 237.6 C 419.0 237.6, 419.0 216.6, 476.5 216.6 C 534.0 216.6, 534.0 139.2, 591.5 139.2 C 649.0 139.2, 649.0 131.7, 706.5 131.7" fill="none" stroke="#F7F5F0" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M 131.5 262.8 C 189.0 262.8, 189.0 243.8, 246.5 243.8 C 304.0 243.8, 304.0 237.6, 361.5 237.6 C 419.0 237.6, 419.0 216.6, 476.5 216.6 C 534.0 216.6, 534.0 139.2, 591.5 139.2 C 649.0 139.2, 649.0 131.7, 706.5 131.7" fill="none" stroke="#181715" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
 
   <!-- Data Points & Labels -->
   <g>
@@ -222,9 +222,9 @@
     <text x="591.5" y="126.7" text-anchor="middle" class="value-label">1,288</text>
     <text x="591.5" y="291" text-anchor="middle" class="version-label">v1.4</text>
     <text x="591.5" y="308" text-anchor="middle" class="delta-label">+774</text>
-    <circle cx="706.5" cy="131.9" r="5" fill="#181715" stroke="#F7F5F0" stroke-width="2.5" />
-    <text x="706.5" y="119.4" text-anchor="middle" class="value-label value-label-latest">1,361</text>
+    <circle cx="706.5" cy="131.7" r="5" fill="#181715" stroke="#F7F5F0" stroke-width="2.5" />
+    <text x="706.5" y="119.2" text-anchor="middle" class="value-label value-label-latest">1,363</text>
     <text x="706.5" y="291" text-anchor="middle" class="version-label version-label-latest">v1.5.0</text>
-    <text x="706.5" y="308" text-anchor="middle" class="delta-label delta-label-latest">+73</text>
+    <text x="706.5" y="308" text-anchor="middle" class="delta-label delta-label-latest">+75</text>
   </g>
 </svg>
